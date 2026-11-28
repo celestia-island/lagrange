@@ -126,9 +126,11 @@ declare global {
     root = root || document;
     var boxes = root.querySelectorAll(".lg-diagram");
     for (var i = 0; i < boxes.length; i++) renderOne(boxes[i], finalPass);
-    /* Toggle labels ride the shared chrome i18n table (lgUI.t). */
+    /* Toggle labels ride the shared chrome i18n table (lgUI.t). The pill is
+     * the family segmented control now (`.hk-tabs-trigger[data-pane]`), the
+     * same DOM the webui lane hydrates into a live HkTabs. */
     if (window.lgUI && window.lgUI.t) {
-      var btns = root.querySelectorAll(".lg-diagram-toggle-btn");
+      var btns = root.querySelectorAll(".hk-tabs-trigger[data-pane]");
       for (var j = 0; j < btns.length; j++) {
         btns[j].textContent = window.lgUI.t(btns[j].getAttribute("data-pane") || "");
       }
@@ -138,14 +140,31 @@ declare global {
   /* Segmented preview/source toggle — delegated, so it keeps working after
    * the language switcher replaces #lg-body. */
   document.addEventListener("click", function (e) {
-    var btn = e.target && (e.target as Element).closest ? (e.target as Element).closest(".lg-diagram-toggle-btn") : null;
+    var btn =
+      e.target && (e.target as Element).closest
+        ? (e.target as Element).closest(".hk-tabs-trigger[data-pane]")
+        : null;
     if (!btn) return;
     var box = btn.closest(".lg-diagram");
     if (!box) return;
     var pane = btn.getAttribute("data-pane");
-    var btns = box.querySelectorAll(".lg-diagram-toggle-btn");
-    for (var i = 0; i < btns.length; i++) btns[i].classList.remove("active");
-    btn.classList.add("active");
+    /* The triggers are a real radiogroup now (`aria-checked` + `data-active`
+     * + roving tabindex); flipping those — not a class — is what reads as the
+     * selected option. The sliding indicator stays unmeasured here (it only
+     * appears once a runtime sets data-ready), so the active label's primary
+     * color is the visible selected state, exactly like the no-JS baseline. */
+    var triggers = box.querySelectorAll(".hk-tabs-trigger[data-pane]");
+    for (var i = 0; i < triggers.length; i++) {
+      var t = triggers[i];
+      var isActive = t === btn;
+      t.setAttribute("aria-checked", isActive ? "true" : "false");
+      // The SSR form omits tabindex on the tabbable trigger (a button is
+      // focusable by default); mirror that instead of writing "0".
+      if (isActive) t.removeAttribute("tabindex");
+      else t.setAttribute("tabindex", "-1");
+      if (isActive) t.setAttribute("data-active", "true");
+      else t.removeAttribute("data-active");
+    }
     var preview = box.querySelector<HTMLElement>(".lg-diagram-preview");
     var source = box.querySelector<HTMLElement>(".lg-diagram-source");
     if (preview) preview.style.display = pane === "source" ? "none" : "";

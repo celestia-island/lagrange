@@ -143,6 +143,28 @@ describe("diagram embedded content spacing", () => {
   ///
   /// MUT:diagram-host-floor — restoring `min-height: 120px` in either sheet
   /// turns this red.
+  it("carries no retired toggle-pill rules in either lane", () => {
+    // MUT:ssr-pill-owns-its-look — this pin never passes while a retired
+    // `.lg-diagram-toggle` rule exists in either sheet, and it catches the
+    // fixture resurfacing the old pill markup too (reviewer-proven: a
+    // re-added rule kept 13/13 green before this existed).
+    const legacy = stripComments(
+      readFileSync(resolve(here, "../../../../../styles/layout.scss"), "utf8"),
+    );
+    for (const [label, css] of [["webui", sheet], ["legacy", legacy]] as const) {
+      expect(
+        css.includes(".lg-diagram-toggle"),
+        `${label} sheet still styles the retired toggle pill`,
+      ).toBe(false);
+    }
+    expect(
+      readFileSync(resolve(here, "docsMain.boot.test.ts"), "utf8").includes(
+        "lg-diagram-toggle",
+      ),
+      "fixture resurfaced the pill",
+    ).toBe(false);
+  });
+
   it("drops the min-height floor from BOTH mermaid host sheets", () => {
     const shell = stripComments(
       readFileSync(resolve(here, "../docsShell.scss"), "utf8"),

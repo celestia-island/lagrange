@@ -95,7 +95,12 @@ function upgradeDiagramCard(
 ): void {
   const preview = box.querySelector<HTMLElement>(".lg-diagram-preview");
   const source = box.querySelector<HTMLElement>(".lg-diagram-source");
-  const toggle = box.querySelector<HTMLElement>(".lg-diagram-toggle");
+  // The SSR pill is the FAMILY control now (`SegmentedTabs`, the Rust form of
+  // HkTabs — same sheet, same pre-measurement DOM). The hydration still swaps
+  // it for the live Vue `HkTabs` because the pill must become interactive
+  // (radiogroup state, arrow keys, the sliding indicator), but the swap is
+  // visually a no-op: identical markup, identical classes, identical sheet.
+  const toggle = box.querySelector<HTMLElement>(".hk-tabs[data-variant='segmented']");
   if (!preview || !source || !toggle) return;
 
   // The pill leaves its slot (HkTabs re-renders it IN that slot — the header's
@@ -476,7 +481,10 @@ function copyFrom(button: HTMLElement, text: string): void {
  */
 function localizeStaticChrome(): void {
   const { t } = useI18n();
-  for (const btn of document.querySelectorAll<HTMLElement>(".lg-diagram-toggle-btn")) {
+  // The SSR pill is the family segmented control now; its labels still ship
+  // English from the renderer (no locale at build time), so the boot pass
+  // paints them from the page's table — same as the copy button.
+  for (const btn of document.querySelectorAll<HTMLElement>(".hk-tabs-trigger[data-pane]")) {
     const pane = btn.getAttribute("data-pane");
     if (pane === "preview") btn.textContent = t("lagrange::docs.preview", "Preview");
     else if (pane === "source") btn.textContent = t("lagrange::docs.source", "Source");
