@@ -211,38 +211,13 @@
     margin-left: auto;
   }
 
-  .lg-diagram-toggle {
-    display: inline-flex;
-    align-items: center;
-    gap: 2px;
-    padding: 2px;
-    border: 1px solid rgb(var(--color-border) / 40%);
-    border-radius: 999px;
-    background: rgb(var(--color-surface));
-  }
-
-  .lg-diagram-toggle-btn {
-    appearance: none;
-    border: none;
-    background: transparent;
-    border-radius: 999px;
-    padding: 0.1rem 0.65rem;
-    font-size: 0.75rem;
-    line-height: 1.5;
-    color: rgb(var(--color-muted));
-    cursor: pointer;
-
-    &:hover {
-      color: rgb(var(--color-text));
-    }
-
-    &.active {
-      font-weight: 600;
-      color: rgb(var(--color-text));
-      background: rgb(var(--color-background));
-    }
-  }
-
+  // The pane switch's look is the family's own `.hk-tabs*` sheet (the Rust
+  // SSR pill IS HkTabs' segmented form) — no local pill rules here. The old
+  // `.lg-diagram-toggle*` rules died with the hand-written markup; keeping
+  // them would be dead CSS keyed to nothing.
+  //
+  // MUT:ssr-pill-owns-its-look — re-adding a `.lg-diagram-toggle` rule never
+  // passes the absence pin in diagramCardLayout.test.ts.
   .lg-diagram-preview {
     display: flex;
     align-items: flex-start;

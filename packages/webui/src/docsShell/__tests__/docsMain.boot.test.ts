@@ -34,15 +34,17 @@ function fixture(): void {
     markdown: "",
     html: '<div class="lg-diagram" data-diagram-kind="mermaid" data-diagram-rendered="0">'
       + '<div class="lg-diagram-header"><span class="lg-diagram-lang">mermaid</span>'
-      + '<div class="lg-diagram-actions"><div class="lg-diagram-toggle">'
-      + '<button type="button" class="lg-diagram-toggle-btn active" data-pane="preview">Preview</button>'
-      + '<button type="button" class="lg-diagram-toggle-btn" data-pane="source">Source</button>'
-      + '</div><button type="button" class="hk-icon-button hk-icon-button-28 hk-icon-button-ghost" aria-label="Copy code" title="Copy code"><span class="hk-icon-button-icon"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M19,21H8V7H19M19,5H8A2,2 0 0,0 8,23H19A2,2 0 0,0 21,21V7A2,2 0 0,0 19,5M16,1H4A2,2 0 0,0 2,3V17H4V3H16V1Z"/></svg></span></button>'
+      + '<div class="lg-diagram-actions"><div class="hk-tabs" data-variant="segmented" data-tauri-drag-region="false">'
+      + '<div class="hk-tabs-list" data-variant="segmented" role="radiogroup" aria-label="Preview / Source">'
+      + '<div class="hk-tabs-indicator"></div>'
+      + '<button type="button" class="hk-tabs-trigger" role="radio" aria-checked="true" data-active="true" data-pane="preview">Preview</button>'
+      + '<button type="button" class="hk-tabs-trigger" role="radio" aria-checked="false" tabindex="-1" data-pane="source">Source</button>'
+      + '</div></div><button type="button" class="hk-icon-button hk-icon-button-28 hk-icon-button-ghost" aria-label="Copy code" title="Copy code"><span class="hk-icon-button-icon"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M19,21H8V7H19M19,5H8A2,2 0 0,0 8,23H19A2,2 0 0,0 21,21V7A2,2 0 0,0 19,5M16,1H4A2,2 0 0,0 2,3V17H4V3H16V1Z"/></svg></span></button>'
       + '</div></div>'
       // The REAL renderer shape (`src/render.rs` render_diagram_block): a
       // preview pane holding the canvas + the hidden raw source, and a
       // source pane holding the highlighted code. The boot pass reads
-      // `.lg-diagram-preview` / `.lg-diagram-source` / `.lg-diagram-toggle`;
+      // `.lg-diagram-preview` / `.lg-diagram-source` / the segmented pill;
       // a fixture that omitted them let the upgrade no-op silently.
       // MUT: dropping any of the three from this fixture never passes — the
       // upgrade stops happening and the assertions below catch it. The copy

@@ -70,21 +70,27 @@
       var boxes = root.querySelectorAll(".lg-diagram");
       for (var i = 0; i < boxes.length; i++) renderOne(boxes[i], finalPass);
       if (window.lgUI && window.lgUI.t) {
-        var btns = root.querySelectorAll(".lg-diagram-toggle-btn");
+        var btns = root.querySelectorAll(".hk-tabs-trigger[data-pane]");
         for (var j = 0; j < btns.length; j++) {
           btns[j].textContent = window.lgUI.t(btns[j].getAttribute("data-pane") || "");
         }
       }
     }
     document.addEventListener("click", function(e) {
-      var btn = e.target && e.target.closest ? e.target.closest(".lg-diagram-toggle-btn") : null;
+      var btn = e.target && e.target.closest ? e.target.closest(".hk-tabs-trigger[data-pane]") : null;
       if (!btn) return;
       var box = btn.closest(".lg-diagram");
       if (!box) return;
       var pane = btn.getAttribute("data-pane");
-      var btns = box.querySelectorAll(".lg-diagram-toggle-btn");
-      for (var i = 0; i < btns.length; i++) btns[i].classList.remove("active");
-      btn.classList.add("active");
+      var triggers = box.querySelectorAll(".hk-tabs-trigger[data-pane]");
+      for (var i = 0; i < triggers.length; i++) {
+        var t = triggers[i];
+        var isActive = t === btn;
+        t.setAttribute("aria-checked", isActive ? "true" : "false");
+        t.setAttribute("tabindex", isActive ? "0" : "-1");
+        if (isActive) t.setAttribute("data-active", "true");
+        else t.removeAttribute("data-active");
+      }
       var preview = box.querySelector(".lg-diagram-preview");
       var source = box.querySelector(".lg-diagram-source");
       if (preview) preview.style.display = pane === "source" ? "none" : "";

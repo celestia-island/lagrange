@@ -19,7 +19,9 @@ use hikari_components::display::{
 use hikari_components::feedback::{Spinner, SpinnerProps, SpinnerSize};
 use hikari_components::layout::divider::{DividerOrientation, DividerVariant};
 use hikari_components::layout::{Col, ColProps, Divider, DividerProps};
-use hikari_components::navigation::{Menu, MenuProps};
+use hikari_components::navigation::{
+    Menu, MenuProps, SegmentedTabOption, SegmentedTabs, SegmentedTabsProps,
+};
 use hikari_components::production::{CodeHighlight, CodeHighlightProps};
 use tairitsu_vdom::{el, txt, VNode};
 
@@ -583,27 +585,30 @@ fn render_diagram_block(kind: DiagramKind, source: &str) -> VNode {
         ..Default::default()
     });
 
-    let toggle = VNode::Element(Box::new(
-        el("div")
-            .attr("class", "lg-diagram-toggle")
-            .attr("role", "tablist")
-            .children(vec![
-                VNode::Element(Box::new(
-                    el("button")
-                        .attr("type", "button")
-                        .attr("class", "lg-diagram-toggle-btn active")
-                        .attr("data-pane", "preview")
-                        .child(txt("Preview")),
-                )),
-                VNode::Element(Box::new(
-                    el("button")
-                        .attr("type", "button")
-                        .attr("class", "lg-diagram-toggle-btn")
-                        .attr("data-pane", "source")
-                        .child(txt("Source")),
-                )),
-            ]),
-    ));
+    // The pane switch IS the family's segmented control (the Rust SSR form of
+    // Vue `HkTabs variant="segmented"` — same sheet, same pre-measurement DOM,
+    // no second hand-written pill for the boot pass to swap away). Each
+    // trigger keeps its `data-pane` hook: the webui hydration re-parents the
+    // panes and keys off it, and the legacy lane's delegated runtime clicks it.
+    let toggle = SegmentedTabs(SegmentedTabsProps {
+        items: vec![
+            SegmentedTabOption {
+                key: "preview".to_string(),
+                label: "Preview".to_string(),
+                attrs: vec![("data-pane".to_string(), "preview".to_string())],
+                ..Default::default()
+            },
+            SegmentedTabOption {
+                key: "source".to_string(),
+                label: "Source".to_string(),
+                attrs: vec![("data-pane".to_string(), "source".to_string())],
+                ..Default::default()
+            },
+        ],
+        active_key: "preview".to_string(),
+        aria_label: "Preview / Source".to_string(),
+        ..Default::default()
+    });
 
     VNode::Element(Box::new(
         el("div")
@@ -839,6 +844,48 @@ mod tests {
         );
         // The label slot carries the language, not the raw token.
         assert!(html.contains(">rust<"), "language label missing: {html}");
+    }
+
+    /// The pane switch IS the family's segmented control, NOT a hand-written
+    /// pill: the SSR wire carries HkTabs' segmented radiogroup (the shape the
+    /// boot pass swaps for the live control — same sheet, no visual swap) and
+    /// the retired `.lg-diagram-toggle*` markup never comes back. This is the
+    /// renderer-side oracle; the webui fixture only CARRIES this shape.
+    ///
+    /// MUT:ssr-pill-is-family-control — reverting to the hand-written pill
+    /// (or dropping the SegmentedTabs call) turns every assertion red.
+    #[test]
+    fn the_pane_switch_is_the_family_segmented_control() {
+        let html = render_to_html(&parse("```mermaid\nflowchart TD\n  A --> B\n```\n"));
+        // The family control's shape… Presence pins, never sequence (the SSR
+        // emitter sorts attributes).
+        assert!(
+            html.contains("class=\"hk-tabs\"")
+                && html.matches("data-variant=\"segmented\"").count() == 2,
+            "root: {html}"
+        );
+        assert!(
+            html.matches("role=\"radiogroup\"").count() == 1,
+            "radiogroup: {html}"
+        );
+        assert!(
+            html.contains(r#"class="hk-tabs-indicator""#),
+            "indicator: {html}"
+        );
+        assert!(html.contains(r#"role="radio""#), "radio triggers: {html}");
+        assert!(html.contains("aria-checked=\"true\""), "checked: {html}");
+        assert!(html.contains("tabindex=\"-1\""), "roving tabindex: {html}");
+        // …the per-trigger hooks the two runtimes key off…
+        assert!(
+            html.contains(r#"data-pane="preview""#),
+            "preview hook: {html}"
+        );
+        assert!(
+            html.contains(r#"data-pane="source""#),
+            "source hook: {html}"
+        );
+        // …and NO trace of the retired hand-written pill.
+        assert!(!html.contains("lg-diagram-toggle"), "retired pill: {html}");
     }
 
     /// The diagram card's copy control IS the family IconButton (ghost, 28px,

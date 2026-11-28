@@ -46,6 +46,11 @@ fn webui_component_css() -> String {
     hikari_components::basic::icon_button::IconButtonComponent::register(&mut registry);
     // SSR preview placeholders use the same centered Spinner as the Vue board.
     hikari_components::feedback::spinner::SpinnerComponent::register(&mut registry);
+    // The pane switch is the family's segmented control (the Rust SSR form of
+    // HkTabs) — without its sheet the pill renders as bare buttons.
+    hikari_components::navigation::segmented_tabs::SegmentedTabsComponent::register(
+        &mut registry,
+    );
     // `.hk-tag` chips (inline code spans, frontmatter tags).
     hikari_components::display::tag::TagComponent::register(&mut registry);
 
@@ -72,6 +77,9 @@ fn hikari_component_css() -> String {
     // unstyled default box again.
     hikari_components::basic::icon_button::IconButtonComponent::register(&mut registry);
     hikari_components::feedback::spinner::SpinnerComponent::register(&mut registry);
+    hikari_components::navigation::segmented_tabs::SegmentedTabsComponent::register(
+        &mut registry,
+    );
     // The layout group is NOT covered by register_available — but the site
     // top bar renders hikari's header grammar (.hk-header*), so its sheet
     // must ship too.
@@ -205,6 +213,7 @@ mod tests {
                 ".hk-code-highlight-copy",
                 ".hk-icon-button-ghost",
                 ".hk-spinner-centered",
+                ".hk-tabs-list",
             ] {
                 assert!(
                     css.contains(needle),
