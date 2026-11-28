@@ -144,6 +144,10 @@ describe("diagram embedded content spacing", () => {
   /// MUT:diagram-host-floor — restoring `min-height: 120px` in either sheet
   /// turns this red.
   it("carries no retired toggle-pill rules in either lane", () => {
+    // MUT:ssr-pill-owns-its-look — this pin never passes while a retired
+    // `.lg-diagram-toggle` rule exists in either sheet, and it catches the
+    // fixture resurfacing the old pill markup too (reviewer-proven: a
+    // re-added rule kept 13/13 green before this existed).
     const legacy = stripComments(
       readFileSync(resolve(here, "../../../../../styles/layout.scss"), "utf8"),
     );
