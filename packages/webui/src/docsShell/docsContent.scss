@@ -216,8 +216,8 @@
   // `.lg-diagram-toggle*` rules died with the hand-written markup; keeping
   // them would be dead CSS keyed to nothing.
   //
-  // MUT:ssr-pill-owns-its-look — re-adding a `.lg-diagram-toggle` rule never
-  // passes the absence pin in diagramCardLayout.test.ts.
+  // MUT:ssr-pill-owns-its-look — re-adding a `.lg-diagram-toggle` rule fails
+  // the retired-markup absence pin in diagramCardLayout.test.ts.
   .lg-diagram-preview {
     display: flex;
     align-items: flex-start;

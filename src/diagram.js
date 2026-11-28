@@ -87,7 +87,8 @@
         var t = triggers[i];
         var isActive = t === btn;
         t.setAttribute("aria-checked", isActive ? "true" : "false");
-        t.setAttribute("tabindex", isActive ? "0" : "-1");
+        if (isActive) t.removeAttribute("tabindex");
+        else t.setAttribute("tabindex", "-1");
         if (isActive) t.setAttribute("data-active", "true");
         else t.removeAttribute("data-active");
       }

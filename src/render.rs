@@ -873,16 +873,37 @@ mod tests {
             "indicator: {html}"
         );
         assert!(html.contains(r#"role="radio""#), "radio triggers: {html}");
-        assert!(html.contains("aria-checked=\"true\""), "checked: {html}");
-        assert!(html.contains("tabindex=\"-1\""), "roving tabindex: {html}");
-        // …the per-trigger hooks the two runtimes key off…
+        // …per-TRIGGER grouping: the checked+active state must sit on the
+        // PREVIEW trigger specifically (a pill that ships with Source
+        // selected is the regression this oracle exists to catch), with the
+        // roving tabindex on the other one.
+        // The card also carries the copy IconButton and data-pane'd pane
+        // wrappers; the pill triggers are the buttons WITH role="radio".
+        let triggers: Vec<&str> = html
+            .split("<button")
+            .skip(1)
+            .filter(|t| t.contains("role=\"radio\""))
+            .collect();
+        assert_eq!(triggers.len(), 2, "trigger count: {html}");
+        let preview = triggers
+            .iter()
+            .find(|t| t.contains("data-pane=\"preview\""))
+            .unwrap_or_else(|| panic!("preview trigger missing: {html}"));
+        let source = triggers
+            .iter()
+            .find(|t| t.contains("data-pane=\"source\""))
+            .unwrap_or_else(|| panic!("source trigger missing: {html}"));
         assert!(
-            html.contains(r#"data-pane="preview""#),
-            "preview hook: {html}"
+            preview.contains("aria-checked=\"true\"") && preview.contains("data-active=\"true\""),
+            "preview must be the selected trigger: {html}"
         );
         assert!(
-            html.contains(r#"data-pane="source""#),
-            "source hook: {html}"
+            !preview.contains("tabindex=\"-1\""),
+            "the selected trigger joins the tab sequence: {html}"
+        );
+        assert!(
+            source.contains("aria-checked=\"false\"") && source.contains("tabindex=\"-1\""),
+            "source must be unchecked + arrow-reachable: {html}"
         );
         // …and NO trace of the retired hand-written pill.
         assert!(!html.contains("lg-diagram-toggle"), "retired pill: {html}");
