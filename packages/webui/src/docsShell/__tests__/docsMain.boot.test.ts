@@ -238,6 +238,62 @@ describe("docsMain boot — pane switching", () => {
   });
 });
 
+describe("docsMain boot — live component blocks", () => {
+  // MUT:live-blocks-boot — the boot upgrade list must wire the live
+  // block delegation: the webui lane renders the Rust chrome (language
+  // picker, preview/source tabs) but never shipped the legacy runtime,
+  // so without the installer every toggle was dead chrome (lagrange #211
+  // review附带). Dropping installLiveBlocks from boot turns both halves
+  // red.
+  it("boots live blocks responsive: tabs and language clicks re-filter", { timeout: 20000 }, async () => {
+    fixture();
+    // Append a live block (the renderer's shape) beside the mermaid card.
+    const payload = document.getElementById("lagrange-page-data") as HTMLScriptElement;
+    const page = JSON.parse(payload.textContent as string);
+    page.html += '<div class="lg-live-block">'
+      + '<div class="lg-live-langs">'
+      + '<button class="lg-live-lang" data-lang="rust">Rust</button>'
+      + '<button class="lg-live-lang active" data-lang="tsx">TSX</button></div>'
+      + '<div class="lg-live-tabs">'
+      + '<button class="lg-live-tab active" data-tab="preview">Preview</button>'
+      + '<button class="lg-live-tab" data-tab="source">Source</button></div>'
+      + '<div class="lg-live-preview" data-lang-group="rust" style="display:none">rust preview</div>'
+      + '<div class="lg-live-preview" data-lang-group="tsx">tsx preview</div>'
+      + '<pre data-lg-source data-lang-group="rust" style="display:none">rust source</pre>' +
+      '<pre data-lg-source data-lang-group="tsx" style="display:none">tsx source</pre>'
+      + "</div>";
+    payload.textContent = JSON.stringify(page);
+
+    vi.stubGlobal("location", { assign: vi.fn(), replace: vi.fn() });
+    vi.stubGlobal("navigator", {
+      clipboard: { writeText: async () => {} },
+      language: "en",
+      languages: ["en"],
+      userAgent: "vitest",
+    });
+    await boot();
+    const block = document.querySelector(".lg-live-block")!;
+    const visible = (el: Element): boolean => el.style.display !== "none";
+    const click = (sel: string): void =>
+      block.querySelector<HTMLElement>(sel)!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+
+    click('[data-tab="source"]');
+    const previews = [...block.querySelectorAll<HTMLElement>(".lg-live-preview")];
+    expect(previews.every((p) => !visible(p)), "source hides previews").toBe(true);
+    const src = [...block.querySelectorAll<HTMLElement>("[data-lg-source]")].find(
+      (s) => s.getAttribute("data-lang-group") === "tsx",
+    )!;
+    expect(visible(src), "active language's source shows").toBe(true);
+
+    click('[data-lang="rust"]');
+    const rustSrc = [...block.querySelectorAll<HTMLElement>("[data-lg-source]")].find(
+      (s) => s.getAttribute("data-lang-group") === "rust",
+    )!;
+    expect(visible(rustSrc), "language click re-filters the source view").toBe(true);
+    vi.unstubAllGlobals();
+  });
+});
+
 describe("docsMain boot — diagram chrome localization", () => {
   it("renders the diagram toggle and copy label in the page's locale", { timeout: 15000 }, async () => {
     fixture();

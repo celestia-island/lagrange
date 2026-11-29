@@ -218,6 +218,19 @@
   //
   // MUT:ssr-pill-owns-its-look — re-adding a `.lg-diagram-toggle` rule fails
   // the retired-markup absence pin in diagramCardLayout.test.ts.
+  // ── height-tween band fill ──────────────────────────────────────────
+  // While the pane swap's height tween is armed, the shrinking direction
+  // leaves a band between the incoming (shorter) content and the
+  // container's still-tall box; unpainted, it shows the card's raw
+  // background — pure black in dark themes (user report, 2026-11-29).
+  // Scoped to the armed tween only: stretch both panes and paint them
+  // with the code surface so the band reads as content. At rest this
+  // rule does not exist.
+  .hk-dswap[data-height-anim] .lagrange-docs-diagram-pane {
+    min-height: 100%;
+    background: rgb(var(--hi-color-bg-container, var(--color-background)));
+  }
+
   .lg-diagram-preview {
     display: flex;
     align-items: flex-start;
