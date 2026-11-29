@@ -8,6 +8,6 @@ on:
   workflow_dispatch:
 jobs:
   family-versions:
-    uses: celestia-island/celestia-devtools/.github/workflows/family-versions.yml@bcf5ed8f3caebe8dbf0a528ab9deecb6d42cf211
+    uses: celestia-island/celestia-devtools/.github/workflows/family-versions.yml@726814414196662157af77a156e37bdbdad6afcb
     with:
-      devtools-ref: bcf5ed8f3caebe8dbf0a528ab9deecb6d42cf211
+      devtools-ref: 726814414196662157af77a156e37bdbdad6afcb

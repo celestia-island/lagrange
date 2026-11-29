@@ -470,6 +470,65 @@ function copyFrom(
 
 
 /**
+ * Live component blocks (hikari fences): language + preview/source
+ * toggles. The BODY is the Rust renderer's markup; the legacy lane wired
+ * these from its inline runtime, which the webui lane never ships — so
+ * every live block on this lane was a dead chrome (R1 of #211's review
+ * surfaced it: tabs and the language switcher render, nothing responds).
+ * Delegated, mirroring the legacy runtime's semantics: a language click
+ * activates that language and shows the previews in its group; a tab
+ * click activates the tab and, for source, hides the previews and shows
+ * the matching source block instead.
+ */
+let liveBlocksInstalled = false;
+
+export function installLiveBlocks(): void {
+  if (liveBlocksInstalled) return;
+  liveBlocksInstalled = true;
+
+  // Apply the block's (view, language) pair: preview shows the active
+  // language's preview; source shows the active language's source block.
+  // BOTH toggles funnel through here, so a language switch re-applies the
+  // CURRENT view (the legacy runtime only re-filtered the previews — a
+  // language click in source view left the wrong source showing).
+  function apply(block: Element, isSource: boolean): void {
+    const sel =
+      (block.querySelector<HTMLElement>(".lg-live-lang.active"))?.getAttribute("data-lang") ?? "tsx";
+    for (const p of block.querySelectorAll<HTMLElement>(".lg-live-preview")) {
+      p.style.display = isSource ? "none" : p.getAttribute("data-lang-group") === sel ? "" : "none";
+    }
+    for (const s of block.querySelectorAll<HTMLElement>("[data-lg-source]")) {
+      s.style.display = isSource && s.getAttribute("data-lang-group") === sel ? "" : "none";
+    }
+  }
+
+  document.addEventListener("click", (event) => {
+    const target = event.target as HTMLElement | null;
+    // Language toggle: activate the picked language, re-apply the CURRENT
+    // view (preview or source) for it.
+    const lang = target?.closest?.(".lg-live-lang") as HTMLElement | null;
+    if (lang) {
+      const block = lang.closest(".lg-live-block");
+      if (!block) return;
+      for (const l of block.querySelectorAll<HTMLElement>(".lg-live-lang")) l.classList.remove("active");
+      lang.classList.add("active");
+      const isSource = (block.querySelector('.lg-live-tab.active') as HTMLElement | null)?.getAttribute("data-tab") === "source";
+      apply(block, isSource);
+      return;
+    }
+    // State toggle: preview shows the previews; source shows the matching
+    // source block for the ACTIVE language instead.
+    const tab = target?.closest?.(".lg-live-tab") as HTMLElement | null;
+    if (!tab) return;
+    const block = tab.closest(".lg-live-block");
+    if (!block) return;
+    for (const t of block.querySelectorAll<HTMLElement>(".lg-live-tab")) t.classList.remove("active");
+    tab.classList.add("active");
+    apply(block, tab.getAttribute("data-tab") === "source");
+  });
+}
+
+/**
  * Translate the STATIC chrome the Rust renderer emits: the diagram cards'
  * Preview/Source toggle and their copy button. The markup ships English as
  * the no-JS fallback (the renderer is language-agnostic), and the legacy lane
@@ -546,6 +605,7 @@ async function boot(): Promise<void> {
   for (const upgrade of [
     localizeStaticChrome,
     installCodeCopy,
+    installLiveBlocks,
     mountMermaidBoxes,
     renderMathBoxes,
     mountTableScrollShells,
