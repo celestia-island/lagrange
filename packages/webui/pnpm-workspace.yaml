@@ -78,3 +78,7 @@ minimumReleaseAgeExclude:
   # matches chrome size, pane swaps tween their height, and mermaid edge
   # captions clamp + tooltip — hikari#1641/#1642.
   - '@celestia-island/hikari@0.55.514'
+  # Same-day pickup (2026-11-29): the pane-swap tween writes its target
+  # without an animation frame (background/automation pages starve rAF and
+  # the tween degraded to a snap) - hikari#1645.
+  - '@celestia-island/hikari@0.55.515'
