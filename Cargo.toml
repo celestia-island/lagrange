@@ -73,8 +73,8 @@ tairitsu-hooks = "^0.5"
 # tairitsu macros (rsx!, component!, define_props — needed by hikari components).
 tairitsu-macros = "^0.5"
 # Theming: hikari color palette + icon system.
-hikari-palette = "^0.3"
-hikari-icons = { version = "^0.3", default-features = false }
+hikari-palette = "^0.6"
+hikari-icons = { version = "^0.6", default-features = false }
 # Hikari UI components (Card, CodeHighlight, Typography, etc.) — rendered via
 # tairitsu-vdom SSR at build time, same VNode→HTML path lagrange already uses.
 # Uses local path for dev; crates.io consumers get the published version.
@@ -83,7 +83,7 @@ hikari-icons = { version = "^0.3", default-features = false }
 # compiled to a "CSS generation failed" comment in downstream builds.
 hikari-components = "^0.6"
 # Hikari i18n — component UI string translations (copy/cancel/etc.)
-hikari-i18n = "^0.3"
+hikari-i18n = "^0.6"
 
 [dev-dependencies]
 tempfile = "^3"
