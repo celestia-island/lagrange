@@ -470,7 +470,7 @@ function copyFrom(
 
 
 /**
- * Live component blocks (\`\`\`hikari fences): language + preview/source
+ * Live component blocks (hikari fences): language + preview/source
  * toggles. The BODY is the Rust renderer's markup; the legacy lane wired
  * these from its inline runtime, which the webui lane never ships — so
  * every live block on this lane was a dead chrome (R1 of #211's review
