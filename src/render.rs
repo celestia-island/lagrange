@@ -569,17 +569,21 @@ fn render_diagram_block(kind: DiagramKind, source: &str) -> VNode {
     let lang = kind.source_lang();
     let highlighted = highlight::highlight(source, lang);
 
-    // The copy control IS the family's IconButton component (ghost, 28px,
-    // ContentCopy) — the same control the chest headers dock in their top-right
-    // action area. The component's own clipboard handler is wasm-only and this
+    // The copy control IS the family's IconButton component (ghost, 32px,
+    // ContentCopy) — the size the page chrome's own top-right actions
+    // render on desktop (`useChromeActionSize`), which is the control this
+    // button sits next to in the reader's eye; at 28px it read as a
+    // different, tighter control beside the 36px pill (measured on the
+    // docs sites, 2026-11-29: pill 36.1 / header buttons 32 / this 28).
+    // The component's own clipboard handler is wasm-only and this
     // lane is SSR, so the button is inert here; the docs shell's delegated
     // handler copies the card's raw source (see `installCodeCopy`). No
-    // `data-copy` payload: `IconButtonProps` has no pass-through attribute, and
-    // the source lives in the card's own `.lg-diagram-raw`.
+    // `data-copy` payload: `IconButtonProps` has no pass-through attribute,
+    // and the source lives in the card's own `.lg-diagram-raw`.
     let copy_btn = IconButton(IconButtonProps {
         icon: Some(hikari_components::prelude::MdiIcon::ContentCopy),
         variant: IconButtonVariant::Ghost,
-        size: IconButtonSize::S28,
+        size: IconButtonSize::S32,
         aria_label: Some("Copy code".to_string()),
         title: Some("Copy code".to_string()),
         ..Default::default()
@@ -909,7 +913,7 @@ mod tests {
         assert!(!html.contains("lg-diagram-toggle"), "retired pill: {html}");
     }
 
-    /// The diagram card's copy control IS the family IconButton (ghost, 28px,
+    /// The diagram card's copy control IS the family IconButton (ghost, 32px,
     /// ContentCopy) — not a hand-styled button and not the old
     /// `hi-code-highlight-copy` scaffold (which had no sheet on the webui lane
     /// and rendered as a bordered box with both glyphs visible).
@@ -926,9 +930,13 @@ mod tests {
         );
         // The hook for the delegated handler is the COMPONENT's own classes
         // scoped by the card (`IconButtonProps` has no class pass-through —
-        // the pre-#199 `lg-diagram-copy` hook class cannot ride it).
+        // the pre-#199 `lg-diagram-copy` hook class cannot ride it). The
+        // size is the page chrome's desktop action size (32) — the control
+        // this button reads against; MUT:diagram-copy-size — reverting to
+        // S28 turns this pin red (28px read as a tighter control beside
+        // the 36px pill and the 32px header actions).
         assert!(
-            html.contains("hk-icon-button-28") && html.contains("hk-icon-button-ghost"),
+            html.contains("hk-icon-button-32") && html.contains("hk-icon-button-ghost"),
             "family size/variant classes missing: {html}"
         );
         // No payload attribute: the handler copies the card's raw source.
@@ -956,12 +964,22 @@ mod tests {
             1,
             "outer header: {html}"
         );
+        // Scoped to the SOURCE pane's slice: the page never carries a
+        // `hk-code-highlight-header` anywhere, so an unscoped contains()
+        // is vacuously true. The header only enters the tree when
+        // show_header flips on (the embedded CodeHighlight keeps its whole
+        // right cluster, copy control included, behind that flag) — which
+        // is exactly the regression this slice catches.
+        let source_at = html
+            .find("lg-diagram-source")
+            .expect("the source pane must exist: {html}");
+        let source_tail = &html[source_at..];
         assert!(
-            !html.contains("hk-code-highlight-header"),
+            !source_tail.contains("hk-code-highlight-header"),
             "nested header: {html}"
         );
         assert!(
-            !html.contains("hk-code-highlight-copy"),
+            !source_tail.contains("hk-code-highlight-copy"),
             "nested copy: {html}"
         );
         assert!(

@@ -26,7 +26,7 @@
 // Multi-page navigation is real page loads, not SPA routing: sidebar
 // rows and locale picks assign location to the per-language URL the
 // build emitted.
-import { computed, defineComponent, onMounted, ref, type PropType } from "vue";
+import { computed, defineComponent, Fragment, onMounted, ref, type PropType } from "vue";
 import {
   HkAdaptiveDialog,
   HkAdminHeader,
@@ -36,6 +36,7 @@ import {
   HkMenu,
   HkSidebar,
   HkThemePanelContent,
+  HkToast,
   provideMenuGroupState,
   useI18n,
   useChromeActionSize,
@@ -202,7 +203,8 @@ export const LagrangeDocsShell = defineComponent({
     const toast = useToast();
 
     return () => (
-      <HkFaceShell
+      <Fragment>
+        <HkFaceShell
         sidebarCollapsible
         sidebarWidth="248px"
         sidebarRailStyle={railStyle.value}
@@ -345,7 +347,16 @@ export const LagrangeDocsShell = defineComponent({
             </article>
           ),
         }}
-      </HkFaceShell>
+        </HkFaceShell>
+        {/* The family toast stack. Without a mounted `<HkToast>` every
+         * push — the solar-applied confirmation above, and (since
+         * hikari 0.55.514) every copy button's success/failure toast —
+         * was a blind write into the store: this host is what renders
+         * it (chest's AppShell wires the same pair). It teleports to
+         * the family overlay root, so its position in this tree is
+         * irrelevant to where it paints. */}
+        <HkToast />
+      </Fragment>
     );
   },
 });

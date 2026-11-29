@@ -74,3 +74,7 @@ minimumReleaseAgeExclude:
   # Viewport pickup: readable linear zoom, capped stage, full minimap and
   # loading state, hikari#1625.
   - '@celestia-island/hikari@0.55.513'
+  # Docs-UX pickup (2026-11-29): copy buttons toast, the diagram copy button
+  # matches chrome size, pane swaps tween their height, and mermaid edge
+  # captions clamp + tooltip — hikari#1641/#1642.
+  - '@celestia-island/hikari@0.55.514'
