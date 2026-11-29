@@ -63,6 +63,29 @@ describe("navToMenuItems", () => {
 });
 
 describe("LagrangeDocsShell", () => {
+  // MUT:shell-toast-host — the shell mounts the family toast stack: every
+  // push (copy success/failure, the theme panel's applied confirmation)
+  // renders through it. Without a mounted `<HkToast>` the pushes are
+  // blind writes into the store — exactly the "copy gives no feedback"
+  // defect this PR fixes — and the copy tests above would still pass
+  // (the store is a module singleton; rendering is this host's job).
+  it("mounts the family toast stack and renders pushed toasts", async () => {
+    const { root } = await mount(LagrangeDocsShell, { page: makePage() });
+    // The stack TELEPORTS to the family overlay root — it is mounted by
+    // this shell but never paints inside it.
+    expect(document.querySelector(".hk-toast-container"), "the stack host (teleported)").toBeTruthy();
+    expect(root.querySelector(".hk-toast-container")).toBeNull();
+    const { useToast } = await import("@celestia-island/hikari");
+    useToast().success("caption probe");
+    await nextTick();
+    expect(
+      [...document.querySelectorAll(".hk-toast-item")].some((el) => el.textContent?.includes("caption probe")),
+      "a pushed toast renders",
+    ).toBe(true);
+    const { toasts, remove } = useToast();
+    for (const slot of [...toasts]) remove(slot.id);
+  });
+
   it("renders the brand logo and page title in the admin header", async () => {
     const { root } = await mount(LagrangeDocsShell, { page: makePage() });
     const header = root.querySelector(".s-glass-header");

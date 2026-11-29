@@ -18,7 +18,11 @@ import {
   HkMermaidDiagram,
   HkTabs,
   initTheme,
+  installHkTouchHintBridge,
+  installHkTooltipBridge,
+  useClipboardWithToast,
   useI18n,
+  useToast,
   type SwapDirection,
 } from "@celestia-island/hikari";
 import { mermaidParser } from "@celestia-island/hikari/mermaid";
@@ -197,7 +201,17 @@ function upgradeDiagramCard(
           ),
           h(
             HkDirectionalSwap,
-            { swapKey: pane.value, direction: direction.value },
+            {
+              swapKey: pane.value,
+              direction: direction.value,
+              // The two panes are different heights (a rendered board vs
+              // its source block); without this the grid's single cell
+              // snaps at the exchange's edges — taller the instant the
+              // swap starts, shorter the frame it ends (measured live:
+              // 360px → 278px in one frame). The tween is the family
+              // swap's opt-in height animation (hikari 0.55.514).
+              animateHeight: true,
+            },
             {
               default: () => {
                 const isPreview = pane.value === "preview";
@@ -375,37 +389,6 @@ function renderMathBoxes(): void {
 }
 
 /**
- * Copy `text`, mirroring tairitsu's `ClipboardOps::copy_to_clipboard`
- * (navigator.clipboard, then the hidden-textarea execCommand fallback).
- * Returns false only when both paths are unavailable — a caller may then
- * surface failure instead of silently doing nothing.
- */
-export async function copyText(text: string): Promise<boolean> {
-  try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-    // Fall through to the legacy path.
-  }
-  try {
-    const area = document.createElement("textarea");
-    area.value = text;
-    area.setAttribute("readonly", "");
-    area.style.position = "fixed";
-    area.style.opacity = "0";
-    document.body.appendChild(area);
-    area.select();
-    const ok = document.execCommand("copy");
-    document.body.removeChild(area);
-    return ok;
-  } catch {
-    return false;
-  }
-}
-
-/**
  * Code-block copy buttons. The BODY is the Rust renderer's markup
  * (`button.hi-code-highlight-copy[data-copy]`); the legacy lane wired
  * these from its inline runtime, which the webui lane never ships — so
@@ -414,6 +397,17 @@ export async function copyText(text: string): Promise<boolean> {
  *
  * Delegated, so it keeps working for blocks added later, and it only
  * paints the `copied` state when the copy actually succeeded.
+ *
+ * Feedback is the FAMILY's, not this shell's invention: the copy runs
+ * through `useClipboardWithToast` (hikari's clipboard + toast wiring,
+ * upstreamed from chest's plana-legacy layer), so a landed write raises
+ * the localized "copied" toast and a refused write raises the failure
+ * one — the same vocabulary every family console speaks. Until 0.55.514
+ * the only feedback was a bare `.copied` class NOTHING styled: clicks
+ * landed, the clipboard got the text, and the reader saw nothing at all
+ * (measured on docs sites 2026-11-29 — 0 toasts, and the shell did not
+ * even mount the `<HkToast>` stack, so the theme panel's own applied
+ * toast was a blind push too; LagrangeDocsShell mounts it now).
  */
 let codeCopyInstalled = false;
 
@@ -423,6 +417,10 @@ export function installCodeCopy(): void {
   // fires the same click again and writes the clipboard twice.
   if (codeCopyInstalled) return;
   codeCopyInstalled = true;
+  // Module scope is safe for both hooks: the toast store and the i18n
+  // table are module-level reactives (no component injection), and the
+  // locale is installed before this upgrade runs in `boot()`.
+  const clipboard = useClipboardWithToast(useToast());
   document.addEventListener("click", (event) => {
     const target = event.target as HTMLElement | null;
     // Two button families: the renderer's own diagram-card copy button
@@ -441,7 +439,7 @@ export function installCodeCopy(): void {
     ) as HTMLElement | null;
     if (diagram) {
       const raw = diagram.closest(".lg-diagram")?.querySelector(".lg-diagram-raw");
-      copyFrom(diagram, raw?.textContent ?? "");
+      copyFrom(clipboard, diagram, raw?.textContent ?? "");
       return;
     }
     const card = target?.closest?.(
@@ -449,18 +447,25 @@ export function installCodeCopy(): void {
     ) as HTMLElement | null;
     if (card) {
       const code = card.closest(".hk-code-highlight")?.querySelector("pre code");
-      copyFrom(card, code?.textContent ?? "");
+      copyFrom(clipboard, card, code?.textContent ?? "");
       return;
     }
   });
 }
 
-function copyFrom(button: HTMLElement, text: string): void {
-    void copyText(text).then((ok) => {
-      button.classList.toggle("copied", ok);
-      if (!ok) return;
-      window.setTimeout(() => button.classList.remove("copied"), 1500);
-    });
+function copyFrom(
+  clipboard: { copy: (text: string) => Promise<boolean> },
+  button: HTMLElement,
+  text: string,
+): void {
+  void clipboard.copy(text).then((ok) => {
+    // The class stays as the host-facing hook (tests pin it; a future
+    // icon-swap style can key off it) — the toast above is the feedback
+    // the reader actually sees.
+    button.classList.toggle("copied", ok);
+    if (!ok) return;
+    window.setTimeout(() => button.classList.remove("copied"), 1500);
+  });
 }
 
 
@@ -509,6 +514,15 @@ async function boot(): Promise<void> {
   // body renderer) reads the parser engine off this global. Register at
   // boot, before the first mount — the convention is not reactive.
   (globalThis as Record<string, unknown>).hkMermaidParser = mermaidParser;
+
+  // The family tooltip bridges (chest's main.ts wires the same pair):
+  // hover on any `title`-carrying element shows the house bubble instead
+  // of the browser's, and a touch long-press shows the docked hint bar.
+  // The mermaid board's edge captions carry their full text in `title`
+  // (0.55.514) — without these bridges a docs reader gets the bare
+  // native tooltip instead of the family surface.
+  installHkTooltipBridge();
+  installHkTouchHintBridge();
 
   const page = readPageData();
   await installDocsLocale(page.lang);

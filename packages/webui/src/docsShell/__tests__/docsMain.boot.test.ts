@@ -10,6 +10,7 @@
 // not a behaviour claim about the module.
 // The self-execution guard skips auto-boot under vitest.
 import { describe, expect, it, vi } from "vitest";
+import { nextTick } from "vue";
 import { boot } from "../docsMain";
 import type { DocsPageData } from "../types";
 
@@ -39,7 +40,7 @@ function fixture(): void {
       + '<div class="hk-tabs-indicator"></div>'
       + '<button type="button" class="hk-tabs-trigger" role="radio" aria-checked="true" data-active="true" data-pane="preview">Preview</button>'
       + '<button type="button" class="hk-tabs-trigger" role="radio" aria-checked="false" tabindex="-1" data-pane="source">Source</button>'
-      + '</div></div><button type="button" class="hk-icon-button hk-icon-button-28 hk-icon-button-ghost" aria-label="Copy code" title="Copy code"><span class="hk-icon-button-icon"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M19,21H8V7H19M19,5H8A2,2 0 0,0 8,23H19A2,2 0 0,0 21,21V7A2,2 0 0,0 19,5M16,1H4A2,2 0 0,0 2,3V17H4V3H16V1Z"/></svg></span></button>'
+      + '</div></div><button type="button" class="hk-icon-button hk-icon-button-32 hk-icon-button-ghost" aria-label="Copy code" title="Copy code"><span class="hk-icon-button-icon"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M19,21H8V7H19M19,5H8A2,2 0 0,0 8,23H19A2,2 0 0,0 21,21V7A2,2 0 0,0 19,5M16,1H4A2,2 0 0,0 2,3V17H4V3H16V1Z"/></svg></span></button>'
       + '</div></div>'
       // The REAL renderer shape (`src/render.rs` render_diagram_block): a
       // preview pane holding the canvas + the hidden raw source, and a
@@ -182,6 +183,58 @@ describe("docsMain boot — pane switching", () => {
       "coming back to Preview must re-mount the diagram host (the deployed defect rendered an empty canvas here)",
     ).not.toBeNull();
     vi.unstubAllGlobals();
+  });
+
+  // MUT:swap-height-tween — the card's panes are different heights, and
+  // the grid snap at the exchange's edges is the "hard" height change the
+  // reader reported (live: 360px → 278px in one frame). The card must arm
+  // the family swap's height tween (data-height-anim + the frozen inline
+  // height while both generations are on stage) and release it on settle;
+  // dropping `animateHeight` from the HkDirectionalSwap props turns both
+  // halves red.
+  it("arms the height tween across a pane switch and releases it on settle", { timeout: 20000 }, async () => {
+    fixture();
+    vi.stubGlobal("location", { assign: vi.fn(), replace: vi.fn() });
+    vi.stubGlobal("navigator", {
+      clipboard: { writeText: async () => {} },
+      language: "en",
+      languages: ["en"],
+      userAgent: "vitest",
+    });
+    // happy-dom reports offsetHeight 0 everywhere; the tween skips
+    // unreadable heights BY DESIGN (a 0px freeze would collapse the
+    // card). Stub a readable pair so the tween arms for real — the
+    // component reads these on the host and the incoming item.
+    const proto = HTMLElement.prototype;
+    const shadow = Object.getOwnPropertyDescriptor(proto, "offsetHeight");
+    Object.defineProperty(proto, "offsetHeight", { configurable: true, get: () => 120 });
+    try {
+      await boot();
+      const host = document.querySelector<HTMLElement>(".hk-dswap");
+      expect(host, "the pane swap host").not.toBeNull();
+      expect(host!.hasAttribute("data-height-anim")).toBe(false);
+      clickPane("Source");
+      // Two ticks land the incoming item and fire the enter hook, which
+      // arms the tween SYNCHRONOUSLY — timer-based sampling misses it in
+      // a DOM without real CSS transitions (the exchange completes on
+      // the next frame there, and the after-hooks have already released).
+      await nextTick();
+      await nextTick();
+      // Mid-exchange: the frozen explicit height + the armed transition.
+      expect(host!.hasAttribute("data-height-anim")).toBe(true);
+      expect(host!.style.height).not.toBe("");
+      await new Promise((r) => setTimeout(r, 500));
+      // Settled: released back to auto (the exchange's own after-hooks fire).
+      expect(host!.hasAttribute("data-height-anim")).toBe(false);
+      expect(host!.style.height).toBe("");
+    } finally {
+      // Cleanup rides finally: an assertion throwing above must not leak
+      // the prototype stub into sibling cases, and unstub takes the same
+      // path (restore the captured descriptor — happy-dom's real getter
+      // lives deeper than our shadow, so `delete` would kill it).
+      vi.unstubAllGlobals();
+      if (shadow) Object.defineProperty(proto, "offsetHeight", shadow);
+    }
   });
 });
 
