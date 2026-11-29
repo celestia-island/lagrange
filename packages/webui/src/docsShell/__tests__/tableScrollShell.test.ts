@@ -3,12 +3,12 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import { mountTableScrollShells } from "../docsMain";
 
-/** Give a host a fake overflow geometry: happy-dom does not lay out, so the
- *  three measured numbers are stubbed directly. */
-function stubGeometry(host: HTMLElement, g: { scrollLeft: number; clientWidth: number; scrollWidth: number }): void {
-  Object.defineProperty(host, "scrollLeft", { configurable: true, writable: true, value: g.scrollLeft });
-  Object.defineProperty(host, "clientWidth", { configurable: true, writable: true, value: g.clientWidth });
-  Object.defineProperty(host, "scrollWidth", { configurable: true, writable: true, value: g.scrollWidth });
+/** Give the scrolling viewport a fake overflow geometry: happy-dom does not
+ *  lay out, so the three measured numbers are stubbed directly. */
+function stubGeometry(viewport: HTMLElement, g: { scrollLeft: number; clientWidth: number; scrollWidth: number }): void {
+  Object.defineProperty(viewport, "scrollLeft", { configurable: true, writable: true, value: g.scrollLeft });
+  Object.defineProperty(viewport, "clientWidth", { configurable: true, writable: true, value: g.clientWidth });
+  Object.defineProperty(viewport, "scrollWidth", { configurable: true, writable: true, value: g.scrollWidth });
 }
 
 function bandEdges(host: HTMLElement): string[] {
@@ -17,46 +17,70 @@ function bandEdges(host: HTMLElement): string[] {
   );
 }
 
+function hostOf(): HTMLElement {
+  return document.querySelector<HTMLElement>(".lagrange-docs-table-scroll")!;
+}
+
+function viewportOf(host: HTMLElement): HTMLElement {
+  return host.querySelector<HTMLElement>(".lagrange-docs-table-viewport")!;
+}
+
 describe("mountTableScrollShells", () => {
   beforeEach(() => {
     document.body.innerHTML = "";
   });
 
-  it("mounts ONE painter per host (idempotent across repeated upgrades)", () => {
+  it("wraps the table in an inner viewport and mounts ONE painter + the themed overlay rail (idempotent)", () => {
     document.body.innerHTML =
       '<div class="lagrange-docs-table-scroll"><table><tbody><tr><td>x</td></tr></tbody></table></div>';
-    const host = document.querySelector<HTMLElement>(".lagrange-docs-table-scroll")!;
-    stubGeometry(host, { scrollLeft: 0, clientWidth: 300, scrollWidth: 900 });
+    const host = hostOf();
 
     mountTableScrollShells(document);
     mountTableScrollShells(document);
     mountTableScrollShells(document);
 
+    const viewport = viewportOf(host);
+    // Scroll duty moved: the table now lives inside the viewport, the host
+    // carries the overlay flag, and the viewport is keyboard-reachable.
+    expect(viewport).toBeTruthy();
+    expect(viewport.querySelector("table")).toBeTruthy();
+    expect(host.querySelector(":scope > table")).toBeNull();
+    expect(host.getAttribute("data-overlay")).toBe("1");
+    expect(viewport.tabIndex).toBe(0);
+
+    // Exactly one painter and one horizontal overlay rail, appended to the
+    // HOST (the engine's positioning context — rails must not scroll away).
     expect(host.querySelectorAll(".hk-edge-glow").length).toBe(1);
+    expect(host.querySelectorAll(".hk-scrollbar-track[data-axis='horizontal']").length).toBe(1);
+    expect(host.querySelectorAll(".hk-scrollbar-thumb").length).toBe(1);
   });
 
   it("lights only the edges that hide content (both mid-scroll, none when parked)", async () => {
     document.body.innerHTML =
       '<div class="lagrange-docs-table-scroll"><table><tbody><tr><td>x</td></tr></tbody></table></div>';
-    const host = document.querySelector<HTMLElement>(".lagrange-docs-table-scroll")!;
+    mountTableScrollShells(document);
+    const viewport = viewportOf(hostOf());
+    const host = hostOf();
 
     // Parked at the START of a wide table: only the RIGHT edge hides content.
-    stubGeometry(host, { scrollLeft: 0, clientWidth: 300, scrollWidth: 900 });
-    mountTableScrollShells(document);
+    // The sense now reads the viewport (the scroller), not the host.
+    stubGeometry(viewport, { scrollLeft: 0, clientWidth: 300, scrollWidth: 900 });
+    viewport.dispatchEvent(new Event("scroll"));
+    await new Promise((r) => requestAnimationFrame(() => r(null)));
     expect(bandEdges(host)).toEqual(["right"]);
 
     // MID-scroll: content hides on BOTH sides, so both bands must exist.
     // The sense runs on the next animation frame after a scroll event, so
     // the assertion waits one frame — driving the real path instead of
     // re-calling the (guarded) entry point.
-    stubGeometry(host, { scrollLeft: 300, clientWidth: 300, scrollWidth: 900 });
-    host.dispatchEvent(new Event("scroll"));
+    stubGeometry(viewport, { scrollLeft: 300, clientWidth: 300, scrollWidth: 900 });
+    viewport.dispatchEvent(new Event("scroll"));
     await new Promise((r) => requestAnimationFrame(() => r(null)));
     expect(bandEdges(host)).toEqual(["left", "right"]);
 
     // Parked at the END: nothing hides to the right any more.
-    stubGeometry(host, { scrollLeft: 600, clientWidth: 300, scrollWidth: 900 });
-    host.dispatchEvent(new Event("scroll"));
+    stubGeometry(viewport, { scrollLeft: 600, clientWidth: 300, scrollWidth: 900 });
+    viewport.dispatchEvent(new Event("scroll"));
     await new Promise((r) => requestAnimationFrame(() => r(null)));
     expect(bandEdges(host)).toEqual(["left"]);
   });
@@ -64,12 +88,18 @@ describe("mountTableScrollShells", () => {
   it("yields NO bands for a table that fits (no lamp on a table that does not scroll)", () => {
     document.body.innerHTML =
       '<div class="lagrange-docs-table-scroll"><table><tbody><tr><td>x</td></tr></tbody></table></div>';
-    const host = document.querySelector<HTMLElement>(".lagrange-docs-table-scroll")!;
-    stubGeometry(host, { scrollLeft: 0, clientWidth: 600, scrollWidth: 600 });
     mountTableScrollShells(document);
-    expect(bandEdges(host)).toEqual([]);
-    // The painter root still mounts (its contract: an empty set keeps the
-    // same subtree instead of mounting/unmounting).
-    expect(host.querySelectorAll(".hk-edge-glow").length).toBe(1);
+    const host = hostOf();
+    stubGeometry(viewportOf(host), { scrollLeft: 0, clientWidth: 600, scrollWidth: 600 });
+    viewportOf(host).dispatchEvent(new Event("scroll"));
+    return new Promise<void>((resolve) => {
+      requestAnimationFrame(() => {
+        expect(bandEdges(host)).toEqual([]);
+        // The painter root still mounts (its contract: an empty set keeps the
+        // same subtree instead of mounting/unmounting).
+        expect(host.querySelectorAll(".hk-edge-glow").length).toBe(1);
+        resolve();
+      });
+    });
   });
 });

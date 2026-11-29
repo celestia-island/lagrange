@@ -329,6 +329,42 @@ body {
     margin: 0;
   }
 
+  // Boot 升级把滚动职责移交给内视口并挂上 hikari 的 overlay 滚动条
+  // （useOverlayScrollbar）：轨道由引擎追加到宿主（定位上下文），宿主自身
+  // 必须停止裁剪，否则轨道会随内容滚走；原生条的 2px 让位也不再需要。
+  // 无 JS 时 [data-overlay] 不存在，宿主仍是原生横向滚动（渐进增强）。
+  &[data-overlay="1"] {
+    overflow: visible;
+    padding-bottom: 0;
+  }
+
+  .lagrange-docs-table-viewport {
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    min-width: 0;
+    // 原生条隐藏，让位给 hikari 的 overlay 滚动条（库内唯一滚动条皮肤，
+    // _scrollbar.scss 随 @celestia-island/hikari/styles 已在 bundle 里）。
+    scrollbar-width: none;
+
+    &::-webkit-scrollbar {
+      display: none;
+    }
+
+    > table {
+      width: auto;
+      min-width: max-content;
+      max-width: none;
+      margin: 0;
+    }
+
+    // 与 HkScrollContainer 的视口一致：div 滚动区键盘可达，焦点有家族环。
+    &:focus-visible {
+      outline: 2px solid rgb(var(--color-primary)/45%);
+      outline-offset: 2px;
+    }
+  }
+
   .hk-edge-glow {
     position: absolute;
     inset: 0;
