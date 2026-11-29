@@ -82,3 +82,7 @@ minimumReleaseAgeExclude:
   # without an animation frame (background/automation pages starve rAF and
   # the tween degraded to a snap) - hikari#1645.
   - '@celestia-island/hikari@0.55.515'
+  # Same-day pickup (2026-11-29): the family floor pairing softens off pure
+  # white/black — the docs canvas lands on paper gray / lifted ink
+  # (hikari#1652).
+  - '@celestia-island/hikari@0.55.518'
