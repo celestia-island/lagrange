@@ -966,9 +966,10 @@ mod tests {
         );
         // Scoped to the SOURCE pane's slice: the page never carries a
         // `hk-code-highlight-header` anywhere, so an unscoped contains()
-        // is vacuously true and would miss a copyable: true regression
-        // regrowing a copy button inside the source body (R1 measured the
-        // defect surviving this exact pin).
+        // is vacuously true. The header only enters the tree when
+        // show_header flips on (the embedded CodeHighlight keeps its whole
+        // right cluster, copy control included, behind that flag) — which
+        // is exactly the regression this slice catches.
         let source_at = html
             .find("lg-diagram-source")
             .expect("the source pane must exist: {html}");
