@@ -330,11 +330,13 @@ body {
   }
 
   // Boot 升级把滚动职责移交给内视口并挂上 hikari 的 overlay 滚动条
-  // （useOverlayScrollbar）：轨道由引擎追加到宿主（定位上下文），宿主自身
-  // 必须停止裁剪，否则轨道会随内容滚走；原生条的 2px 让位也不再需要。
-  // 无 JS 时 [data-overlay] 不存在，宿主仍是原生横向滚动（渐进增强）。
+  // （useOverlayScrollbar）：轨道由引擎追加到宿主（定位上下文）。宿主保持
+  // 裁剪（hidden，镜像 HkScrollContainer 的容器根）——「宽表永不撑宽页面」
+  // 的宿主契约不因换滚动者而退役，视口已是第一道裁剪，宿主兜底；原生条的
+  // 2px 让位不再需要。无 JS 时 [data-overlay] 不存在，宿主仍是原生横向滚动
+  // （渐进增强）。
   &[data-overlay="1"] {
-    overflow: visible;
+    overflow: hidden;
     padding-bottom: 0;
   }
 
@@ -358,10 +360,11 @@ body {
       margin: 0;
     }
 
-    // 与 HkScrollContainer 的视口一致：div 滚动区键盘可达，焦点有家族环。
+    // 与 HkScrollContainer 的视口一致：div 滚动区键盘可达；焦点环内描
+    // （offset 负值）——宿主 [data-overlay] 兜底裁剪下外描会越界被裁。
     &:focus-visible {
       outline: 2px solid rgb(var(--color-primary)/45%);
-      outline-offset: 2px;
+      outline-offset: -2px;
     }
   }
 

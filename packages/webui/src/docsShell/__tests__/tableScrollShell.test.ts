@@ -85,20 +85,27 @@ describe("mountTableScrollShells", () => {
     expect(bandEdges(host)).toEqual(["left"]);
   });
 
-  it("yields NO bands for a table that fits (no lamp on a table that does not scroll)", () => {
+  it("yields NO bands for a table that fits (no lamp on a table that does not scroll)", async () => {
     document.body.innerHTML =
       '<div class="lagrange-docs-table-scroll"><table><tbody><tr><td>x</td></tr></tbody></table></div>';
     mountTableScrollShells(document);
     const host = hostOf();
     stubGeometry(viewportOf(host), { scrollLeft: 0, clientWidth: 600, scrollWidth: 600 });
     viewportOf(host).dispatchEvent(new Event("scroll"));
-    return new Promise<void>((resolve) => {
+    // The sense is rAF-scheduled; the assertions ride the frame callback but
+    // MUST reject on failure (a bare expect in rAF hangs the suite to the
+    // timeout instead of reporting the AssertionError).
+    await new Promise<void>((resolve, reject) => {
       requestAnimationFrame(() => {
-        expect(bandEdges(host)).toEqual([]);
-        // The painter root still mounts (its contract: an empty set keeps the
-        // same subtree instead of mounting/unmounting).
-        expect(host.querySelectorAll(".hk-edge-glow").length).toBe(1);
-        resolve();
+        try {
+          expect(bandEdges(host)).toEqual([]);
+          // The painter root still mounts (its contract: an empty set keeps
+          // the same subtree instead of mounting/unmounting).
+          expect(host.querySelectorAll(".hk-edge-glow").length).toBe(1);
+          resolve();
+        } catch (err) {
+          reject(err);
+        }
       });
     });
   });
