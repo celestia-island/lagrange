@@ -272,24 +272,25 @@ describe("docsMain boot — live component blocks", () => {
       userAgent: "vitest",
     });
     await boot();
-    const block = document.querySelector(".lg-live-block")!;
-    const visible = (el: Element): boolean => el.style.display !== "none";
-    const click = (sel: string): void =>
+    const block = document.querySelector<HTMLElement>(".lg-live-block")!;
+    const visible = (el: HTMLElement): boolean => el.style.display !== "none";
+    const click = (sel: string): void => {
       block.querySelector<HTMLElement>(sel)!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    };
 
     click('[data-tab="source"]');
+    // Source view: previews hidden; the ACTIVE language's source shows.
     const previews = [...block.querySelectorAll<HTMLElement>(".lg-live-preview")];
+    const sources = [...block.querySelectorAll<HTMLElement>("[data-lg-source]")];
+    const byGroup = (els: HTMLElement[], g: string): HTMLElement[] =>
+      els.filter((el) => el.getAttribute("data-lang-group") === g);
     expect(previews.every((p) => !visible(p)), "source hides previews").toBe(true);
-    const src = [...block.querySelectorAll<HTMLElement>("[data-lg-source]")].find(
-      (s) => s.getAttribute("data-lang-group") === "tsx",
-    )!;
-    expect(visible(src), "active language's source shows").toBe(true);
+    expect(byGroup(sources, "tsx").every(visible), "active language's source shows").toBe(true);
+    expect(byGroup(sources, "rust").every((s) => !visible(s)), "inactive source hides").toBe(true);
 
     click('[data-lang="rust"]');
-    const rustSrc = [...block.querySelectorAll<HTMLElement>("[data-lg-source]")].find(
-      (s) => s.getAttribute("data-lang-group") === "rust",
-    )!;
-    expect(visible(rustSrc), "language click re-filters the source view").toBe(true);
+    expect(byGroup(sources, "rust").every(visible), "language click re-filters the source view").toBe(true);
+    expect(byGroup(sources, "tsx").every((s) => !visible(s)), "inactive source hides").toBe(true);
     vi.unstubAllGlobals();
   });
 });

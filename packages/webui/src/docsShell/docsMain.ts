@@ -493,11 +493,11 @@ export function installLiveBlocks(): void {
   // language click in source view left the wrong source showing).
   function apply(block: Element, isSource: boolean): void {
     const sel =
-      (block.querySelector(".lg-live-lang.active") as HTMLElement | null)?.getAttribute("data-lang") ?? "tsx";
-    for (const p of block.querySelectorAll(".lg-live-preview")) {
+      (block.querySelector<HTMLElement>(".lg-live-lang.active"))?.getAttribute("data-lang") ?? "tsx";
+    for (const p of block.querySelectorAll<HTMLElement>(".lg-live-preview")) {
       p.style.display = isSource ? "none" : p.getAttribute("data-lang-group") === sel ? "" : "none";
     }
-    for (const s of block.querySelectorAll("[data-lg-source]")) {
+    for (const s of block.querySelectorAll<HTMLElement>("[data-lg-source]")) {
       s.style.display = isSource && s.getAttribute("data-lang-group") === sel ? "" : "none";
     }
   }
@@ -510,7 +510,7 @@ export function installLiveBlocks(): void {
     if (lang) {
       const block = lang.closest(".lg-live-block");
       if (!block) return;
-      for (const l of block.querySelectorAll(".lg-live-lang")) l.classList.remove("active");
+      for (const l of block.querySelectorAll<HTMLElement>(".lg-live-lang")) l.classList.remove("active");
       lang.classList.add("active");
       const isSource = (block.querySelector('.lg-live-tab.active') as HTMLElement | null)?.getAttribute("data-tab") === "source";
       apply(block, isSource);
@@ -522,7 +522,7 @@ export function installLiveBlocks(): void {
     if (!tab) return;
     const block = tab.closest(".lg-live-block");
     if (!block) return;
-    for (const t of block.querySelectorAll(".lg-live-tab")) t.classList.remove("active");
+    for (const t of block.querySelectorAll<HTMLElement>(".lg-live-tab")) t.classList.remove("active");
     tab.classList.add("active");
     apply(block, tab.getAttribute("data-tab") === "source");
   });

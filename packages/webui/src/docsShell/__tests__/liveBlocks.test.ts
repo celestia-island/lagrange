@@ -26,8 +26,10 @@ function fixture(): HTMLElement {
   return document.querySelector<HTMLElement>(".lg-live-block")!;
 }
 
-const click = (el: Element): void => el.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-const visible = (el: Element): boolean => el.style.display !== "none";
+const click = (el: HTMLElement): void => {
+  el.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+};
+const visible = (el: HTMLElement): boolean => el.style.display !== "none";
 
 afterEach(() => {
   document.body.innerHTML = "";
