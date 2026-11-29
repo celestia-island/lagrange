@@ -14,6 +14,7 @@
 //     the same semantics the legacy runtime had.
 import { Fragment, computed, createApp, createSSRApp, h, onMounted, ref } from "vue";
 import {
+  attachOverlayScrollbars,
   HkDirectionalSwap,
   HkMermaidDiagram,
   HkTabs,
@@ -296,24 +297,49 @@ function mountMermaidBoxes(): void {
  * Markdown table scroll shells (the boot upgrade for `.lagrange-docs-table-
  * scroll` hosts the Rust renderer wraps every table in).
  *
- * The host senses its own overflow and drives hikari's shared edge-glow
- * painter (`hk-edge-glow` — the same sheet HkScrollContainer mounts; this is
- * a re-USE of that painter's markup contract, not a second painter): a band
- * renders only while its edge hides content, so a phone sees the theme-color
- * lamp on the overflowing side, both sides mid-scroll, and nothing at either
- * end. Re-measures on scroll and on host resize (a rotated phone or a
- * reflowed sheet changes which edges overflow without a scroll event).
+ * Two hikari re-USEs, both imperative (the table HTML is build-rendered SSR
+ * body; a Vue takeover per table re-owns live content for no behavioural
+ * gain — the scrollbar and the painter are markup + sheet contracts, and
+ * this upgrade drives exactly those contracts):
  *
- * Why imperative DOM and not a Vue mount per table: the table HTML is
- * build-rendered (SSR body), and a Vue takeover per table re-owners live
- * content for no behavioural gain — the painter is markup + sheet, and this
- * upgrade drives exactly that contract.
+ * - hikari's ONE overlay scrollbar (`attachOverlayScrollbars`): the native
+ *   horizontal bar reads as a foreign chrome blob on the themed page (the
+ *   2026-11-29 user report), so scroll duty moves to an inner viewport the
+ *   engine mounts against, and the themed 6px rail replaces it — translucent
+ *   thumb, shows on scroll/hover, fades at rest, identical to every
+ *   HkScrollContainer face. MUT:viewport-geometry-source anchors the
+ *   geometry-read side of that move (the test suite's stubs target the
+ *   viewport; reading the host instead reds the edge tri-state test).
+ * - the shared edge-glow painter (`hk-edge-glow`): bands render only while
+ *   their edge hides content, so a phone sees the theme-color lamp on the
+ *   overflowing side, both sides mid-scroll, and nothing at either end.
+ *   Re-measures on scroll and on host resize (a rotated phone or a
+ *   reflowed sheet changes which edges overflow without a scroll event).
  */
 export function mountTableScrollShells(root: ParentNode = document): void {
   const hosts = root.querySelectorAll<HTMLElement>(".lagrange-docs-table-scroll");
   for (const host of hosts) {
-    if (host.dataset.glowMounted === "1") continue;
-    host.dataset.glowMounted = "1";
+    if (host.dataset.shellMounted === "1") continue;
+    host.dataset.shellMounted = "1";
+
+    // Scroll duty moves to an inner viewport: the overlay engine appends
+    // its rails to the HOST (their positioning context), and rails inside a
+    // scroller would scroll away with the content — a positioned box that
+    // wraps exactly its viewport is the engine's documented shape. Pre-boot
+    // (no JS) the SSR sheet keeps the host itself as the native scroller;
+    // flipping on [data-overlay] hands the duty to the viewport, an
+    // intentional progressive enhancement.
+    const viewport = document.createElement("div");
+    viewport.className = "lagrange-docs-table-viewport";
+    // Keyboard-reachable scrolling, matching HkScrollContainer's viewport
+    // (a bare div scroller is otherwise unreachable by Tab).
+    viewport.tabIndex = 0;
+    viewport.append(...Array.from(host.childNodes));
+    host.appendChild(viewport);
+    host.setAttribute("data-overlay", "1");
+
+    attachOverlayScrollbars(viewport, { axis: "horizontal", host });
+
     if (host.querySelector(".hk-edge-glow")) continue;
 
     const glow = document.createElement("div");
@@ -324,8 +350,8 @@ export function mountTableScrollShells(root: ParentNode = document): void {
     // Mirrors HkScrollContainer's overflowGlowEdgesFor: start/end verdicts
     // per axis, mapped to physical edges (this host is LTR horizontal).
     const sync = (): void => {
-      const hiddenBefore = host.scrollLeft > 1;
-      const hiddenAfter = host.scrollLeft + host.clientWidth < host.scrollWidth - 1;
+      const hiddenBefore = viewport.scrollLeft > 1;
+      const hiddenAfter = viewport.scrollLeft + viewport.clientWidth < viewport.scrollWidth - 1;
       const edges = [
         ...(hiddenBefore ? ["left"] : []),
         ...(hiddenAfter ? ["right"] : []),
@@ -350,10 +376,10 @@ export function mountTableScrollShells(root: ParentNode = document): void {
         sync();
       });
     };
-    host.addEventListener("scroll", schedule, { passive: true });
-    host.addEventListener("resize", schedule);
+    viewport.addEventListener("scroll", schedule, { passive: true });
+    viewport.addEventListener("resize", schedule);
     if (typeof ResizeObserver !== "undefined") {
-      new ResizeObserver(schedule).observe(host);
+      new ResizeObserver(schedule).observe(viewport);
     }
     sync();
   }
