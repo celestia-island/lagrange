@@ -4,7 +4,9 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { mountTableScrollShells } from "../docsMain";
 
 /** Give the scrolling viewport a fake overflow geometry: happy-dom does not
- *  lay out, so the three measured numbers are stubbed directly. */
+ *  lay out, so the three measured numbers are stubbed directly.
+ *  MUT:viewport-geometry-source — flipping the shell's geometry reads back to
+ *  the host (MUT-A in the R3 round) reds the edge tri-state test below. */
 function stubGeometry(viewport: HTMLElement, g: { scrollLeft: number; clientWidth: number; scrollWidth: number }): void {
   Object.defineProperty(viewport, "scrollLeft", { configurable: true, writable: true, value: g.scrollLeft });
   Object.defineProperty(viewport, "clientWidth", { configurable: true, writable: true, value: g.clientWidth });

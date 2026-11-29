@@ -307,7 +307,9 @@ function mountMermaidBoxes(): void {
  *   2026-11-29 user report), so scroll duty moves to an inner viewport the
  *   engine mounts against, and the themed 6px rail replaces it — translucent
  *   thumb, shows on scroll/hover, fades at rest, identical to every
- *   HkScrollContainer face.
+ *   HkScrollContainer face. MUT:viewport-geometry-source anchors the
+ *   geometry-read side of that move (the test suite's stubs target the
+ *   viewport; reading the host instead reds the edge tri-state test).
  * - the shared edge-glow painter (`hk-edge-glow`): bands render only while
  *   their edge hides content, so a phone sees the theme-color lamp on the
  *   overflowing side, both sides mid-scroll, and nothing at either end.
