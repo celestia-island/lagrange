@@ -86,3 +86,8 @@ minimumReleaseAgeExclude:
   # white/black — the docs canvas lands on paper gray / lifted ink
   # (hikari#1652).
   - '@celestia-island/hikari@0.55.518'
+  # Same-day pickup (2026-11-30): the pane-swap height tween runs on real
+  # geometry — the target is read un-stretched, the start before the
+  # insertion, the release waits for both settles, and a follow-up re-freezes
+  # from the mid-state (hikari#1661).
+  - '@celestia-island/hikari@0.55.521'
