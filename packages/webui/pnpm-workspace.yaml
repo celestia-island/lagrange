@@ -91,3 +91,7 @@ minimumReleaseAgeExclude:
   # insertion, the release waits for both settles, and a follow-up re-freezes
   # from the mid-state (hikari#1661).
   - '@celestia-island/hikari@0.55.521'
+  # Same-day pickup (2026-11-30): the swap's height tween reads fractional
+  # layout heights and releases through an exact round-trip, so the released
+  # auto and the tween's end agree (hikari#1668).
+  - '@celestia-island/hikari@0.55.522'
