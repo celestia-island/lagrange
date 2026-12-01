@@ -1173,7 +1173,7 @@ const LAGRANGE_JS_TEMPLATE: &str = r##"<script>
   /* chrome i18n — re-apply UI strings after every render (body is swapped) */
   var si=document.getElementById('lg-search-input');if(si)si.placeholder=lgUI.t('search');
   var sc=document.getElementById('lg-search-clear');if(sc){sc.title=lgUI.t('clearSearch');sc.setAttribute('aria-label',lgUI.t('clearSearch'))}
-  var cp=document.querySelectorAll('.hi-code-highlight-copy,.lg-diagram-actions .hk-icon-button');for(var i=0;i<cp.length;i++){cp[i].title=lgUI.t('copyCode');cp[i].setAttribute('aria-label',lgUI.t('copyCode'))}
+  var cp=document.querySelectorAll('.hk-code-highlight-copy,.hi-code-highlight-copy,.lg-diagram-actions .hk-icon-button');for(var i=0;i<cp.length;i++){cp[i].title=lgUI.t('copyCode');cp[i].setAttribute('aria-label',lgUI.t('copyCode'))}
   var nt=document.querySelector('.lg-nav-toggle');if(nt){nt.title=lgUI.t('nav');nt.setAttribute('aria-label',lgUI.t('nav'))}
   /* diagrams — render mermaid/KaTeX previews in the freshly swapped body */
   if(window.lgDiagram)window.lgDiagram.init();
@@ -1277,13 +1277,26 @@ const LAGRANGE_JS_TEMPLATE: &str = r##"<script>
    var raw=dia.closest('.lg-diagram').querySelector('.lg-diagram-raw');
    payload=raw?raw.textContent:'';
   }else{
-   btn=e.target.closest('.hi-code-highlight-copy[data-copy]');
+   /* Two fenced-card shapes exist across renderer generations: the current
+      library CodeHighlight card (`.hk-code-highlight-copy`, no payload — its
+      code is the `pre code` beside it, same contract the webui lane's shell
+      handler reads) and the older scaffold (`.hi-code-highlight-copy`
+      carrying a `data-copy` attribute). Reading both keeps one runtime
+      honest across every site still on this lane. */
+   btn=e.target.closest('.hk-code-highlight-copy,.hi-code-highlight-copy[data-copy]');
    if(!btn)return;
-   payload=btn.getAttribute('data-copy')||'';
+   var codeCard=btn.closest('.hk-code-highlight');
+   var codeEl=codeCard?codeCard.querySelector('pre code'):null;
+   payload=codeEl?codeEl.textContent:(btn.getAttribute('data-copy')||'');
   }
-  if(window.lagrangeCopy)window.lagrangeCopy(payload);
-  btn.classList.add('copied');
-  setTimeout(function(){btn.classList.remove('copied')},1500);
+  /* The copied face follows the REAL write result. window.lagrangeCopy
+     resolves to whether the clipboard verifiably received the text (see
+     src/comments/clipboard.ts): a refused write paints nothing. With no
+     channel at all (the comments runtime never loaded) there is no copy —
+     and no success lie either; the old code added `copied` unconditionally,
+     which is how a dead click still showed success. */
+  var paint=function(ok){btn.classList.toggle('copied',ok);if(ok)setTimeout(function(){btn.classList.remove('copied')},1500)};
+  if(window.lagrangeCopy)window.lagrangeCopy(payload).then(paint,function(){paint(false)});
  });
 
  /* ── init ── */
@@ -2181,6 +2194,56 @@ mod tests {
                 "{href} must be outside the broken-link check scope"
             );
         }
+    }
+
+    // ── code-copy runtime (the copied face follows the REAL write) ──────
+
+    /// MUT:code-copy-real-result — the inline runtime must never paint the
+    /// copied face unconditionally. The old shape ran
+    /// `window.lagrangeCopy(payload); btn.classList.add('copied')` — a dead
+    /// channel or a refused write still showed success, which is exactly the
+    /// "toast says copied, clipboard has nothing" defect this wave fixes.
+    #[test]
+    fn code_copy_runtime_paints_only_the_real_write_result() {
+        let js = lagrange_js("");
+        // The copied face is a TOGGLE driven by the resolved write result,
+        // never an unconditional add.
+        assert!(
+            js.contains("paint=function(ok){btn.classList.toggle('copied',ok)"),
+            "copied face must follow the write result: {js}"
+        );
+        assert!(
+            !js.contains("window.lagrangeCopy(payload);btn.classList.add('copied')"),
+            "unconditional success paint resurfaced"
+        );
+        // A refused write (the promise rejects) paints the failure — and a
+        // missing channel paints nothing at all (no copy, no lie).
+        assert!(
+            js.contains("window.lagrangeCopy(payload).then(paint,function(){paint(false)})"),
+            "rejected writes must paint the failure"
+        );
+    }
+
+    /// MUT:code-copy-both-card-shapes — the delegated handler must reach the
+    /// CURRENT library CodeHighlight card (`.hk-code-highlight-copy`, whose
+    /// source is the card's own `pre code`) alongside the older scaffold's
+    /// payload attribute, or fenced blocks on this lane copy nothing.
+    #[test]
+    fn code_copy_runtime_reads_both_fenced_card_shapes() {
+        let js = lagrange_js("");
+        assert!(
+            js.contains(".hk-code-highlight-copy,.hi-code-highlight-copy[data-copy]"),
+            "current fenced-card copy button missing from the delegated selector"
+        );
+        assert!(
+            js.contains("codeCard.querySelector('pre code')"),
+            "current fenced-card source read missing"
+        );
+        // The localize pass re-labels both shapes too.
+        assert!(
+            js.contains("'.hk-code-highlight-copy,.hi-code-highlight-copy,.lg-diagram-actions .hk-icon-button'"),
+            "copy-code re-label misses the current fenced card"
+        );
     }
 
     #[test]
