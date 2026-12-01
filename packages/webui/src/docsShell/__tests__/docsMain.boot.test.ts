@@ -205,21 +205,46 @@ describe("docsMain boot — pane switching", () => {
     // unreadable heights BY DESIGN (a 0px freeze would collapse the
     // card). Stub a readable pair so the tween arms for real — the
     // component reads these on the host and the incoming item.
+    // Since hikari 0.55.522 the tween ALSO reads real geometry
+    // (readUnstretchedHeight / the host's getBoundingClientRect —
+    // hikari#1661/#1668), and happy-dom returns a zero rect everywhere:
+    // without stubbing it the tween early-returns before arming and the
+    // armed assertions can never pass, whatever the wait shape.
+    // MUT:lagrange-tween-fixture — this pin's behavioral claims are the
+    // armed/released pair below; both the rect stub and the double-nextTick
+    // wait are load-bearing for it.
     const proto = HTMLElement.prototype;
     const shadow = Object.getOwnPropertyDescriptor(proto, "offsetHeight");
     Object.defineProperty(proto, "offsetHeight", { configurable: true, get: () => 120 });
+    const rectShadow = Object.getOwnPropertyDescriptor(proto, "getBoundingClientRect");
+    Object.defineProperty(proto, "getBoundingClientRect", {
+      configurable: true,
+      value: () => ({
+        height: 120,
+        width: 300,
+        top: 0,
+        left: 0,
+        right: 300,
+        bottom: 120,
+        x: 0,
+        y: 0,
+        toJSON() {},
+      }),
+    });
     try {
       await boot();
       const host = document.querySelector<HTMLElement>(".hk-dswap");
       expect(host, "the pane swap host").not.toBeNull();
       expect(host!.hasAttribute("data-height-anim")).toBe(false);
       clickPane("Source");
-      // Two ticks land the incoming item and fire the enter hook, which
-      // arms the tween SYNCHRONOUSLY — timer-based sampling misses it in
-      // a DOM without real CSS transitions (the exchange completes on
-      // the next frame there, and the after-hooks have already released).
+      // The tween arms SYNCHRONOUSLY inside onEnter (HkDirectionalSwap
+      // beginHeightAnimation runs in the enter hook at 0.55.523), so the
+      // armed state is observable at the first nextTick. MUT:lagrange-tween-fixture
       await nextTick();
       await nextTick();
+      // Do NOT insert a macrotask before the armed assertion: in happy-dom
+      // the swap's own after-hooks get that macrotask too, and they RELEASE
+      // the tween before the assertion reads it. MUT:lagrange-tween-fixture
       // Mid-exchange: the frozen explicit height + the armed transition.
       expect(host!.hasAttribute("data-height-anim")).toBe(true);
       expect(host!.style.height).not.toBe("");
@@ -234,6 +259,7 @@ describe("docsMain boot — pane switching", () => {
       // lives deeper than our shadow, so `delete` would kill it).
       vi.unstubAllGlobals();
       if (shadow) Object.defineProperty(proto, "offsetHeight", shadow);
+      if (rectShadow) Object.defineProperty(proto, "getBoundingClientRect", rectShadow);
     }
   });
 });
