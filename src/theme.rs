@@ -244,4 +244,41 @@ mod tests {
             "no legacy content column rules"
         );
     }
+
+    /// MUT:smooth-nav-transitions — both lanes must carry the
+    /// cross-document View Transitions opt-in (the smooth in-site
+    /// navigation: Chromium 126+/Safari 18.2+ keep the old page alive while
+    /// the new one renders and cross-fade, killing the white flash) and the
+    /// reduced-motion opt-out (the default cross-fade is still motion).
+    /// The two lanes ship STYLESHEETS DIFFERENTLY: the legacy sheet is
+    /// compiled here (build_css), the webui shell's is vite-packed from
+    /// packages/webui/src/docsShell/docsShell.scss — so the second leg reads
+    /// that source file (a presence pin; the browser behavior itself is
+    /// verified live on the deployed sites).
+    #[test]
+    fn both_lanes_carry_the_view_transition_opt_in() {
+        let legacy = build_css(&ThemeConfig::default());
+        assert!(
+            legacy.contains("@view-transition") && legacy.contains("navigation: auto"),
+            "legacy sheet lost the @view-transition opt-in"
+        );
+        assert!(
+            legacy.contains("::view-transition-group(*)"),
+            "legacy sheet lost the reduced-motion opt-out"
+        );
+
+        let scss = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/packages/webui/src/docsShell/docsShell.scss"
+        ))
+        .expect("webui shell stylesheet missing from the tree");
+        assert!(
+            scss.contains("@view-transition") && scss.contains("navigation: auto"),
+            "webui shell stylesheet lost the @view-transition opt-in"
+        );
+        assert!(
+            scss.contains("::view-transition-group(*)"),
+            "webui shell stylesheet lost the reduced-motion opt-out"
+        );
+    }
 }

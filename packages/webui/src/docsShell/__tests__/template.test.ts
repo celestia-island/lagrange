@@ -305,3 +305,57 @@ describe("redirect target assembly (round 9 M43)", () => {
     expect(buildRootRedirectTargets(m).map((t) => t.code)).toEqual(["en"]);
   });
 });
+
+describe("speculation rules (smooth in-site navigation)", () => {
+  // MUT:smooth-nav-rules — the page head carries the browser's own
+  // prefetch/prerender contract: hover-started, same-origin only, so an
+  // in-site link click lands on an already-rendered document instead of
+  // painting the MPA white gap. Losing either half never pins the fix: the
+  // rules element always stays inside the HEAD (speculations are
+  // head-scoped), and BOTH halves are required — prefetch (Firefox 137+
+  // honors it) and prerender (Chromium's instant landing).
+  it("MUT:smooth-nav-rules — injects the rules element into the head, same-origin scoped, moderate eagerness", () => {
+    const html = render();
+    const rulesAt = html.indexOf('<script type="speculationrules">');
+    const headEnd = html.indexOf("</head>");
+    expect(rulesAt, "rules element missing from the page").toBeGreaterThanOrEqual(0);
+    expect(rulesAt, "rules element must sit inside <head>").toBeLessThan(headEnd);
+
+    const rulesJson = html.slice(
+      html.indexOf(">", rulesAt) + 1,
+      html.indexOf("</script>", rulesAt),
+    );
+    const parsed = JSON.parse(rulesJson) as Record<
+      string,
+      Array<{ eagerness: string; where: { href_matches: string } }>
+    >;
+    for (const half of ["prefetch", "prerender"]) {
+      const rule = parsed[half]?.[0];
+      expect(rule, `the ${half} half is required`).toBeTruthy();
+      expect(rule.eagerness).toBe("moderate");
+      expect(rule.where.href_matches).toBe("/*");
+    }
+  });
+
+  it("keeps the rules in lockstep with the legacy lane's constant", async () => {
+    // MUT:smooth-nav-rules (lockstep leg) — both lanes embed the same
+    // JSON; this reads the legacy source out of the Rust tree so neither
+    // copy can drift undetected — a drift on either side always fails
+    // here. (Reads a file OUTSIDE the package on purpose — the lockstep
+    // IS the contract.)
+    const { readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    const rust = readFileSync(
+      resolve(process.cwd(), "..", "..", "src", "site.rs"),
+      "utf8",
+    );
+    const legacyMatch = rust.match(/SPECULATION_RULES_JSON: &str = r#"([\s\S]*?)"#/);
+    expect(legacyMatch, "legacy constant not found").toBeTruthy();
+    const html = render();
+    const rulesJson = html.slice(
+      html.indexOf(">", html.indexOf('<script type="speculationrules">')) + 1,
+      html.indexOf("</script>", html.indexOf('<script type="speculationrules">')),
+    );
+    expect(JSON.parse(rulesJson)).toEqual(JSON.parse(legacyMatch![1]));
+  });
+});
