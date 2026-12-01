@@ -95,3 +95,7 @@ minimumReleaseAgeExclude:
   # layout heights and releases through an exact round-trip, so the released
   # auto and the tween's end agree (hikari#1668).
   - '@celestia-island/hikari@0.55.522'
+  # Same-day pickup (2026-12-01): the family clipboard converges on the
+  # page-wide clipboard hub — honest write, history ring, page-wide knobs,
+  # subscriptions; useClipboard delegates to it (hikari#1672).
+  - '@celestia-island/hikari@0.55.523'
