@@ -20,3 +20,5 @@ node_modules
 pnpm-workspace.yaml
 
 # worktree-local cache symlink (wt_link) — never commit
+# mimosa security-scan state
+.mimosa/
