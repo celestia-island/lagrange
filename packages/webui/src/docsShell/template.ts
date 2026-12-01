@@ -101,6 +101,21 @@ export function escapeJsonForScript(json: string): string {
   return json.replace(/</g, "\\u003c").replace(/-->/g, "--\\u003e");
 }
 
+/**
+ * Speculation Rules injected into every generated page head: same origin
+ * only (`href_matches: "/*"` never matches a cross-origin href), `moderate`
+ * eagerness — hover-started prefetch/prerender, so an in-site link click
+ * lands on an already-rendered page instead of the white gap a bare MPA
+ * navigation paints between unload and first paint. Firefox honors the
+ * prefetch half (137+) and ignores prerender; Safari smooths the navigation
+ * itself via cross-document View Transitions (stylesheet's `@view-transition`
+ * block). Kept in lockstep with the legacy lane's `SPECULATION_RULES_JSON`
+ * in `src/site.rs` — both embed this exact JSON, and each lane's tests pin
+ * its own copy.
+ */
+const SPECULATION_RULES_JSON =
+  '{"prefetch":[{"source":"document","where":{"href_matches":"/*"},"eagerness":"moderate"}],"prerender":[{"source":"document","where":{"href_matches":"/*"},"eagerness":"moderate"}]}';
+
 export interface PageTemplateOptions {
   site: Manifest["site"];
   lang: string;
@@ -145,6 +160,7 @@ export function pageTemplate(opts: PageTemplateOptions): string {
   <meta name="description" content="${escapeAttr(site.description)}">
   <link rel="canonical" href="${escapeAttr(url)}">
   ${site.favicon ? `<link rel="icon" href="${escapeAttr(site.favicon)}">` : ""}
+  <script type="speculationrules">${SPECULATION_RULES_JSON}</script>
   ${cssLinks}
   ${katexTags}
   <script>

@@ -969,6 +969,7 @@ fn write_multi_page(
     html.push_str("\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<title>");
     html.push_str(&html_escape_text(&display_title));
     html.push_str("</title>\n");
+    html.push_str(&speculation_rules_script());
     if let Some(f) = favicon {
         html.push_str(&format!("<link rel=\"icon\" href=\"{f}\">\n"));
     }
@@ -1152,6 +1153,28 @@ fn lagrange_js(site_root: &str) -> String {
         .replace("@CHEVRON_ICON_PATH@", &chevron)
         .replace("@SITE_ROOT@", site_root);
     format!("<script>window.lgUI=window.lgUI||{{}};lgUI.icons={icons};</script>\n<script>{ui_js}</script>\n{boot}")
+}
+
+/// Speculation Rules injected into every generated page (both lanes): same
+/// origin only (`href_matches: "/*"` never matches a cross-origin href), at
+/// `moderate` eagerness — the browser starts prefetching on pointer hover
+/// (~50ms dwell) and prerenders the target document, so an in-site link
+/// click lands on an already-rendered page instead of the white gap a bare
+/// MPA navigation paints between unload and first paint (measured on the
+/// deployed docs sites: TTFB ~370ms, FCP ~560ms per navigation). Firefox
+/// honors the prefetch half (137+) and ignores prerender; Safari ignores
+/// the rules entirely but smooths the navigation itself via cross-document
+/// View Transitions (see the `@view-transition` block in the stylesheet).
+/// Kept in lockstep with the webui lane's template
+/// (`packages/webui/src/docsShell/template.ts`) — both embed this exact
+/// JSON, and each lane's tests pin its own copy.
+pub(crate) const SPECULATION_RULES_JSON: &str = r#"{"prefetch":[{"source":"document","where":{"href_matches":"/*"},"eagerness":"moderate"}],"prerender":[{"source":"document","where":{"href_matches":"/*"},"eagerness":"moderate"}]}"#;
+
+/// The `<script type="speculationrules">` element as injected into a page
+/// head. A dedicated formatter so both the legacy page template and the
+/// boards index stay byte-identical.
+pub(crate) fn speculation_rules_script() -> String {
+    format!("<script type=\"speculationrules\">{SPECULATION_RULES_JSON}</script>\n")
 }
 
 const LAGRANGE_JS_TEMPLATE: &str = r##"<script>
@@ -1853,9 +1876,10 @@ fn write_boards_index(
         let html = format!(
             "<!doctype html>\n<html lang=\"{lang}\">\n<head>\n<meta charset=\"utf-8\">\n\
              <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n\
-             <title>Boards</title>\n<style>\n{css}\n</style>\n</head>\n<body>\n\
+             <title>Boards</title>\n{}\n<style>\n{css}\n</style>\n</head>\n<body>\n\
              <div class=\"layout\"><main class=\"content\">\n{body}\n</main></div>\n\
-             </body>\n</html>\n"
+             </body>\n</html>\n",
+            speculation_rules_script()
         );
         let path = dir.join("index.html");
         fs::write(&path, html).with_context(|| format!("write {}", path.display()))?;
@@ -1995,6 +2019,113 @@ mod tests {
             json["lane"], "legacy",
             "without a webui build the status must say so: {raw}"
         );
+    }
+
+    /// MUT:smooth-nav-rules — every generated page head carries the
+    /// browser's prefetch/prerender contract, so an in-site link click
+    /// lands on an already-rendered page instead of painting the MPA white
+    /// gap. Both halves are required: prefetch (Firefox 137+) and prerender
+    /// (Chromium's instant landing), same-origin scoped, moderate eagerness.
+    #[test]
+    fn build_injects_speculation_rules_into_every_page_head() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        let out = dir.path().join("out");
+        std::fs::create_dir_all(src.join("en")).unwrap();
+        std::fs::write(src.join("en").join("index.md"), "# Home\n\nbody\n").unwrap();
+        std::fs::write(
+            src.join("en").join("quickstart.md"),
+            "# Quick start\n\nbody\n",
+        )
+        .unwrap();
+        std::fs::write(
+            src.join("lagrange.toml"),
+            "[site]\ntitle = \"T\"\n[languages]\ndefault = \"en\"\norder = [\"en\"]\n",
+        )
+        .unwrap();
+
+        build(&BuildOptions {
+            src: src.clone(),
+            out: out.clone(),
+            site_url: None,
+            default_lang: Some("en".to_string()),
+        })
+        .expect("build");
+
+        let html = std::fs::read_to_string(out.join("quickstart.html"))
+            .unwrap_or_else(|e| panic!("page missing: {e}"));
+        let rules_at = html
+            .find("<script type=\"speculationrules\">")
+            .unwrap_or_else(|| panic!("speculation rules missing from the page head: {html}"));
+        let head_end = html.find("</head>").expect("head end");
+        assert!(rules_at < head_end, "rules must sit inside <head>");
+
+        let json_start = html[rules_at..].find('>').unwrap() + rules_at + 1;
+        let json_end = html[json_start..].find("</script>").unwrap() + json_start;
+        let rules: serde_json::Value =
+            serde_json::from_str(&html[json_start..json_end]).expect("rules JSON");
+        for half in ["prefetch", "prerender"] {
+            let rule = rules[half]
+                .as_array()
+                .and_then(|a| a.first())
+                .unwrap_or_else(|| panic!("the {half} half is required: {rules}"));
+            assert_eq!(rule["eagerness"], "moderate", "{rules}");
+            assert_eq!(rule["where"]["href_matches"], "/*", "{rules}");
+        }
+    }
+
+    /// The boards index (and any future page template) shares the same
+    /// formatter — pin its exact shape so a drift between the two legacy
+    /// templates cannot happen silently.
+    #[test]
+    fn speculation_rules_formatter_matches_the_constant() {
+        let script = speculation_rules_script();
+        assert!(script.starts_with("<script type=\"speculationrules\">"));
+        assert!(script.ends_with("</script>\n"));
+        assert!(script.contains(SPECULATION_RULES_JSON));
+    }
+
+    /// MUT:smooth-nav-rules-boards — the boards index is its own legacy
+    /// template with its own head; dropping the injection there must go
+    /// red (the formatter pin above only covers the formatter, not this
+    /// call site — the R2 mutation round proved exactly that survives).
+    #[test]
+    fn boards_index_carries_the_speculation_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        let out = dir.path().join("out");
+        std::fs::create_dir_all(src.join("en").join("guides")).unwrap();
+        std::fs::write(
+            src.join("en").join("guides").join("auth.md"),
+            "---\ncategory: guides\n---\n\n# Auth\n\nbody\n",
+        )
+        .unwrap();
+        std::fs::write(
+            src.join("lagrange.toml"),
+            "[site]\ntitle = \"T\"\n[languages]\ndefault = \"en\"\norder = [\"en\"]\n\n[bbs]\nenabled = true\n",
+        )
+        .unwrap();
+
+        let config = crate::config::Config::load(&src);
+        build(&BuildOptions {
+            src: src.clone(),
+            out: out.clone(),
+            site_url: None,
+            default_lang: Some("en".to_string()),
+        })
+        .expect("build");
+
+        let boards_index = out
+            .join("en")
+            .join(&config.bbs.boards_path)
+            .join("index.html");
+        let html = std::fs::read_to_string(&boards_index)
+            .unwrap_or_else(|e| panic!("boards index missing: {e}"));
+        assert!(
+            html.contains("<script type=\"speculationrules\">"),
+            "boards index lost the speculation rules"
+        );
+        assert!(html.contains(SPECULATION_RULES_JSON));
     }
 
     /// Round 8 (S3/M36/M37): the lane's component sheet is a build
