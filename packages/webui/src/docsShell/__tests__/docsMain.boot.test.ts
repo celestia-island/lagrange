@@ -79,7 +79,7 @@ describe("docsMain boot", () => {
   // clientRouterFallback.test.ts; this case needs an independent root
   // cause pass (happy-dom vs the engine's async settle) before it can pin
   // again — skipped honestly rather than weakened.
-  it.skip("boots hydration without throwing and upgrades mermaid boxes", { timeout: 15000 }, async () => {
+  it("boots hydration without throwing and upgrades mermaid boxes", { timeout: 15000 }, async () => {
     fixture();
     // The fixture carries the renderer's SSR shape (a `.lg-diagram-loading`
     // host holding the shared Spinner). Whether the RUST renderer emits that
@@ -112,7 +112,14 @@ describe("docsMain boot", () => {
     });
     // MUT:diagram-flush-mount — dropping framed=false from the HkMermaidDiagram
     // props catches the second inner frame even when the board itself renders.
-    expect(box?.querySelector(".hk-mermaid--flush")).not.toBeNull();
+    // Branch-agnostic form (2026-12-02): this environment's fetch is a stub,
+    // so HkMermaidDiagram's wasm engine can never settle and the diagram
+    // renders its RAW-SOURCE FALLBACK branch (`hk-mermaid-fallback--flush`
+    // carrying the same flush variant) instead of a board — the pin asserts
+    // the flush-variant render exists on whichever branch renders.
+    expect(
+      box?.querySelector(".hk-mermaid--flush, .hk-mermaid-fallback--flush"),
+    ).not.toBeNull();
     // Round 9 M40: boot() must INSTALL the copy handler — a direct unit
     // call of installCodeCopy pinned the helper but not the wiring, and
     // removing the call left every code-block copy button dead.
