@@ -61,7 +61,8 @@ beforeEach(() => {
   }));
   vi.stubGlobal("fetch", fetchMock);
   // The pipeline's fallback ladder records location.assign; a soft
-  // navigation must never reach it.
+  // navigation must never reach it. MUT:docs-shell-softnav-sidebar
+  // MUT:docs-shell-softnav-locale
   vi.stubGlobal("location", {
     href: "http://localhost:3000/en/guides/architecture.html",
     origin: "http://localhost:3000",
