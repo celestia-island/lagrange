@@ -13,9 +13,11 @@
 
 let installed = false;
 let navSeq = 0;
-// The shell's handoff, registered by installClientRouter — navigateTo
-// routes through it so programmatic navigations (the sidebar's go(), the
-// locale picker) drive the same soft-navigation pipeline as link clicks.
+// The shell's handoff, registered by installClientRouter. ONLY navigateTo
+// reads it: the click and popstate listeners close over their own
+// `callbacks` argument, so this module-level copy exists so programmatic
+// navigations (the sidebar's go(), the locale picker) can reach the same
+// pipeline without threading the object through every call site.
 let registeredCallbacks: {
   unmountPage: () => void;
   rerun: () => Promise<void>;

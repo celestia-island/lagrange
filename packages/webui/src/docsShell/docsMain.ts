@@ -618,17 +618,20 @@ function localizeStaticChrome(): void {
 }
 
 let pageApp: App | null = null;
-// Per-diagram Vue sub-apps (mermaid boards). They are torn down on soft
-// navigation — a leaked board keeps its rAF/ResizeObserver/window
-// listeners running against a detached tree, and HkMermaidDiagram's
-// memo/cache registry keeps growing with every navigation.
+// Per-diagram Vue sub-apps: the CARD's pane app (the swap + toggle chrome,
+// registered in upgradeDiagramCard) and each mermaid board inside it
+// (registered in mountPreview). They are torn down on soft navigation — a
+// leaked sub-app keeps its rAF/ResizeObserver/window listeners running
+// against a detached tree, and HkMermaidDiagram's memo/cache registry keeps
+// growing with every navigation.
 let diagramSubApps: App[] = [];
 
 /**
  * The live diagram sub-app registry size — a TEST SEAM, not public API.
- * The registry is module state and its growth is invisible in the DOM (the
- * swap replaces the canvas either way), so the slot-bounding behaviour can
- * only be pinned through this accessor.
+ * The registry is module state: a board's growth is invisible in the DOM
+ * (the swap replaces the canvas either way) and a pane app's is invisible
+ * too (its listeners live on the card body), so the slot-bounding behaviour
+ * can only be pinned through this accessor.
  */
 export function diagramSubAppCount(): number {
   return diagramSubApps.length;
@@ -667,6 +670,10 @@ async function pageSetup(): Promise<void> {
   const app = createSSRApp(DocsPage, { page });
   const root = document.getElementById("app");
   if (!root) throw new Error("docs hydration: #app mount point missing");
+  // Defensive only: every live caller reaches here with `pageApp` already
+  // null (the router handoff unmounts and nulls it before rerun; boot enters
+  // with it null). Kept so a future caller that skips the handoff cannot
+  // stack a second live app on the same mount point.
   pageApp?.unmount();
   pageApp = app;
   app.mount(root, true);
