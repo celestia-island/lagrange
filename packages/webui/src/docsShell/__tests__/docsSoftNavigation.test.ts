@@ -11,7 +11,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { navigateTo } from "@celestia-island/hikari/runtime";
-import { boot } from "../docsMain";
+import { boot, diagramSubAppCount } from "../docsMain";
 import type { DocsPageData } from "../types";
 
 function pageData(overrides: Partial<DocsPageData> = {}): DocsPageData {
@@ -151,4 +151,44 @@ describe("docs shell × hikari soft navigation seam", () => {
     );
   });
 
+  it("MUT:docs-softnav-sweep — a soft nav sweeps the outgoing diagram sub-apps", async () => {
+    // The #224 invariant this PR re-wires: the host's unmount handoff
+    // tears down every diagram sub-app BEFORE the markup swap. The
+    // upstream pipeline calls unmountPage exactly once per commit, but
+    // nothing pinned OUR handoff's sweep half (R5 N8: skipping
+    // unmountDiagramSubApps left the old cards' sub-apps alive, 0 tests
+    // red). Measured discriminator: the outgoing page carries one
+    // mermaid card; the target page carries none, so a swept registry
+    // must read 0 after the navigation.
+    const diagramBox =
+      '<div class="lg-diagram" data-diagram-kind="mermaid" data-diagram-rendered="0">'
+      + '<div class="lg-diagram-preview" data-pane="preview">'
+      + '<div class="lg-diagram-canvas"></div>'
+      + '<pre class="lg-diagram-raw" style="display:none"><code>graph TD; A--&gt;B</code></pre>'
+      + "</div>"
+      + '<div class="lg-diagram-source" data-pane="source" style="display:none">'
+      + '<pre><code class="language-mermaid">graph TD; A--&gt;B</code></pre></div></div>';
+
+    const page = pageData({ html: diagramBox });
+    document.title = "First page · Lagrange";
+    document.documentElement.setAttribute("lang", "en");
+    document.body.innerHTML =
+      `<div id="app">${diagramBox}</div>`
+      + `<a id="soft" href="/de/b.html">second</a>`
+      + `<script type="application/json" id="lagrange-page-data">${JSON.stringify(page)}</script>`;
+
+    await boot();
+    await vi.waitFor(() => expect(diagramSubAppCount()).toBeGreaterThan(0));
+
+    document.getElementById("soft")!.dispatchEvent(
+      new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }),
+    );
+
+    await vi.waitFor(() => {
+      expect(document.getElementById("app")!.innerHTML).toContain("second page body");
+    });
+    // The outgoing card's sub-apps must be gone — the target page has no
+    // diagrams, so the only legal count is zero. MUT:docs-softnav-sweep
+    expect(diagramSubAppCount(), "the handoff left the outgoing sub-apps alive").toBe(0);
+  });
 });
