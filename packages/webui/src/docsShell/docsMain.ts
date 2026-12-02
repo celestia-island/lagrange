@@ -242,6 +242,11 @@ function upgradeDiagramCard(
     },
   });
   app.mount(host);
+  // The PANE app (the card's swap + toggle chrome) is a sibling of the page
+  // app too, not a child — register it for the same sweep the mermaid
+  // boards use, or a soft navigation leaves its listeners alive against a
+  // detached subtree (review round 11).
+  diagramSubApps.push(app);
 }
 
 /** Mount HkMermaidDiagram sub-apps into unrendered mermaid boxes. */

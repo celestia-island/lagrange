@@ -57,6 +57,33 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
+function stubLocation(): { href: string; assigned: string[] } {
+  const stubbed = {
+    href: "http://localhost:3000/en/here.html",
+    origin: "http://localhost:3000",
+    pathname: "/en/here.html",
+    search: "",
+    hash: "",
+    assigned: [] as string[],
+    // The router's fallbacks use BOTH shapes (`location.href =` and
+    // `location.assign`); the stub records whichever it gets.
+    assign(v: string) {
+      this.assigned.push(String(v));
+    },
+  };
+  let href = stubbed.href;
+  Object.defineProperty(stubbed, "href", {
+    configurable: true,
+    get: () => href,
+    set: (v: string) => {
+      href = v;
+      stubbed.assigned.push(v);
+    },
+  });
+  vi.stubGlobal("location", stubbed);
+  return stubbed;
+}
+
 function click(
   id: string,
   modifiers: { ctrlKey?: boolean; metaKey?: boolean } = {},
@@ -262,31 +289,30 @@ describe("View Transition branch", () => {
     }
   });
 
-  it("MUT: client-router-swap-guard — a vanished #app leaves no unhandled rejection", async () => {
+  it("MUT: client-router-swap-guard — a vanished #app hands over to a full navigation", async () => {
     fixture();
     // Deploy-window shape: the outgoing app is unmounted, then the swap
-    // finds no `#app`. An unguarded swap would throw AFTER unmountPage and
-    // escape as an unhandled rejection, abandoning the reader on a blank
-    // page. The router must log, not throw.
+    // finds no `#app`. Swallowing that would leave the reader on a blank
+    // page whose URL already moved — and the target page's boot watcher
+    // could never fire, because the new page never sets its boot flag
+    // (review round 11). The honest exit is a plain navigation.
     const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     callbacks.unmountPage.mockImplementation(() => {
       document.getElementById("app")?.remove();
     });
-    const unhandled: unknown[] = [];
-    const onUnhandled = (e: unknown) => unhandled.push(e);
-    process.on("unhandledRejection", onUnhandled);
+    const locationStub = stubLocation();
+    // stubLocation records assignments; make sure we start clean.
+    locationStub.assigned.length = 0;
 
     try {
       click("soft");
-      await vi.waitFor(() => expect(callbacks.rerun).toHaveBeenCalledTimes(1));
-      // Give the microtask queue and any rejection a chance to surface.
-      await new Promise((r) => setTimeout(r, 60));
-      expect(unhandled, "the swap threw past navigate()").toEqual([]);
-      // The rerun still ran (the caller decides what a missing shell means);
-      // the page-data node survived untouched.
-      expect(document.getElementById("lagrange-page-data")!.textContent).toBe('{"page":1}');
+      await vi.waitFor(() => {
+        expect(locationStub.assigned).toEqual(["http://localhost:3000/en/other.html"]);
+      });
+      // The page was NOT left in a half-committed state: no rerun against a
+      // missing shell, and the reviewer's unhandled-rejection shape is gone.
+      expect(callbacks.rerun).not.toHaveBeenCalled();
     } finally {
-      process.off("unhandledRejection", onUnhandled);
       errSpy.mockRestore();
     }
   });

@@ -151,12 +151,18 @@ async function navigate(
   // as an unhandled rejection, since callers fire-and-forget). A missing
   // `#app` (deploy window: a cached page naming a swapped-out shell) is
   // the realistic trigger.
-  const swap = (): void => {
+  const swap = (): boolean => {
     try {
       const dataNode = document.getElementById("lagrange-page-data");
       const appNode = document.getElementById("app");
       if (!appNode) {
-        throw new Error("soft navigation: #app is gone (deploy window?)");
+        // A missing shell is the deploy-window shape: the markup on screen
+        // cannot be hydrated any more. Do NOT swallow this — a silent
+        // "swapped" page whose URL moved is a dead end (the boot watcher's
+        // 12s self-heal never fires because the new page never sets its
+        // boot flag). Report the failure so the caller can fall back.
+        console.error("docs soft navigation: #app is gone (deploy window?)");
+        return false;
       }
       if (dataNode) dataNode.textContent = payload;
       appNode.innerHTML = markup;
@@ -165,8 +171,10 @@ async function navigate(
       // scrollRestoration (history entries pushed by this router carry no
       // state — a deliberate constraint, see the popstate note below).
       if (push) window.scrollTo(0, 0);
+      return true;
     } catch (err) {
       console.error("docs soft navigation: swap failed:", err);
+      return false;
     }
   };
   // ORDERING IS LOAD-BEARING (review round 8, verified in Chromium):
@@ -188,15 +196,22 @@ async function navigate(
         swap();
       }).updateCallbackDone;
     } catch (err) {
-      // `updateCallbackDone` rejected (the update callback threw). The swap
-      // itself is idempotent and already guarded, so re-running it is the
-      // honest self-heal — the outgoing app is unmounted by now and the
-      // reader must not be left on a blank page.
+      // `updateCallbackDone` rejected (the update callback threw). The
+      // outgoing app is already unmounted, so the page must not be left
+      // blank: retry the swap once, and if that also fails, hand over to a
+      // plain navigation (the honest exit — the target page's boot watcher
+      // then runs its own recovery window).
       console.error("docs soft navigation: view transition failed, swapping directly:", err);
-      swap();
+      if (!swap()) {
+        location.assign(href);
+        return;
+      }
     }
-  } else {
-    swap();
+  } else if (!swap()) {
+    // No View Transition and the swap could not land: fall back rather than
+    // leave the reader on an unmounted, unwired page.
+    location.assign(href);
+    return;
   }
 
   if (push) history.pushState({}, "", href);
