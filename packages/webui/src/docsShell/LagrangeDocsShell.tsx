@@ -23,9 +23,10 @@
 //     direction: no indicator bottom-left, nothing bottom on demand).
 //     The build stamp lives in each page's own content where it belongs.
 //
-// Multi-page navigation is real page loads, not SPA routing: sidebar
-// rows and locale picks assign location to the per-language URL the
-// build emitted.
+// In-site navigation is soft: sidebar rows and locale picks ride the
+// family soft-navigation context (hikari runtime) — the page swaps in
+// place under the pipeline's fallback ladder; only redirect stubs and
+// boot recovery touch location directly.
 import { computed, defineComponent, Fragment, onMounted, ref, type PropType } from "vue";
 import {
   HkAdaptiveDialog,
