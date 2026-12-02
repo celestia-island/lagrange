@@ -261,6 +261,35 @@ describe("View Transition branch", () => {
       delete (document as unknown as Record<string, unknown>).startViewTransition;
     }
   });
+
+  it("MUT: client-router-swap-guard — a vanished #app leaves no unhandled rejection", async () => {
+    fixture();
+    // Deploy-window shape: the outgoing app is unmounted, then the swap
+    // finds no `#app`. An unguarded swap would throw AFTER unmountPage and
+    // escape as an unhandled rejection, abandoning the reader on a blank
+    // page. The router must log, not throw.
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    callbacks.unmountPage.mockImplementation(() => {
+      document.getElementById("app")?.remove();
+    });
+    const unhandled: unknown[] = [];
+    const onUnhandled = (e: unknown) => unhandled.push(e);
+    process.on("unhandledRejection", onUnhandled);
+
+    try {
+      click("soft");
+      await vi.waitFor(() => expect(callbacks.rerun).toHaveBeenCalledTimes(1));
+      // Give the microtask queue and any rejection a chance to surface.
+      await new Promise((r) => setTimeout(r, 60));
+      expect(unhandled, "the swap threw past navigate()").toEqual([]);
+      // The rerun still ran (the caller decides what a missing shell means);
+      // the page-data node survived untouched.
+      expect(document.getElementById("lagrange-page-data")!.textContent).toBe('{"page":1}');
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+      errSpy.mockRestore();
+    }
+  });
 });
 
 describe("stale navigation", () => {

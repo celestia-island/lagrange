@@ -283,6 +283,10 @@ function mountMermaidBoxes(): void {
       canvas.replaceChildren(host);
       previewApp = createApp(HkMermaidDiagram, { source, interactive: true, framed: false });
       previewApp.mount(host);
+      // Registered for a sweep the soft-navigation handoff performs BEFORE
+      // the markup swap (see `unmountDiagramSubApps`). Not `onUnmounted`:
+      // this runs outside a component setup, where lifecycle hooks have no
+      // instance to attach to.
       diagramSubApps.push(previewApp);
     };
     upgradeDiagramCard(box, mountPreview);

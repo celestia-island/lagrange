@@ -146,14 +146,28 @@ async function navigate(
   // white-flash the reader back to the old page — the artifact this
   // router exists to remove).
   callbacks.unmountPage();
+  // The ONE swap. Guarded and never throws: it runs AFTER unmountPage, so
+  // a throw here would abandon the reader on an unmounted page (and escape
+  // as an unhandled rejection, since callers fire-and-forget). A missing
+  // `#app` (deploy window: a cached page naming a swapped-out shell) is
+  // the realistic trigger.
   const swap = (): void => {
-    document.getElementById("lagrange-page-data")!.textContent = payload;
-    document.getElementById("app")!.innerHTML = markup;
-    // Scroll handling: fresh navigations land at the top; back/forward
-    // entries restore their own scroll through the browser's
-    // scrollRestoration (history entries pushed by this router carry no
-    // state — a deliberate constraint, see the popstate note below).
-    if (push) window.scrollTo(0, 0);
+    try {
+      const dataNode = document.getElementById("lagrange-page-data");
+      const appNode = document.getElementById("app");
+      if (!appNode) {
+        throw new Error("soft navigation: #app is gone (deploy window?)");
+      }
+      if (dataNode) dataNode.textContent = payload;
+      appNode.innerHTML = markup;
+      // Scroll handling: fresh navigations land at the top; back/forward
+      // entries restore their own scroll through the browser's
+      // scrollRestoration (history entries pushed by this router carry no
+      // state — a deliberate constraint, see the popstate note below).
+      if (push) window.scrollTo(0, 0);
+    } catch (err) {
+      console.error("docs soft navigation: swap failed:", err);
+    }
   };
   // ORDERING IS LOAD-BEARING (review round 8, verified in Chromium):
   // `rerun` hydrates `#app` in-place (a hydrate-mode mount that TRUSTS the
@@ -174,18 +188,12 @@ async function navigate(
         swap();
       }).updateCallbackDone;
     } catch (err) {
-      // The update callback threw, so `updateCallbackDone` rejected and the
-      // swap MAY not have completed — while the outgoing app is already
-      // unmounted. Retry the swap directly (idempotent: it writes the same
-      // payload + markup) so the reader cannot end up on an unmounted blank
-      // page; if THAT throws too, the commit phase logs and stops (never
-      // re-navigates — see the catch below).
+      // `updateCallbackDone` rejected (the update callback threw). The swap
+      // itself is idempotent and already guarded, so re-running it is the
+      // honest self-heal — the outgoing app is unmounted by now and the
+      // reader must not be left on a blank page.
       console.error("docs soft navigation: view transition failed, swapping directly:", err);
-      try {
-        swap();
-      } catch (swapErr) {
-        console.error("docs soft navigation: swap failed:", swapErr);
-      }
+      swap();
     }
   } else {
     swap();
