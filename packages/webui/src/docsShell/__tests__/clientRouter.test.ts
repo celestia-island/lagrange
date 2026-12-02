@@ -231,6 +231,36 @@ describe("View Transition branch", () => {
       delete (document as unknown as Record<string, unknown>).startViewTransition;
     }
   });
+
+  it("MUT: client-router-vt-throw — a throwing update callback still leaves a live page", async () => {
+    fixture();
+    // Chromium rejects BOTH updateCallbackDone and ready when the update
+    // callback throws (verified), and the outgoing app is already
+    // unmounted by then — an unguarded await would abandon the reader on a
+    // blank, unmounted document. The router must fall back to swapping
+    // directly.
+    let threw = false;
+    (document as unknown as Record<string, unknown>).startViewTransition = () => {
+      threw = true;
+      return {
+        updateCallbackDone: Promise.reject(new Error("vt callback boom")),
+      };
+    };
+    // Silence the router's own console.error for this case.
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      click("soft");
+      await vi.waitFor(() => expect(threw).toBe(true));
+      await vi.waitFor(() => expect(callbacks.rerun).toHaveBeenCalledTimes(1));
+      // The page is LIVE and swapped despite the rejected transition.
+      expect(document.getElementById("app")!.innerHTML).toContain("new page");
+      expect(document.getElementById("lagrange-page-data")!.textContent).toBe('{"page":2}');
+    } finally {
+      errSpy.mockRestore();
+      delete (document as unknown as Record<string, unknown>).startViewTransition;
+    }
+  });
 });
 
 describe("stale navigation", () => {

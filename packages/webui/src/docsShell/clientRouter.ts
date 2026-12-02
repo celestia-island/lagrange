@@ -169,9 +169,24 @@ async function navigate(
     };
   };
   if (typeof documentWithVT.startViewTransition === "function") {
-    await documentWithVT.startViewTransition(() => {
-      swap();
-    }).updateCallbackDone;
+    try {
+      await documentWithVT.startViewTransition(() => {
+        swap();
+      }).updateCallbackDone;
+    } catch (err) {
+      // The update callback threw, so `updateCallbackDone` rejected and the
+      // swap MAY not have completed — while the outgoing app is already
+      // unmounted. Retry the swap directly (idempotent: it writes the same
+      // payload + markup) so the reader cannot end up on an unmounted blank
+      // page; if THAT throws too, the commit phase logs and stops (never
+      // re-navigates — see the catch below).
+      console.error("docs soft navigation: view transition failed, swapping directly:", err);
+      try {
+        swap();
+      } catch (swapErr) {
+        console.error("docs soft navigation: swap failed:", swapErr);
+      }
+    }
   } else {
     swap();
   }
