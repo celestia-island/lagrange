@@ -2,7 +2,8 @@
 // The fallback and popstate cases live in their OWN file: they depend on a
 // pristine happy-dom window (a prior test's simulated hash jump or the
 // external link's real-network navigation attempt bleeds into them when
-// they run inside the main suite — measured 2026-12-02; file isolation is
+// they run inside the main suite — measured 2026-12-02; file isolation
+// (MUT:client-router-fallback covers the fallback legs here) is
 // vitest's own and is the honest fix).
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -96,6 +97,7 @@ describe("MUT: client-router-fallback", () => {
       expect(stubbed.assigned).toEqual(["http://localhost:3000/en/other.html"]);
     });
     // The page was never swapped — the fallback navigated instead.
+    // MUT:client-router-fallback
     expect(document.getElementById("app")!.innerHTML).toContain("old page");
   });
 
@@ -122,10 +124,12 @@ describe("popstate", () => {
     // sends non-.html entries to a full navigation, by design) — stub the
     // location the popstate re-fetches.
     stubLocation();
-    // happy-dom's history.back() does NOT dispatch popstate, so the gesture
+    // MUT:client-router-popstate — happy-dom's history.back() does NOT
+    // dispatch popstate, so the gesture
     // is simulated directly with the event the browser would fire. The
     // location is the current entry (the stub's), which is what navigate
     // must re-fetch. pushState must never be called on this path.
+    // MUT:client-router-popstate
     const pushSpy = vi.spyOn(window.history, "pushState");
 
     window.dispatchEvent(new PopStateEvent("popstate"));

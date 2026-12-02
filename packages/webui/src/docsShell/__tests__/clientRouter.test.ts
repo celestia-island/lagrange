@@ -156,6 +156,7 @@ describe("MUT: client-router-exclusions", () => {
       // The assertion is "the ROUTER did not act" — not "the event was not
       // default-prevented". A capture-stage preventDefault keeps happy-dom
       // from starting a REAL navigation for the un-prevented anchor
+      // MUT:client-router-exclusions
       // (measured: a genuine DNS attempt against the RFC-2606 domain,
       // making the suite network-dependent), so defaultPrevented is
       // trivially true here and carries no information; the router's own
@@ -183,7 +184,8 @@ describe("commit-phase errors", () => {
     // regression assigns `location.href = href`, and happy-dom's
     // Location.href setter drives its INTERNAL fetch — which never touches
     // the stubbed globalThis.fetch, so a fetch-count assertion is blind to
-    // it (verified by mutation, review round 5). The setter spy sees the
+    // it (verified by mutation, review round 5 — MUT:client-router-commit-phase).
+    // The setter spy sees the
     // assignment directly.
     const hrefAssignments: string[] = [];
     const loc = window.location as unknown as Record<string, unknown>;
@@ -263,6 +265,7 @@ describe("View Transition branch", () => {
     fixture();
     // Chromium rejects BOTH updateCallbackDone and ready when the update
     // callback throws (verified), and the outgoing app is already
+    // MUT:client-router-vt-throw
     // unmounted by then — an unguarded await would abandon the reader on a
     // blank, unmounted document. The router must fall back to swapping
     // directly.
@@ -294,6 +297,7 @@ describe("View Transition branch", () => {
     // Deploy-window shape: the outgoing app is unmounted, then the swap
     // finds no `#app`. Swallowing that would leave the reader on a blank
     // page whose URL already moved — and the target page's boot watcher
+    // MUT:client-router-swap-guard
     // could never fire, because the new page never sets its boot flag
     // (review round 11). The honest exit is a plain navigation.
     const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});

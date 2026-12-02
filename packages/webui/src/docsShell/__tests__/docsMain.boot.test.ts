@@ -69,6 +69,7 @@ describe("docsMain boot", () => {
   // Root cause note (2026-12-02, replacing the earlier misdiagnosis): this
   // environment's fetch is a stub, so HkMermaidDiagram's wasm engine can
   // never settle and the diagram renders its RAW-SOURCE FALLBACK branch
+  // (MUT:docs-diagram-flush pins the flush-variant render on that branch)
   // (`hk-mermaid-fallback--flush`) instead of a board — the honest
   // rendering for a test that cannot serve wasm. The earlier skip claimed
   // the restructured boot caused it; the master control run disproved
