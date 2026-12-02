@@ -47,7 +47,10 @@ import { Languages, Moon } from "lucide-vue-next";
 import type { DocsNavNode, DocsPageData } from "./types";
 import { DocsSearchBox } from "./DocsSearchBox";
 import DpiSliderBlock from "./DpiSliderBlock";
-import { navigateTo } from "./clientRouter";
+// The family soft-navigation entry (hikari) — the sidebar's go() and the
+// locale picker ride the same pipeline as an intercepted click instead of
+// `window.location.assign`.
+import { navigateTo } from "@celestia-island/hikari/runtime";
 import { docIconGlyph, docIconDotSolid, docIconDotHollow } from "./DocIcon";
 import "./docsShell.scss";
 

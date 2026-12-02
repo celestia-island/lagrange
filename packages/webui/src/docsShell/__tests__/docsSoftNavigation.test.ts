@@ -1,0 +1,145 @@
+// @vitest-environment happy-dom
+// The docs shell's seam with the family soft-navigation context
+// (hikari runtime/softNavigation.ts): boot() wires the two docs nodes as
+// the host halves, and a click rides the REAL upstream pipeline (not a
+// mock of it) to swap them. The pipeline's own behaviours — exclusions,
+// View-Transition ordering, stale drops, the fallback ladder — are
+// pinned upstream (hikari softNavigation.test.ts, 24 cases); this file
+// pins the SEAM only: the docs nodes carry what the pipeline hands
+// them, and the page metadata follows the target page.
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { navigateTo } from "@celestia-island/hikari/runtime";
+import { boot } from "../docsMain";
+import type { DocsPageData } from "../types";
+
+function pageData(overrides: Partial<DocsPageData> = {}): DocsPageData {
+  return {
+    site: {
+      title: "Lagrange",
+      description: "site description",
+      logo: null,
+      base: "",
+      defaultLang: "en",
+      langs: [{ code: "en", label: "English" }],
+      buildStamp: "s",
+    },
+    lang: "en",
+    path: "a.html",
+    url: "/en/a.html",
+    title: "First page",
+    nav: [{ title: "A", href: "/en/a.html" }],
+    locales: [{ code: "en", url: "/en/a.html" }],
+    renderMode: "html",
+    markdown: "",
+    html: "<p>first page body</p>",
+    ...overrides,
+  };
+}
+
+function nextPageHtml(title: string, body: string): string {
+  return `<html lang="de"><head><title>${title} · Lagrange</title>
+<meta name="description" content="second page description"></head><body>
+<div id="app"><p>${body}</p></div>
+<script type="application/json" id="lagrange-page-data">${JSON.stringify(
+    // The payload's html IS what the hydrated shell renders — the swap
+    // hands the pipeline the markup, then rerun re-renders from the
+    // payload. Both carry the second page's body here, as on a real
+    // build.
+    pageData({
+      path: "b.html",
+      url: "/de/b.html",
+      lang: "de",
+      title,
+      html: `<p>${body}</p>`,
+    }),
+  )}</script>
+</body></html>`;
+}
+
+const SECOND_PAGE = nextPageHtml("Second page", "second page body");
+
+let fetchMock: ReturnType<typeof vi.fn>;
+
+function fixture(): void {
+  const page = pageData();
+  document.title = "First page · Lagrange";
+  document.documentElement.setAttribute("lang", "en");
+  document.body.innerHTML =
+    `<div id="app"><p>first page body</p></div>`
+    + `<a id="soft" href="/de/b.html">second</a>`
+    + `<script type="application/json" id="lagrange-page-data">${JSON.stringify(page)}</script>`;
+}
+
+beforeEach(() => {
+  fixture();
+  fetchMock = vi.fn(async () => ({
+    ok: true,
+    status: 200,
+    text: async () => SECOND_PAGE,
+  }));
+  vi.stubGlobal("fetch", fetchMock);
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  document.body.innerHTML = "";
+});
+
+describe("docs shell × hikari soft navigation seam", () => {
+  it("MUT:docs-softnav-seam — an intercepted click swaps the docs nodes through the hikari pipeline", async () => {
+    const pushSpy = vi.spyOn(window.history, "pushState").mockImplementation(() => {});
+    // boot() installs the family pipeline with the docs host halves.
+    await boot();
+
+    document.getElementById("soft")!.dispatchEvent(
+      new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }),
+    );
+
+    await vi.waitFor(() => {
+      expect(document.getElementById("app")!.innerHTML).toContain("second page body");
+    });
+    // The payload node the shell re-reads carries the TARGET page's data.
+    const payload = JSON.parse(
+      document.getElementById("lagrange-page-data")!.textContent ?? "{}",
+    ) as DocsPageData;
+    expect(payload.title).toBe("Second page");
+    // History advanced under the pipeline's pushState contract.
+    expect(pushSpy).toHaveBeenCalledWith({}, "", "http://localhost:3000/de/b.html");
+    pushSpy.mockRestore();
+  });
+
+  it("MUT:docs-softnav-meta — the tab title and html lang follow the target page", async () => {
+    // The lagrange #224 residual, closed upstream by the pipeline's
+    // default applyMeta — pinned here against the real docs shell.
+    await boot();
+
+    document.getElementById("soft")!.dispatchEvent(
+      new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }),
+    );
+
+    await vi.waitFor(() => {
+      expect(document.getElementById("app")!.innerHTML).toContain("second page body");
+    });
+    expect(document.title).toBe("Second page · Lagrange");
+    expect(document.documentElement.getAttribute("lang")).toBe("de");
+  });
+
+  it("MUT:docs-softnav-navigateTo — the programmatic entry rides the same pipeline", async () => {
+    // LagrangeDocsShell's sidebar go() and locale picker call hikari's
+    // navigateTo; the seam is that it lands in the same docs nodes.
+    await boot();
+
+    await navigateTo("http://localhost:3000/de/b.html");
+
+    await vi.waitFor(() => {
+      expect(document.getElementById("app")!.innerHTML).toContain("second page body");
+    });
+    expect(fetchMock).toHaveBeenCalledWith(
+      "http://localhost:3000/de/b.html",
+      expect.objectContaining({ headers: { accept: "text/html" } }),
+    );
+  });
+});

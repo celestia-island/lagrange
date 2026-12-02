@@ -39,7 +39,11 @@ import "@celestia-island/hikari/components/HkEdgeGlow.scss"; // exports-map: ./c
 // sheet supplies the colors those attributes select.
 import "@celestia-island/hikari/styles/theme-vars.css";
 import { DocsPage } from "./DocsPage";
-import { installClientRouter } from "./clientRouter";
+// The family soft-navigation context (hikari) — the docs shell holds only
+// the host halves (which nodes carry payload/markup); the interception
+// gate, the View-Transition commit ordering, and the fallback ladder are
+// upstream. See hikari docs/<locale>/design/soft-navigation.md.
+import { installSoftNavigation } from "@celestia-island/hikari/runtime";
 import { installDocsLocale } from "./i18n";
 import { initDpiPrefs } from "./dpiPrefs";
 import type { DocsPageData } from "./types";
@@ -725,12 +729,31 @@ async function boot(): Promise<void> {
 
   await pageSetup();
 
-  // The client-side router (soft navigation, phase two of the
-  // smooth-navigation direction) installs once, after the first render —
-  // it needs a live page to swap. Its unmount handoff is the pageApp this
-  // module owns: a live Vue app owns the `#app` subtree, so the swap's
-  // innerHTML write must run after the unmount.
-  installClientRouter({
+  // The client-side soft navigation (the family context from hikari)
+  // installs once, after the first render — it needs a live page to swap.
+  // The host halves are the two docs nodes: `#lagrange-page-data` (the
+  // payload the shell re-reads) and `#app`'s markup. select / applyMeta /
+  // onPush keep the hikari defaults — those defaults ARE the docs shapes
+  // (payload + #app markup; title + html lang + description follow the
+  // target page; scroll to top on a fresh navigation). The unmount
+  // handoff is the pageApp this module owns: a live Vue app owns the
+  // `#app` subtree, so the swap's innerHTML write must run after the
+  // unmount. A rerun failure rides hikari's fallback ladder (a full
+  // navigation), so a hydration bug can no longer leave
+  // "URL advanced, page dead".
+  installSoftNavigation({
+    applyPayload: (payload) => {
+      const node = document.getElementById("lagrange-page-data");
+      if (!node) return false;
+      node.textContent = payload;
+      return true;
+    },
+    applyMarkup: (markup) => {
+      const app = document.getElementById("app");
+      if (!app) return false;
+      app.innerHTML = markup;
+      return true;
+    },
     unmountPage: () => {
       pageApp?.unmount();
       pageApp = null;
@@ -748,4 +771,4 @@ if (typeof document !== "undefined" && document.getElementById("lagrange-page-da
   void boot();
 }
 
-export { boot, installClientRouter };
+export { boot };
