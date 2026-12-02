@@ -13,6 +13,13 @@
 
 let installed = false;
 let navSeq = 0;
+// The shell's handoff, registered by installClientRouter — navigateTo
+// routes through it so programmatic navigations (the sidebar's go(), the
+// locale picker) drive the same soft-navigation pipeline as link clicks.
+let registeredCallbacks: {
+  unmountPage: () => void;
+  rerun: () => Promise<void>;
+} | null = null;
 
 export function installClientRouter(callbacks: {
   unmountPage: () => void;
@@ -20,6 +27,7 @@ export function installClientRouter(callbacks: {
 }): void {
   if (installed) return;
   installed = true;
+  registeredCallbacks = callbacks;
 
   document.addEventListener("click", (event) => {
     if (event.defaultPrevented) return;
@@ -63,6 +71,23 @@ function isSoftNavigable(anchor: HTMLAnchorElement): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Programmatic soft navigation to a same-origin document URL — the entry
+ * the shell's own navigation (sidebar go(), locale picker) uses instead of
+ * `window.location.assign`. Resolves when the new page is rendered; any
+ * fetch/parse failure falls back to a full navigation (the old page is
+ * still live at that point). Throws never escape: failures land as full
+ * navigations by design.
+ */
+export async function navigateTo(href: string): Promise<void> {
+  if (!registeredCallbacks) {
+    // The shell has not booted yet — ride the plain navigation.
+    location.assign(href);
+    return;
+  }
+  await navigate(href, { push: true, callbacks: registeredCallbacks });
 }
 
 async function navigate(

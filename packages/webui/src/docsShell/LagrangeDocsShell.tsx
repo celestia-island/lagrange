@@ -47,6 +47,7 @@ import { Languages, Moon } from "lucide-vue-next";
 import type { DocsNavNode, DocsPageData } from "./types";
 import { DocsSearchBox } from "./DocsSearchBox";
 import DpiSliderBlock from "./DpiSliderBlock";
+import { navigateTo } from "./clientRouter";
 import { docIconGlyph, docIconDotSolid, docIconDotHollow } from "./DocIcon";
 import "./docsShell.scss";
 
@@ -172,7 +173,10 @@ export const LagrangeDocsShell = defineComponent({
         return;
       }
       const base = site.value.base;
-      window.location.assign(`${base}/${page.value.lang}/${href}`.replace(/\/{2,}/g, "/"));
+      // Soft navigation (phase two): the client-side router fetches and
+      // swaps in place; on any fetch/parse failure IT falls back to a full
+      // navigation itself, so this call site stays a one-liner.
+      void navigateTo(`${base}/${page.value.lang}/${href}`.replace(/\/{2,}/g, "/"));
     }
     function onSelect(key: string) {
       // Section headers carry synthetic keys; only leaf rows navigate.
@@ -191,7 +195,9 @@ export const LagrangeDocsShell = defineComponent({
     );
     function onLocaleSelect(code: string) {
       const hit = localeOptions.value.find((l) => l.code === code);
-      if (hit) window.location.assign(hit.url);
+      // Soft navigation: same shell, different locale tree — renderPage
+      // re-installs the locale for the target language.
+      if (hit) void navigateTo(hit.url);
       localeOpen.value = false;
     }
 
