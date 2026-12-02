@@ -155,13 +155,23 @@ async function navigate(
     // state — a deliberate constraint, see the popstate note below).
     if (push) window.scrollTo(0, 0);
   };
+  // ORDERING IS LOAD-BEARING (review round 8, verified in Chromium):
+  // `rerun` hydrates `#app` in-place (a hydrate-mode mount that TRUSTS the
+  // existing markup). Under a View Transition the update callback is
+  // deferred, so awaiting its `updateCallbackDone` BEFORE history/rerun is
+  // what guarantees the new markup is on screen when the shell mounts —
+  // otherwise the shell hydrates the OLD page's DOM and the committed page
+  // is a dead, non-interactive document (content swapped visually, nothing
+  // wired: strictly worse than the white flash this router removes).
   const documentWithVT = document as Document & {
-    startViewTransition?: (cb: () => void) => unknown;
+    startViewTransition?: (cb: () => void) => {
+      updateCallbackDone: Promise<void>;
+    };
   };
   if (typeof documentWithVT.startViewTransition === "function") {
-    documentWithVT.startViewTransition(() => {
+    await documentWithVT.startViewTransition(() => {
       swap();
-    });
+    }).updateCallbackDone;
   } else {
     swap();
   }

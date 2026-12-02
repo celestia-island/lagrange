@@ -97,15 +97,27 @@ describe("MUT: client-router-intercept", () => {
     pushSpy.mockRestore();
   });
 
-  it("unmounts the live page BEFORE the markup swap", async () => {
+  it("unmounts the live page BEFORE the swap and hydrates AFTER it", async () => {
+    // The observable is the SWAP ITSELF: it writes #app's markup. A test
+    // that only recorded "unmount then rerun" could not tell the two
+    // orderings apart (review round 8), so each step records what #app
+    // contains at that moment.
     const order: string[] = [];
-    callbacks.unmountPage.mockImplementation(() => order.push("unmount"));
+    const appSnapshots: string[] = [];
+    callbacks.unmountPage.mockImplementation(() => {
+      order.push("unmount");
+      appSnapshots.push(document.getElementById("app")!.innerHTML);
+    });
     callbacks.rerun.mockImplementation(async () => {
       order.push("rerun");
+      appSnapshots.push(document.getElementById("app")!.innerHTML);
     });
     click("soft");
-    await vi.waitFor(() => expect(order.length).toBe(2));
-    expect(order).toEqual(["unmount", "rerun"]);
+    await vi.waitFor(() => expect(order).toEqual(["unmount", "rerun"]));
+    // Unmount ran against the OLD page; rerun ran against the NEW markup
+    // (that is the invariant the VT ordering bug violated).
+    expect(appSnapshots[0]).toContain("old page");
+    expect(appSnapshots[1]).toContain("new page");
   });
 });
 
@@ -179,6 +191,44 @@ describe("commit-phase errors", () => {
       expect(document.getElementById("app")!.innerHTML).toContain("new page");
     } finally {
       Object.defineProperty(owner, "href", protoDesc);
+    }
+  });
+});
+
+describe("View Transition branch", () => {
+  it("MUT: client-router-vt-order — hydrates the NEW markup when the VT callback is deferred", async () => {
+    fixture();
+    // happy-dom has no startViewTransition; stub one whose update callback
+    // runs a tick LATER (the real Chromium shape). If the router reruns
+    // before awaiting updateCallbackDone, rerun sees the OLD markup.
+    let callbackRan = false;
+    const deferred: Array<() => void> = [];
+    (document as unknown as Record<string, unknown>).startViewTransition = (
+      cb: () => void,
+    ) => {
+      deferred.push(cb);
+      return {
+        updateCallbackDone: (async () => {
+          // Let the router's await park, then run the swap.
+          await Promise.resolve();
+          cb();
+          callbackRan = true;
+        })(),
+      };
+    };
+
+    let sawNewMarkup = false;
+    callbacks.rerun.mockImplementation(async () => {
+      sawNewMarkup = document.getElementById("app")!.innerHTML.includes("new page");
+    });
+
+    try {
+      click("soft");
+      await vi.waitFor(() => expect(callbackRan).toBe(true));
+      await vi.waitFor(() => expect(callbacks.rerun).toHaveBeenCalledTimes(1));
+      expect(sawNewMarkup, "rerun hydrated the OLD markup (VT ordering bug)").toBe(true);
+    } finally {
+      delete (document as unknown as Record<string, unknown>).startViewTransition;
     }
   });
 });

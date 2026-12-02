@@ -33,14 +33,29 @@ function fixture(): void {
   );
 }
 
-function stubLocation(): { href: string } {
+function stubLocation(): { href: string; assigned: string[] } {
   const stubbed = {
-    href: "http://localhost:3000/en/other.html",
+    href: "http://localhost:3000/en/here.html",
+    // Records every assignment the router makes, so the assertion can tell
+    // "the router navigated" from "this fixture happened to start there"
+    // (the pre-seeded-href form was vacuous — review round 8).
+    assigned: [] as string[],
     origin: "http://localhost:3000",
-    pathname: "/en/other.html",
+    pathname: "/en/here.html",
     search: "",
     hash: "",
   };
+  // A plain object cannot observe `href =` writes, so route them through a
+  // setter that also records them.
+  let href = stubbed.href;
+  Object.defineProperty(stubbed, "href", {
+    configurable: true,
+    get: () => href,
+    set: (v: string) => {
+      href = v;
+      stubbed.assigned.push(v);
+    },
+  });
   vi.stubGlobal("location", stubbed);
   return stubbed;
 }
@@ -78,7 +93,7 @@ describe("MUT: client-router-fallback", () => {
 
     clickSoft();
     await vi.waitFor(() => {
-      expect(stubbed.href).toBe("http://localhost:3000/en/other.html");
+      expect(stubbed.assigned).toEqual(["http://localhost:3000/en/other.html"]);
     });
     // The page was never swapped — the fallback navigated instead.
     expect(document.getElementById("app")!.innerHTML).toContain("old page");
@@ -94,7 +109,7 @@ describe("MUT: client-router-fallback", () => {
 
     clickSoft();
     await vi.waitFor(() => {
-      expect(stubbed.href).toBe("http://localhost:3000/en/other.html");
+      expect(stubbed.assigned).toEqual(["http://localhost:3000/en/other.html"]);
     });
     expect(document.getElementById("app")!.innerHTML).toContain("old page");
   });
