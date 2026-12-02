@@ -11,7 +11,7 @@
 // The self-execution guard skips auto-boot under vitest.
 import { describe, expect, it, vi } from "vitest";
 import { nextTick } from "vue";
-import { boot } from "../docsMain";
+import { boot, diagramSubAppCount } from "../docsMain";
 import type { DocsPageData } from "../types";
 
 function fixture(): void {
@@ -66,6 +66,16 @@ function fixture(): void {
 }
 
 describe("docsMain boot", () => {
+  // Root cause note (2026-12-02, replacing the earlier misdiagnosis): this
+  // environment's fetch is a stub, so HkMermaidDiagram's wasm engine can
+  // never settle and the diagram renders its RAW-SOURCE FALLBACK branch
+  // (MUT:docs-diagram-flush pins the flush-variant render on that branch)
+  // (`hk-mermaid-fallback--flush`) instead of a board — the honest
+  // rendering for a test that cannot serve wasm. The earlier skip claimed
+  // the restructured boot caused it; the master control run disproved
+  // that. The pin asserts the branch-agnostic contract instead: a
+  // flush-variant render exists (both branches carry it when framed=false)
+  // and the loading placeholder is gone.
   it("boots hydration without throwing and upgrades mermaid boxes", { timeout: 15000 }, async () => {
     fixture();
     // The fixture carries the renderer's SSR shape (a `.lg-diagram-loading`
@@ -85,14 +95,28 @@ describe("docsMain boot", () => {
     const shell = document.querySelector(".s-admin-shell");
     expect(shell).toBeTruthy();
     expect((globalThis as Record<string, unknown>).hkMermaidParser).toBeTruthy();
-    // The mermaid box got flagged + a sub-app host mounted into its canvas.
     const box = document.querySelector(".lg-diagram") as HTMLElement | null;
-    expect(box?.getAttribute("data-diagram-rendered")).toBe("1");
-    expect(box?.querySelector(".lagrange-docs-mermaid"), box?.outerHTML).toBeTruthy();
-    expect(box?.querySelector(".lg-diagram-loading")).toBeNull();
+    // Since hikari 0.55.522 the pane swap mounts its canvases on an
+    // animation frame, so the mermaid board lands a tick AFTER boot()
+    // resolves — the flag is set synchronously by the upgrade, the board
+    // sub-app settles on the frame. Poll to a settled state instead of
+    // counting microtasks (same shape as the settle fixes elsewhere in
+    // this suite).
+    await vi.waitFor(() => {
+      expect(box?.getAttribute("data-diagram-rendered")).toBe("1");
+      expect(box?.querySelector(".lagrange-docs-mermaid"), box?.outerHTML).toBeTruthy();
+      expect(box?.querySelector(".lg-diagram-loading")).toBeNull();
+    });
     // MUT:diagram-flush-mount — dropping framed=false from the HkMermaidDiagram
     // props catches the second inner frame even when the board itself renders.
-    expect(box?.querySelector(".hk-mermaid--flush")).not.toBeNull();
+    // Branch-agnostic form (2026-12-02): this environment's fetch is a stub,
+    // so HkMermaidDiagram's wasm engine can never settle and the diagram
+    // renders its RAW-SOURCE FALLBACK branch (`hk-mermaid-fallback--flush`
+    // carrying the same flush variant) instead of a board — the pin asserts
+    // the flush-variant render exists on whichever branch renders.
+    expect(
+      box?.querySelector(".hk-mermaid--flush, .hk-mermaid-fallback--flush"),
+    ).not.toBeNull();
     // Round 9 M40: boot() must INSTALL the copy handler — a direct unit
     // call of installCodeCopy pinned the helper but not the wiring, and
     // removing the call left every code-block copy button dead.
@@ -383,5 +407,37 @@ describe("docsMain boot — empty diagram fences", () => {
     expect(box.querySelector(".lg-diagram-loading")).toBeNull();
     expect(box.querySelector(".lg-diagram-canvas")!.childElementCount).toBe(0);
     vi.unstubAllGlobals();
+  });
+});
+
+
+describe("diagram sub-app registry", () => {
+  it("MUT:docs-subapp-slot — a pane round trip reuses its slot instead of appending", async () => {
+    // The card's preview ref callback re-fires on every preview re-render, so
+    // a Source↔Preview round trip mounts a fresh board each time. The
+    // registry must REPLACE the card's slot — appending would grow it without
+    // bound and keep dead App objects (review rounds 12-15).
+    fixture();
+    vi.stubGlobal("location", { assign: vi.fn(), replace: vi.fn() });
+    await boot();
+    const before = diagramSubAppCount();
+    // After the upgrade the pane switch is the hydrated HkTabs radiogroup —
+    // click it by visible label (the same way the pane-switching suite does).
+    const clickPane = (label: string): void => {
+      const radio = [
+        ...document.querySelectorAll<HTMLElement>('[role="radiogroup"] [role="radio"]'),
+      ].find((el) => el.textContent === label);
+      radio!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    };
+
+    for (let round = 0; round < 2; round++) {
+      clickPane("Source");
+      await new Promise((r) => setTimeout(r, 20));
+      clickPane("Preview");
+      await new Promise((r) => setTimeout(r, 20));
+    }
+
+    // Two round trips, and the registry has not grown.
+    expect(diagramSubAppCount(), "the registry grew across pane round trips").toBe(before);
   });
 });

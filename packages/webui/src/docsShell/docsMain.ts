@@ -12,7 +12,7 @@
 //     from the legacy diagram.js;
 //   - the preview/source segmented toggle rides a delegated listener,
 //     the same semantics the legacy runtime had.
-import { Fragment, computed, createApp, createSSRApp, h, onMounted, ref } from "vue";
+import { Fragment, computed, createApp, createSSRApp, h, onMounted, ref, type App } from "vue";
 import {
   attachOverlayScrollbars,
   HkDirectionalSwap,
@@ -39,6 +39,7 @@ import "@celestia-island/hikari/components/HkEdgeGlow.scss"; // exports-map: ./c
 // sheet supplies the colors those attributes select.
 import "@celestia-island/hikari/styles/theme-vars.css";
 import { DocsPage } from "./DocsPage";
+import { installClientRouter } from "./clientRouter";
 import { installDocsLocale } from "./i18n";
 import { initDpiPrefs } from "./dpiPrefs";
 import type { DocsPageData } from "./types";
@@ -241,6 +242,11 @@ function upgradeDiagramCard(
     },
   });
   app.mount(host);
+  // The PANE app (the card's swap + toggle chrome) is a sibling of the page
+  // app too, not a child — register it for the same sweep the mermaid
+  // boards use, or a soft navigation leaves its listeners alive against a
+  // detached subtree (review round 11).
+  diagramSubApps.push(app);
 }
 
 /** Mount HkMermaidDiagram sub-apps into unrendered mermaid boxes. */
@@ -262,6 +268,10 @@ function mountMermaidBoxes(): void {
     // every return to it (the pane moves through the swap; its canvas may be
     // freshly emptied when HkDirectionalSwap remounts the generation).
     let previewApp: ReturnType<typeof createApp> | null = null;
+    // Index of this card's current board in `diagramSubApps` (-1 until the
+    // first mount) so a re-render replaces its own entry instead of
+    // appending a new one.
+    let previewSlot = -1;
     const mountPreview = (canvas: HTMLElement): void => {
       if (!source) {
         // Nothing to render. The server only emits a loading host for a
@@ -282,6 +292,19 @@ function mountMermaidBoxes(): void {
       canvas.replaceChildren(host);
       previewApp = createApp(HkMermaidDiagram, { source, interactive: true, framed: false });
       previewApp.mount(host);
+      // Swept by the soft-navigation handoff BEFORE the markup swap (see
+      // `unmountDiagramSubApps`). Not `onUnmounted`: this runs outside a
+      // component setup, where lifecycle hooks have no instance.
+      //
+      // Replace, don't append: the pane's ref callback fires on EVERY
+      // preview re-render (a Source↔Preview round-trip re-runs it), and the
+      // previous board was just unmounted above — appending would leave
+      // dead App entries and grow the array without bound (review round 12).
+      if (previewSlot >= 0) {
+        diagramSubApps[previewSlot] = previewApp;
+      } else {
+        previewSlot = diagramSubApps.push(previewApp) - 1;
+      }
     };
     upgradeDiagramCard(box, mountPreview);
     // The first preview render may have happened before the callback was
@@ -594,21 +617,47 @@ function localizeStaticChrome(): void {
   }
 }
 
-async function boot(): Promise<void> {
-  // The hikari mermaid convention: HkMermaidDiagram (and any markdown
-  // body renderer) reads the parser engine off this global. Register at
-  // boot, before the first mount — the convention is not reactive.
-  (globalThis as Record<string, unknown>).hkMermaidParser = mermaidParser;
+let pageApp: App | null = null;
+// Per-diagram Vue sub-apps: the CARD's pane app (the swap + toggle chrome,
+// registered in upgradeDiagramCard) and each mermaid board inside it
+// (registered in mountPreview). They are torn down on soft navigation — a
+// leaked sub-app keeps its rAF/ResizeObserver/window listeners running
+// against a detached tree, and HkMermaidDiagram's memo/cache registry keeps
+// growing with every navigation.
+let diagramSubApps: App[] = [];
 
-  // The family tooltip bridges (chest's main.ts wires the same pair):
-  // hover on any `title`-carrying element shows the house bubble instead
-  // of the browser's, and a touch long-press shows the docked hint bar.
-  // The mermaid board's edge captions carry their full text in `title`
-  // (0.55.514) — without these bridges a docs reader gets the bare
-  // native tooltip instead of the family surface.
-  installHkTooltipBridge();
-  installHkTouchHintBridge();
+/**
+ * The live diagram sub-app registry size — a TEST SEAM, not public API.
+ * The registry is module state: a board's growth is invisible in the DOM
+ * (the swap replaces the canvas either way) and a pane app's is invisible
+ * too (its listeners live on the card body), so the slot-bounding behaviour
+ * can only be pinned through this accessor.
+ */
+export function diagramSubAppCount(): number {
+  return diagramSubApps.length;
+}
 
+function unmountDiagramSubApps(): void {
+  for (const app of diagramSubApps) {
+    try {
+      app.unmount();
+    } catch (err) {
+      console.error("docs hydration: diagram sub-app teardown failed:", err);
+    }
+  }
+  diagramSubApps = [];
+}
+
+
+/**
+ * One page render: locale, theme, DPI, the Vue shell mount over the SSR
+ * markup, and the body upgrades — the SAME sequence boot() runs, as its
+ * own function so the client-side router can re-run it on soft
+ * navigation. Every body upgrade is idempotent (its own guard or an
+ * un-rendered-node scope), and the previous app is unmounted by the
+ * router handoff before the swap.
+ */
+async function pageSetup(): Promise<void> {
   const page = readPageData();
   await installDocsLocale(page.lang);
   initTheme();
@@ -621,6 +670,12 @@ async function boot(): Promise<void> {
   const app = createSSRApp(DocsPage, { page });
   const root = document.getElementById("app");
   if (!root) throw new Error("docs hydration: #app mount point missing");
+  // Defensive only: every live caller reaches here with `pageApp` already
+  // null (the router handoff unmounts and nulls it before rerun; boot enters
+  // with it null). Kept so a future caller that skips the handoff cannot
+  // stack a second live app on the same mount point.
+  pageApp?.unmount();
+  pageApp = app;
   app.mount(root, true);
 
   // Body upgrades run after hydration settles into the DOM. Each is
@@ -653,6 +708,38 @@ async function boot(): Promise<void> {
   (globalThis as Record<string, unknown>).__lagrangeBoot = true;
 }
 
+async function boot(): Promise<void> {
+  // The hikari mermaid convention: HkMermaidDiagram (and any markdown
+  // body renderer) reads the parser engine off this global. Register at
+  // boot, before the first mount — the convention is not reactive.
+  (globalThis as Record<string, unknown>).hkMermaidParser = mermaidParser;
+
+  // The family tooltip bridges (chest's main.ts wires the same pair):
+  // hover on any `title`-carrying element shows the house bubble instead
+  // of the browser's, and a touch long-press shows the docked hint bar.
+  // The mermaid board's edge captions carry their full text in `title`
+  // (0.55.514) — without these bridges a docs reader gets the bare
+  // native tooltip instead of the family surface.
+  installHkTooltipBridge();
+  installHkTouchHintBridge();
+
+  await pageSetup();
+
+  // The client-side router (soft navigation, phase two of the
+  // smooth-navigation direction) installs once, after the first render —
+  // it needs a live page to swap. Its unmount handoff is the pageApp this
+  // module owns: a live Vue app owns the `#app` subtree, so the swap's
+  // innerHTML write must run after the unmount.
+  installClientRouter({
+    unmountPage: () => {
+      pageApp?.unmount();
+      pageApp = null;
+      unmountDiagramSubApps();
+    },
+    rerun: pageSetup,
+  });
+}
+
 // Self-execute when this is a real docs page: the payload script tag
 // precedes the (deferred) module, so its presence is the browser-page
 // signal. Under vitest the module loads before any fixture exists, the
@@ -661,4 +748,4 @@ if (typeof document !== "undefined" && document.getElementById("lagrange-page-da
   void boot();
 }
 
-export { boot };
+export { boot, installClientRouter };
