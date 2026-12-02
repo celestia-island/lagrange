@@ -269,7 +269,14 @@ describe("LagrangeDocsShell", () => {
     ).toBe("true");
   });
 
-  it("navigates sidebar rows with real page loads to the per-language URL", async () => {
+  it("falls back to a real page load before the pipeline is installed", async () => {
+    // PRE-INSTALL contract: navigateTo has no registered host yet, so it
+    // rides location.assign — this case pins THAT fallback (identical to
+    // master's behaviour). The installed-state contract (row click and
+    // locale pick reach the pipeline's fetch path) lives in
+    // docsShellSoftNav.test.tsx, because the pipeline is module-scoped and
+    // an install here would change every other case in this file.
+    // MUT:docs-shell-preinstall-fallback
     const assign = vi.fn();
     vi.stubGlobal("location", { assign });
     const { root } = await mount(LagrangeDocsShell, { page: makePage() });
@@ -286,7 +293,7 @@ describe("LagrangeDocsShell", () => {
     vi.unstubAllGlobals();
   });
 
-  it("prepends the site base to sidebar navigation (subpath deploy)", async () => {
+  it("prepends the site base on the pre-install fallback (subpath deploy)", async () => {
     // Round 4 M13: with base="/repo", dropping `base` from go() sent every
     // row to /en/... instead of /repo/en/... and the whole suite stayed
     // green — both navigation tests ran with base="" where the two are

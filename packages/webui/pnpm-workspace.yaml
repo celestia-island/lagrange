@@ -99,3 +99,7 @@ minimumReleaseAgeExclude:
   # page-wide clipboard hub — honest write, history ring, page-wide knobs,
   # subscriptions; useClipboard delegates to it (hikari#1672).
   - '@celestia-island/hikari@0.55.523'
+  # Same-day pickup (2026-12-02): the family soft-navigation context lands
+  # upstream — the docs shell consumes hikari's runtime pipeline (install
+  # + navigateTo) and holds no router of its own (lagrange #225).
+  - '@celestia-island/hikari@0.55.525'
