@@ -29,7 +29,7 @@ function pageData(overrides: Partial<DocsPageData> = {}): DocsPageData {
     path: "a.html",
     url: "/en/a.html",
     title: "First page",
-    nav: [{ title: "A", href: "/en/a.html" }],
+    nav: [{ title: "A", href: "b.html" }],
     locales: [{ code: "en", url: "/en/a.html" }],
     renderMode: "html",
     markdown: "",
@@ -129,17 +129,26 @@ describe("docs shell × hikari soft navigation seam", () => {
 
   it("MUT:docs-softnav-navigateTo — the programmatic entry rides the same pipeline", async () => {
     // LagrangeDocsShell's sidebar go() and locale picker call hikari's
-    // navigateTo; the seam is that it lands in the same docs nodes.
+    // navigateTo; the seam is that it lands in the same docs nodes AND
+    // through the same host handoff (R3 M4/M5): a rerun that never runs
+    // leaves a swapped-but-never-hydrated dead page, so the pin is the
+    // VUE-RENDERED header marker (hydration output, not swap output) —
+    // the fixture body text alone cannot distinguish them — plus the
+    // unmount handoff firing on the programmatic path.
     await boot();
-
     await navigateTo("http://localhost:3000/de/b.html");
 
     await vi.waitFor(() => {
       expect(document.getElementById("app")!.innerHTML).toContain("second page body");
     });
+    // HYDRATION marker: the shell's header renders the payload title only
+    // when rerun actually mounted the swapped document (M4's dead page
+    // keeps the raw swap markup, which carries no Vue-rendered header).
+    expect(document.querySelector(".s-admin-header-title")?.textContent).toBe("Second page");
     expect(fetchMock).toHaveBeenCalledWith(
       "http://localhost:3000/de/b.html",
       expect.objectContaining({ headers: { accept: "text/html" } }),
     );
   });
+
 });
