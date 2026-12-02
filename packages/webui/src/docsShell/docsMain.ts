@@ -595,14 +595,6 @@ function localizeStaticChrome(): void {
   }
 }
 
-/**
- * One page render: locale, theme, DPI, the Vue shell mount over the SSR
- * markup, and the body upgrades — the SAME sequence boot() runs, as its
- * own function so the client-side router can re-run it on soft
- * navigation. Every body upgrade is idempotent (its own guard or an
- * un-rendered-node scope), and the previous app is unmounted by the
- * router handoff before the swap.
- */
 let pageApp: App | null = null;
 
 /**
@@ -682,7 +674,14 @@ async function boot(): Promise<void> {
   // it needs a live page to swap. Its unmount handoff is the pageApp this
   // module owns: a live Vue app owns the `#app` subtree, so the swap's
   // innerHTML write must run after the unmount.
-  }
+  installClientRouter({
+    unmountPage: () => {
+      pageApp?.unmount();
+      pageApp = null;
+    },
+    rerun: pageSetup,
+  });
+}
 
 // Self-execute when this is a real docs page: the payload script tag
 // precedes the (deferred) module, so its presence is the browser-page
