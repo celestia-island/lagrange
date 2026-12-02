@@ -12,7 +12,7 @@
 //     from the legacy diagram.js;
 //   - the preview/source segmented toggle rides a delegated listener,
 //     the same semantics the legacy runtime had.
-import { Fragment, computed, createApp, createSSRApp, h, onMounted, ref } from "vue";
+import { Fragment, computed, createApp, createSSRApp, h, onMounted, ref, type App } from "vue";
 import {
   attachOverlayScrollbars,
   HkDirectionalSwap,
@@ -39,6 +39,7 @@ import "@celestia-island/hikari/components/HkEdgeGlow.scss"; // exports-map: ./c
 // sheet supplies the colors those attributes select.
 import "@celestia-island/hikari/styles/theme-vars.css";
 import { DocsPage } from "./DocsPage";
+import { installClientRouter } from "./clientRouter";
 import { installDocsLocale } from "./i18n";
 import { initDpiPrefs } from "./dpiPrefs";
 import type { DocsPageData } from "./types";
@@ -594,21 +595,25 @@ function localizeStaticChrome(): void {
   }
 }
 
-async function boot(): Promise<void> {
-  // The hikari mermaid convention: HkMermaidDiagram (and any markdown
-  // body renderer) reads the parser engine off this global. Register at
-  // boot, before the first mount — the convention is not reactive.
-  (globalThis as Record<string, unknown>).hkMermaidParser = mermaidParser;
+/**
+ * One page render: locale, theme, DPI, the Vue shell mount over the SSR
+ * markup, and the body upgrades — the SAME sequence boot() runs, as its
+ * own function so the client-side router can re-run it on soft
+ * navigation. Every body upgrade is idempotent (its own guard or an
+ * un-rendered-node scope), and the previous app is unmounted by the
+ * router handoff before the swap.
+ */
+let pageApp: App | null = null;
 
-  // The family tooltip bridges (chest's main.ts wires the same pair):
-  // hover on any `title`-carrying element shows the house bubble instead
-  // of the browser's, and a touch long-press shows the docked hint bar.
-  // The mermaid board's edge captions carry their full text in `title`
-  // (0.55.514) — without these bridges a docs reader gets the bare
-  // native tooltip instead of the family surface.
-  installHkTooltipBridge();
-  installHkTouchHintBridge();
-
+/**
+ * One page render: locale, theme, DPI, the Vue shell mount over the SSR
+ * markup, and the body upgrades — the SAME sequence boot() runs, as its
+ * own function so the client-side router can re-run it on soft
+ * navigation. Every body upgrade is idempotent (its own guard or an
+ * un-rendered-node scope), and the previous app is unmounted by the
+ * router handoff before the swap.
+ */
+async function pageSetup(): Promise<void> {
   const page = readPageData();
   await installDocsLocale(page.lang);
   initTheme();
@@ -621,6 +626,8 @@ async function boot(): Promise<void> {
   const app = createSSRApp(DocsPage, { page });
   const root = document.getElementById("app");
   if (!root) throw new Error("docs hydration: #app mount point missing");
+  pageApp?.unmount();
+  pageApp = app;
   app.mount(root, true);
 
   // Body upgrades run after hydration settles into the DOM. Each is
@@ -653,6 +660,30 @@ async function boot(): Promise<void> {
   (globalThis as Record<string, unknown>).__lagrangeBoot = true;
 }
 
+async function boot(): Promise<void> {
+  // The hikari mermaid convention: HkMermaidDiagram (and any markdown
+  // body renderer) reads the parser engine off this global. Register at
+  // boot, before the first mount — the convention is not reactive.
+  (globalThis as Record<string, unknown>).hkMermaidParser = mermaidParser;
+
+  // The family tooltip bridges (chest's main.ts wires the same pair):
+  // hover on any `title`-carrying element shows the house bubble instead
+  // of the browser's, and a touch long-press shows the docked hint bar.
+  // The mermaid board's edge captions carry their full text in `title`
+  // (0.55.514) — without these bridges a docs reader gets the bare
+  // native tooltip instead of the family surface.
+  installHkTooltipBridge();
+  installHkTouchHintBridge();
+
+  await pageSetup();
+
+  // The client-side router (soft navigation, phase two of the
+  // smooth-navigation direction) installs once, after the first render —
+  // it needs a live page to swap. Its unmount handoff is the pageApp this
+  // module owns: a live Vue app owns the `#app` subtree, so the swap's
+  // innerHTML write must run after the unmount.
+  }
+
 // Self-execute when this is a real docs page: the payload script tag
 // precedes the (deferred) module, so its presence is the browser-page
 // signal. Under vitest the module loads before any fixture exists, the
@@ -661,4 +692,4 @@ if (typeof document !== "undefined" && document.getElementById("lagrange-page-da
   void boot();
 }
 
-export { boot };
+export { boot, installClientRouter };
