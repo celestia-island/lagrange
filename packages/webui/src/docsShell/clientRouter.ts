@@ -134,7 +134,14 @@ async function navigate(
     payload = data;
     markup = body;
   } catch (err) {
-    if (seq !== navSeq) return;
+    if (seq !== navSeq) {
+      // A superseded navigation's failure is dropped (the newer one owns the
+      // outcome) — but not silently: this is the one path whose whole job is
+      // to rescue a failed load, so a 3am debugger must see that it fired
+      // and why it stood down.
+      console.warn("docs soft navigation: superseded navigation failed, dropping:", err);
+      return;
+    }
     console.error("docs soft navigation: fetch/parse failed, full navigation:", err);
     location.href = href;
     return;

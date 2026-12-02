@@ -11,7 +11,7 @@
 // The self-execution guard skips auto-boot under vitest.
 import { describe, expect, it, vi } from "vitest";
 import { nextTick } from "vue";
-import { boot } from "../docsMain";
+import { boot, diagramSubAppCount } from "../docsMain";
 import type { DocsPageData } from "../types";
 
 function fixture(): void {
@@ -407,5 +407,37 @@ describe("docsMain boot — empty diagram fences", () => {
     expect(box.querySelector(".lg-diagram-loading")).toBeNull();
     expect(box.querySelector(".lg-diagram-canvas")!.childElementCount).toBe(0);
     vi.unstubAllGlobals();
+  });
+});
+
+
+describe("diagram sub-app registry", () => {
+  it("MUT:docs-subapp-slot — a pane round trip reuses its slot instead of appending", async () => {
+    // The card's preview ref callback re-fires on every preview re-render, so
+    // a Source↔Preview round trip mounts a fresh board each time. The
+    // registry must REPLACE the card's slot — appending would grow it without
+    // bound and keep dead App objects (review rounds 12-15).
+    fixture();
+    vi.stubGlobal("location", { assign: vi.fn(), replace: vi.fn() });
+    await boot();
+    const before = diagramSubAppCount();
+    // After the upgrade the pane switch is the hydrated HkTabs radiogroup —
+    // click it by visible label (the same way the pane-switching suite does).
+    const clickPane = (label: string): void => {
+      const radio = [
+        ...document.querySelectorAll<HTMLElement>('[role="radiogroup"] [role="radio"]'),
+      ].find((el) => el.textContent === label);
+      radio!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    };
+
+    for (let round = 0; round < 2; round++) {
+      clickPane("Source");
+      await new Promise((r) => setTimeout(r, 20));
+      clickPane("Preview");
+      await new Promise((r) => setTimeout(r, 20));
+    }
+
+    // Two round trips, and the registry has not grown.
+    expect(diagramSubAppCount(), "the registry grew across pane round trips").toBe(before);
   });
 });

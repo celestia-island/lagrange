@@ -624,6 +624,16 @@ let pageApp: App | null = null;
 // memo/cache registry keeps growing with every navigation.
 let diagramSubApps: App[] = [];
 
+/**
+ * The live diagram sub-app registry size — a TEST SEAM, not public API.
+ * The registry is module state and its growth is invisible in the DOM (the
+ * swap replaces the canvas either way), so the slot-bounding behaviour can
+ * only be pinned through this accessor.
+ */
+export function diagramSubAppCount(): number {
+  return diagramSubApps.length;
+}
+
 function unmountDiagramSubApps(): void {
   for (const app of diagramSubApps) {
     try {
