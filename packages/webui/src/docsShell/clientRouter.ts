@@ -33,6 +33,10 @@ export function installClientRouter(callbacks: {
     void navigate(anchor.href, { push: true, callbacks });
   });
 
+  // Deliberate constraints: entries carry no state (pushState stores an
+  // empty object), so scroll restoration relies on the browser's
+  // scrollRestoration and per-entry payloads are out of scope for this
+  // router.
   window.addEventListener("popstate", () => {
     void navigate(location.href, { push: false, callbacks });
   });
@@ -70,53 +74,63 @@ async function navigate(
 ): Promise<void> {
   const seq = ++navSeq;
   const { push, callbacks } = options;
+
+  // Phase 1 — fetch and parse. Any failure here means the OLD page is
+  // still live: fall back to the plain MPA navigation (soft navigation is
+  // an optimization, never a correctness dependency).
+  let payload: string;
+  let markup: string;
   try {
     const response = await fetch(href, { headers: { accept: "text/html" } });
     if (!response.ok) throw new Error(`soft navigation fetch: ${response.status}`);
     const html = await response.text();
     if (seq !== navSeq) return;
-
     const doc = new DOMParser().parseFromString(html, "text/html");
-    const payload = doc.getElementById("lagrange-page-data")?.textContent;
-    const markup = doc.getElementById("app")?.innerHTML;
-    if (payload === null || payload === undefined || markup === undefined) {
+    const data = doc.getElementById("lagrange-page-data")?.textContent;
+    const body = doc.getElementById("app")?.innerHTML;
+    if (data === null || data === undefined || body === undefined) {
       throw new Error("soft navigation: fetched page is missing the app payload");
     }
+    payload = data;
+    markup = body;
+  } catch (err) {
     if (seq !== navSeq) return;
-
-    // Unmount happens synchronously after the seq check above (no await in
-    // between), so a newer navigation cannot slip in past this point — it
-    // would have already short-circuited THIS navigation before touching
-    // the live app.
-    callbacks.unmountPage();
-
-    const swap = (): void => {
-      document.getElementById("lagrange-page-data")!.textContent = payload;
-      document.getElementById("app")!.innerHTML = markup;
-      window.scrollTo(0, 0);
-    };
-    // A browser with View Transitions runs the swap inside it (the same
-    // cross-fade phase one ships for cross-document navigations); without
-    // one the swap is still instant — the white gap is gone either way.
-    const documentWithVT = document as Document & {
-      startViewTransition?: (cb: () => void) => unknown;
-    };
-    if (typeof documentWithVT.startViewTransition === "function") {
-      documentWithVT.startViewTransition(() => {
-        swap();
-      });
-    } else {
-      swap();
-    }
-
-    if (push) history.pushState({}, "", href);
-    await callbacks.rerun();
-  } catch {
-    // Stale navigation lost the race to a newer one: silently drop.
-    if (seq !== navSeq) return;
-    // Soft navigation is an optimization, never a correctness dependency:
-    // any failure falls back to the plain MPA navigation the site shipped
-    // with.
+    console.error("docs soft navigation: fetch/parse failed, full navigation:", err);
     location.href = href;
+    return;
+  }
+  if (seq !== navSeq) return;
+
+  // Phase 2 — commit. From here the old page is being replaced ON PURPOSE:
+  // a swap-phase error is logged, never re-navigated (re-navigating would
+  // white-flash the reader back to the old page — the artifact this
+  // router exists to remove).
+  callbacks.unmountPage();
+  const swap = (): void => {
+    document.getElementById("lagrange-page-data")!.textContent = payload;
+    document.getElementById("app")!.innerHTML = markup;
+    // Scroll handling: fresh navigations land at the top; back/forward
+    // entries restore their own scroll through the browser's
+    // scrollRestoration (history entries pushed by this router carry no
+    // state — a deliberate constraint, see the popstate note below).
+    if (push) window.scrollTo(0, 0);
+  };
+  const documentWithVT = document as Document & {
+    startViewTransition?: (cb: () => void) => unknown;
+  };
+  if (typeof documentWithVT.startViewTransition === "function") {
+    documentWithVT.startViewTransition(() => {
+      swap();
+    });
+  } else {
+    swap();
+  }
+
+  if (push) history.pushState({}, "", href);
+  try {
+    await callbacks.rerun();
+  } catch (err) {
+    // The page is already swapped; a rerun failure must not re-navigate.
+    console.error("docs soft navigation: rerun failed:", err);
   }
 }

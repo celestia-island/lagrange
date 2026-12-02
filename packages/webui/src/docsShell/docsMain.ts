@@ -283,6 +283,7 @@ function mountMermaidBoxes(): void {
       canvas.replaceChildren(host);
       previewApp = createApp(HkMermaidDiagram, { source, interactive: true, framed: false });
       previewApp.mount(host);
+      diagramSubApps.push(previewApp);
     };
     upgradeDiagramCard(box, mountPreview);
     // The first preview render may have happened before the callback was
@@ -596,6 +597,23 @@ function localizeStaticChrome(): void {
 }
 
 let pageApp: App | null = null;
+// Per-diagram Vue sub-apps (mermaid boards). They are torn down on soft
+// navigation — a leaked board keeps its rAF/ResizeObserver/window
+// listeners running against a detached tree, and HkMermaidDiagram's
+// memo/cache registry keeps growing with every navigation.
+let diagramSubApps: App[] = [];
+
+function unmountDiagramSubApps(): void {
+  for (const app of diagramSubApps) {
+    try {
+      app.unmount();
+    } catch (err) {
+      console.error("docs hydration: diagram sub-app teardown failed:", err);
+    }
+  }
+  diagramSubApps = [];
+}
+
 
 /**
  * One page render: locale, theme, DPI, the Vue shell mount over the SSR
@@ -678,6 +696,7 @@ async function boot(): Promise<void> {
     unmountPage: () => {
       pageApp?.unmount();
       pageApp = null;
+      unmountDiagramSubApps();
     },
     rerun: pageSetup,
   });

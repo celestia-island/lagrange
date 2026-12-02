@@ -125,6 +125,43 @@ describe("MUT: client-router-exclusions", () => {
   });
 });
 
+describe("commit-phase errors", () => {
+  it("MUT: client-router-commit-phase — a rerun throw after the swap never re-navigates", async () => {
+    fixture();
+    // The page is already swapped when rerun runs; a rerun failure must
+    // stay on the new page (logged, not retried) — re-navigating would
+    // white-flash the reader back to the old page.
+    callbacks.rerun.mockImplementation(async () => {
+      throw new Error("rerun bug");
+    });
+    const fallbackFetch = vi.fn(async () => ({ ok: true, text: async () => NEXT_PAGE }));
+    // Track the fallback signal: a fetch AFTER the swap would mean the
+    // router re-navigated.
+    let fetchesAfterSwap = 0;
+    fetchMock.mockImplementation(async (url: string) => {
+      if (String(url).endsWith("other.html")) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => {
+            fetchesAfterSwap += 1;
+            return NEXT_PAGE;
+          },
+        };
+      }
+      return { ok: true, status: 200, text: async () => NEXT_PAGE };
+    });
+
+    click("soft");
+    await vi.waitFor(() => {
+      expect(document.getElementById("app")!.innerHTML).toContain("new page");
+    });
+    // Give any (wrong) fallback navigation a chance to fire.
+    await new Promise((r) => setTimeout(r, 50));
+    expect(fetchesAfterSwap).toBe(1);
+  });
+});
+
 describe("stale navigation", () => {
   it("drops an older navigation that resolves after a newer one", async () => {
     fixture();

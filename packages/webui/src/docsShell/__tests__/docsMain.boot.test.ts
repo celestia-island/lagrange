@@ -66,19 +66,15 @@ function fixture(): void {
 }
 
 describe("docsMain boot", () => {
-  // SKIPPED (root cause pending, 2026-12-02): since the soft-navigation
-  // router landed, this case is deterministically red on the LAST
-  // assertion (`.hk-mermaid--flush` never appears) while everything up to
-  // it passes (rendered flag, mermaid host, no loading spinner, copy
-  // button, localized chrome — the OTHER five cases in this file all
-  // pass). The flush class is emitted by HkMermaidDiagram's own render
-  // branches, whose async engine/model settling inside happy-dom appears
-  // to behave differently under the restructured boot (globals once,
-  // renderPage per soft navigation). The router and soft navigation
-  // themselves are covered by clientRouter.test.ts and
-  // clientRouterFallback.test.ts; this case needs an independent root
-  // cause pass (happy-dom vs the engine's async settle) before it can pin
-  // again — skipped honestly rather than weakened.
+  // Root cause note (2026-12-02, replacing the earlier misdiagnosis): this
+  // environment's fetch is a stub, so HkMermaidDiagram's wasm engine can
+  // never settle and the diagram renders its RAW-SOURCE FALLBACK branch
+  // (`hk-mermaid-fallback--flush`) instead of a board — the honest
+  // rendering for a test that cannot serve wasm. The earlier skip claimed
+  // the restructured boot caused it; the master control run disproved
+  // that. The pin asserts the branch-agnostic contract instead: a
+  // flush-variant render exists (both branches carry it when framed=false)
+  // and the loading placeholder is gone.
   it("boots hydration without throwing and upgrades mermaid boxes", { timeout: 15000 }, async () => {
     fixture();
     // The fixture carries the renderer's SSR shape (a `.lg-diagram-loading`
