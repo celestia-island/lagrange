@@ -268,6 +268,10 @@ function mountMermaidBoxes(): void {
     // every return to it (the pane moves through the swap; its canvas may be
     // freshly emptied when HkDirectionalSwap remounts the generation).
     let previewApp: ReturnType<typeof createApp> | null = null;
+    // Index of this card's current board in `diagramSubApps` (-1 until the
+    // first mount) so a re-render replaces its own entry instead of
+    // appending a new one.
+    let previewSlot = -1;
     const mountPreview = (canvas: HTMLElement): void => {
       if (!source) {
         // Nothing to render. The server only emits a loading host for a
@@ -288,11 +292,19 @@ function mountMermaidBoxes(): void {
       canvas.replaceChildren(host);
       previewApp = createApp(HkMermaidDiagram, { source, interactive: true, framed: false });
       previewApp.mount(host);
-      // Registered for a sweep the soft-navigation handoff performs BEFORE
-      // the markup swap (see `unmountDiagramSubApps`). Not `onUnmounted`:
-      // this runs outside a component setup, where lifecycle hooks have no
-      // instance to attach to.
-      diagramSubApps.push(previewApp);
+      // Swept by the soft-navigation handoff BEFORE the markup swap (see
+      // `unmountDiagramSubApps`). Not `onUnmounted`: this runs outside a
+      // component setup, where lifecycle hooks have no instance.
+      //
+      // Replace, don't append: the pane's ref callback fires on EVERY
+      // preview re-render (a Source↔Preview round-trip re-runs it), and the
+      // previous board was just unmounted above — appending would leave
+      // dead App entries and grow the array without bound (review round 12).
+      if (previewSlot >= 0) {
+        diagramSubApps[previewSlot] = previewApp;
+      } else {
+        previewSlot = diagramSubApps.push(previewApp) - 1;
+      }
     };
     upgradeDiagramCard(box, mountPreview);
     // The first preview render may have happened before the callback was

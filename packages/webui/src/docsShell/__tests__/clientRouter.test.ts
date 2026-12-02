@@ -316,6 +316,38 @@ describe("View Transition branch", () => {
       errSpy.mockRestore();
     }
   });
+
+  it("MUT: client-router-vt-fallback — a failed retry after a rejected transition still navigates", async () => {
+    fixture();
+    // Reaching this branch needs updateCallbackDone to reject AND the retry
+    // swap to fail. The outgoing app's removal makes the retry fail; the
+    // router must then hand over to a plain navigation instead of leaving a
+    // silent dead page (the regression R11 found, pinned here for the VT
+    // leg — round 12).
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    let transitionRan = false;
+    (document as unknown as Record<string, unknown>).startViewTransition = () => {
+      transitionRan = true;
+      return { updateCallbackDone: Promise.reject(new Error("vt boom")) };
+    };
+    callbacks.unmountPage.mockImplementation(() => {
+      document.getElementById("app")?.remove();
+    });
+    const locationStub = stubLocation();
+    locationStub.assigned.length = 0;
+
+    try {
+      click("soft");
+      await vi.waitFor(() => expect(transitionRan).toBe(true));
+      await vi.waitFor(() => {
+        expect(locationStub.assigned).toEqual(["http://localhost:3000/en/other.html"]);
+      });
+      expect(callbacks.rerun, "a dead shell must not be hydrated").not.toHaveBeenCalled();
+    } finally {
+      errSpy.mockRestore();
+      delete (document as unknown as Record<string, unknown>).startViewTransition;
+    }
+  });
 });
 
 describe("stale navigation", () => {
