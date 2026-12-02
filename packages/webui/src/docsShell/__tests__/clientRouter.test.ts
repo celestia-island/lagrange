@@ -114,7 +114,19 @@ describe("MUT: client-router-exclusions", () => {
 
   for (const [id] of excluded) {
     it(`never intercepts ${id} links`, () => {
-      expect(click(id)).toBe(false);
+      // The assertion is "the ROUTER did not act" — not "the event was not
+      // default-prevented". A capture-stage preventDefault keeps happy-dom
+      // from starting a REAL navigation for the un-prevented anchor
+      // (measured: a genuine DNS attempt against the RFC-2606 domain,
+      // making the suite network-dependent), so defaultPrevented is
+      // trivially true here and carries no information; the router's own
+      // footprint (no fetch) is the pin.
+      const anchor = document.getElementById(id)!;
+      anchor.addEventListener("click", (e) => e.preventDefault(), {
+        once: true,
+        capture: true,
+      });
+      click(id);
       expect(fetchMock).not.toHaveBeenCalled();
     });
   }
@@ -128,37 +140,46 @@ describe("MUT: client-router-exclusions", () => {
 describe("commit-phase errors", () => {
   it("MUT: client-router-commit-phase — a rerun throw after the swap never re-navigates", async () => {
     fixture();
-    // The page is already swapped when rerun runs; a rerun failure must
-    // stay on the new page (logged, not retried) — re-navigating would
-    // white-flash the reader back to the old page.
+    // SPY ON THE href SETTER (not the fetch count): a commit-phase
+    // regression assigns `location.href = href`, and happy-dom's
+    // Location.href setter drives its INTERNAL fetch — which never touches
+    // the stubbed globalThis.fetch, so a fetch-count assertion is blind to
+    // it (verified by mutation, review round 5). The setter spy sees the
+    // assignment directly.
+    const hrefAssignments: string[] = [];
+    const loc = window.location as unknown as Record<string, unknown>;
+    const ownDesc = Object.getOwnPropertyDescriptor(loc, "href");
+    const protoDesc =
+      ownDesc ??
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(loc), "href")!;
+    const owner = ownDesc ? loc : Object.getPrototypeOf(loc);
+    Object.defineProperty(owner, "href", {
+      configurable: true,
+      get() {
+        return protoDesc.get!.call(loc);
+      },
+      set(v: string) {
+        hrefAssignments.push(String(v));
+      },
+    });
+
     callbacks.rerun.mockImplementation(async () => {
       throw new Error("rerun bug");
     });
-    const fallbackFetch = vi.fn(async () => ({ ok: true, text: async () => NEXT_PAGE }));
-    // Track the fallback signal: a fetch AFTER the swap would mean the
-    // router re-navigated.
-    let fetchesAfterSwap = 0;
-    fetchMock.mockImplementation(async (url: string) => {
-      if (String(url).endsWith("other.html")) {
-        return {
-          ok: true,
-          status: 200,
-          text: async () => {
-            fetchesAfterSwap += 1;
-            return NEXT_PAGE;
-          },
-        };
-      }
-      return { ok: true, status: 200, text: async () => NEXT_PAGE };
-    });
 
-    click("soft");
-    await vi.waitFor(() => {
+    try {
+      click("soft");
+      await vi.waitFor(() => {
+        expect(document.getElementById("app")!.innerHTML).toContain("new page");
+      });
+      // The commit phase must stay on the new page: NO location.href
+      // assignment (a re-navigation would white-flash back), and the
+      // swapped payload is intact.
+      expect(hrefAssignments, "a commit-phase re-navigation happened").toEqual([]);
       expect(document.getElementById("app")!.innerHTML).toContain("new page");
-    });
-    // Give any (wrong) fallback navigation a chance to fire.
-    await new Promise((r) => setTimeout(r, 50));
-    expect(fetchesAfterSwap).toBe(1);
+    } finally {
+      Object.defineProperty(owner, "href", protoDesc);
+    }
   });
 });
 

@@ -100,6 +100,21 @@ async function navigate(
   const seq = ++navSeq;
   const { push, callbacks } = options;
 
+  // Gate: programmatic callers must pass soft-navigable URLs too — a
+  // passthrough shape (external, non-html) rides the plain navigation
+  // instead of being fetched-and-swapped (the same contract the click
+  // path enforces at its own gate).
+  try {
+    const url = new URL(href, location.href);
+    if (url.origin !== location.origin || !url.pathname.endsWith(".html")) {
+      location.assign(href);
+      return;
+    }
+  } catch {
+    location.assign(href);
+    return;
+  }
+
   // Phase 1 — fetch and parse. Any failure here means the OLD page is
   // still live: fall back to the plain MPA navigation (soft navigation is
   // an optimization, never a correctness dependency).

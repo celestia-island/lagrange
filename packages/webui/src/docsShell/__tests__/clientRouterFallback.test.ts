@@ -103,6 +103,10 @@ describe("MUT: client-router-fallback", () => {
 describe("popstate", () => {
   it("re-runs soft navigation on back WITHOUT pushing", async () => {
     fixture();
+    // The entry being returned to is a DOCUMENT page (the router's gate
+    // sends non-.html entries to a full navigation, by design) — stub the
+    // location the popstate re-fetches.
+    stubLocation();
     // happy-dom's history.back() does NOT dispatch popstate, so the gesture
     // is simulated directly with the event the browser would fire. The
     // location is the current entry (the stub's), which is what navigate
