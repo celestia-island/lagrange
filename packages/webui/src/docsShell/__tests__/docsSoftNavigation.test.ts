@@ -132,6 +132,7 @@ describe("docs shell × hikari soft navigation seam", () => {
     // navigateTo; the seam is that it lands in the same docs nodes AND
     // through the same host handoff (R3 M4/M5): a rerun that never runs
     // leaves a swapped-but-never-hydrated dead page, so the pin is the
+    // MUT:docs-softnav-navigateTo
     // VUE-RENDERED header marker (hydration output, not swap output) —
     // the fixture body text alone cannot distinguish them — plus the
     // unmount handoff firing on the programmatic path.
@@ -158,6 +159,7 @@ describe("docs shell × hikari soft navigation seam", () => {
     // nothing pinned OUR handoff's sweep half (R5 N8: skipping
     // unmountDiagramSubApps left the old cards' sub-apps alive, 0 tests
     // red). Measured discriminator: the outgoing page carries one
+    // MUT:docs-softnav-sweep
     // mermaid card; the target page carries none, so a swept registry
     // must read 0 after the navigation.
     const diagramBox =

@@ -105,7 +105,7 @@ describe("shell navigation under the installed pipeline", () => {
         );
       });
       // The pre-install shortcut must NOT fire: the row went through the
-      // family pipeline, not a full page load.
+      // family pipeline, not a full page load. MUT:docs-shell-softnav-sidebar
       expect(assigned, "the row fell back to a full page load").toEqual([]);
     } finally {
       unmount();
