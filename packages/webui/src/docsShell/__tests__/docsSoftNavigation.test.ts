@@ -4,7 +4,7 @@
 // the host halves, and a click rides the REAL upstream pipeline (not a
 // mock of it) to swap them. The pipeline's own behaviours — exclusions,
 // View-Transition ordering, stale drops, the fallback ladder — are
-// pinned upstream (hikari softNavigation.test.ts, 24 cases); this file
+// pinned upstream (hikari softNavigation.test.ts, 30 cases); this file
 // pins the SEAM only: the docs nodes carry what the pipeline hands
 // them, and the page metadata follows the target page.
 
