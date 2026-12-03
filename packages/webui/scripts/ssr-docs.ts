@@ -79,7 +79,8 @@ const warn = (line: string): void => {
 function explainMissingDemo(key: string, manifest: Manifest): string {
   const sources = Object.entries(manifest.demos ?? {}).filter(([, demo]) => demo.tsx !== null);
   for (const [rustKey, demo] of sources) {
-    if (tsxKey(demo.tsx!) === key) {
+    const source = demo.tsx;
+    if (source !== null && tsxKey(source) === key) {
       return (
         `the manifest carries this example's source (rustKey ${rustKey}) and it hashes to the same key, `
         + "so the registry was built from a different docs tree — rebuild with LAGRANGE_DOCS_SRC pointing at THIS site's docs"

@@ -97,8 +97,14 @@ describe("fillLiveStages — the extent of one replacement", () => {
     expect(out).toContain(`${liveDemoAnchor(KEY_X)}${FALLBACK}</div>`);
   });
 
-  it("falls back to swapping the comment alone when the stage never closes", () => {
-    expect(fillLiveStages(`${A}${FALLBACK}`, KEY_A, MARKUP)).toBe(`${MARKUP}${FALLBACK}`);
+  // MUT:live-ssr-unbounded — a stage that never closes used to degrade to
+  // swapping the comment alone, which left the anchor AND the fallback
+  // beside real markup; the client then read the leftover anchor as "never
+  // rendered" and swapped real markup for the unavailable note (R8,
+  // 2026-12-03). The unbounded stage is now the caller's strict/lenient
+  // decision, so the function reports it instead of half-swapping.
+  it("reports null when the stage never closes", () => {
+    expect(fillLiveStages(`${A}${FALLBACK}`, KEY_A, MARKUP)).toBeNull();
   });
 
   it("is a no-op without an anchor", () => {

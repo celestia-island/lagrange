@@ -58,9 +58,12 @@ export class LiveDemoSsrError extends Error {
 
 /** Replace every occurrence of the anchor — plus the fallback copy that
  *  follows it inside the stage — with `markup`. The stage's closing tag is
- *  kept; a stage whose end cannot be found falls back to swapping the
- *  comment alone. */
-export function fillLiveStages(html: string, key: string, markup: string): string {
+ *  kept. Returns null when a stage's end cannot be bounded: a half-swapped
+ *  stage (rendered example AND the fallback copy AND the anchor) would make
+ *  the client read the leftover anchor as "never rendered" and later
+ *  discard real markup (R8, 2026-12-03) — the caller decides strict or
+ *  lenient with the context this pure function lacks. */
+export function fillLiveStages(html: string, key: string, markup: string): string | null {
   const anchor = liveDemoAnchor(key);
   let out = "";
   let cursor = 0;
@@ -73,7 +76,8 @@ export function fillLiveStages(html: string, key: string, markup: string): strin
     out += html.slice(cursor, at) + markup;
     // `from` sits just past the anchor, i.e. INSIDE the stage element.
     const end = stageClose(html, at + anchor.length);
-    cursor = end ?? at + anchor.length;
+    if (end === null) return null;
+    cursor = end;
   }
 }
 
@@ -272,7 +276,15 @@ export async function injectLiveDemos(opts: InjectLiveDemosOptions): Promise<Inj
     }
     // The same example can sit on a page more than once: every stage of
     // the key receives the same markup.
-    html = fillLiveStages(html, key, markup);
+    const filled = fillLiveStages(html, key, markup);
+    if (filled === null) {
+      const detail = "the engine's stage markup is not balanced — the replacement cannot be bounded";
+      if (!lenient) throw new LiveDemoSsrError(lang, path, key, detail);
+      kept.push(key);
+      warn(`ssr-docs: ${where}: demo ${key}: ${detail} — keeping its no-JS fallback`);
+      continue;
+    }
+    html = filled;
     rendered.push(key);
   }
   return { html, rendered, kept };

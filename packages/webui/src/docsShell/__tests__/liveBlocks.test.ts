@@ -148,6 +148,32 @@ describe("live demo mount", () => {
     expect(liveDemoCount()).toBe(1);
   });
 
+  // MUT:live-failmount-keep (R8, 2026-12-03): a chunk that fails ON THE
+  // CLIENT must not swap a rendered example away. The fixture reproduces
+  // the half-swap state the report proved reachable — an anchor that
+  // survived a bounded replacement sits beside real markup — and the
+  // rendered demo stays; dropping failMount's rendered-demo guard swaps
+  // real markup for the "unavailable" note and turns this red.
+  it("keeps a rendered example when the chunk fails and the anchor survived", async () => {
+    document.body.innerHTML = liveCardHtml({ tsxStageHtml: RENDERED });
+    $("[data-live-tsx]").prepend(document.createComment(`lg-live-tsx:${KEY}`));
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      mountLiveDemos({
+        lang: "en",
+        lazy: false,
+        loaders: { [KEY]: (): Promise<{ default: unknown }> => Promise.reject(new Error("chunk 404")) },
+      });
+      await flush();
+      expect($("[data-live-tsx] .lg-live-demo")).toBeTruthy();
+      expect(document.querySelector(".lg-live-unavailable")).toBeNull();
+      expect(liveDemoCount()).toBe(0);
+      expect(error.mock.calls.some((call) => String(call[0]).includes(KEY))).toBe(true);
+    } finally {
+      error.mockRestore();
+    }
+  });
+
   it("is idempotent per stage and unmounts every app on the handoff", async () => {
     document.body.innerHTML = liveCardHtml({ tsxStageHtml: RENDERED });
     mountLiveDemos({ lang: "en", lazy: false, loaders });

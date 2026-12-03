@@ -257,7 +257,14 @@ export function unmountLiveDemos(): void {
 function failMount(stage: HTMLElement, tsxKey: string, err: unknown, alive: () => boolean): void {
   if (!alive()) return;
   console.error(`docs hydration: live demo ${tsxKey} failed to mount:`, err);
-  if (stageHasAnchor(stage)) showDemoUnavailable(stage);
+  // The localized note replaces only a stage that still holds the engine's
+  // fallback copy. A stage the SSR lane RENDERED — the half-swap case: an
+  // anchor that survived a bounded replacement beside real markup — keeps
+  // its example: swapping real markup for the note would tell the reader an
+  // example is unavailable that they can see rendered (R8, 2026-12-03).
+  if (stageHasAnchor(stage) && !stage.querySelector(".lg-live-demo")) {
+    showDemoUnavailable(stage);
+  }
 }
 
 /** Mount one stage: load, build the app with the shared factory, swap the

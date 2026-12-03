@@ -394,6 +394,18 @@ describe("configured redirects", () => {
     expect(skipped).toEqual([]);
   });
 
+  // MUT: M-red-scheme-case — the stub writer is case-insensitive on the
+  // scheme (the engine folds too), and an upper-spelled URL must travel
+  // verbatim: its authority is not a site path (R8, 2026-12-03). Dropping
+  // the `i` flag turns this case green-into-red.
+  it("treats an upper-spelled scheme as off-site and preserves its case", () => {
+    const { stubs, skipped } = only([{ from: "old/upper.html", to: "HTTPS://Elsewhere.Example/Y" }]);
+    expect(stubs.map((entry) => entry.path)).toEqual(["old/upper.html"]);
+    expect(stubs[0]!.html).toContain("url=HTTPS://Elsewhere.Example/Y");
+    expect(stubs[0]!.html).not.toContain("/en/HTTPS");
+    expect(skipped).toEqual([]);
+  });
+
   it("accepts a leading slash and normalizes it away", () => {
     const { stubs } = only([
       { from: "/components/layer1/button.html", to: "/components/button.html" },
