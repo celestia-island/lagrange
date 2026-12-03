@@ -351,7 +351,13 @@ export function checkSsrBundle(opts: CheckOptions = {}): number {
   // comparable example source yields the "no source to compare" branch; a
   // manifest that DOES carry sources yields the docs-tree sentence — both
   // are advice, and either proves the call site is wired.
-  const adviceRe = /ssr-docs: (the manifest carries this example's source|no example source in the manifest hashes|the manifest carries no example sources)/;
+  // TWO branches only: the fixture carries a real TSX source row, so a real
+  // build must reach "no source hashes to this key" (or the positive
+  // "carries this example's source") — the empty-table wording means the row
+  // vanished and the diagnostic degraded, which is not the advice this kind
+  // routes to (R15, 2026-12-03: the alternation used to accept it, so its
+  // assertion name overclaimed).
+  const adviceRe = /ssr-docs: (the manifest carries this example's source|no example source in the manifest hashes)/;
   report(
     "unknown key: strict run names the advice its kind routes to",
     adviceRe.test(unknownStrict.run.log) ? [] : ["the docs-tree advice is missing from the strict error", unknownStrict.run.log.trim()],
