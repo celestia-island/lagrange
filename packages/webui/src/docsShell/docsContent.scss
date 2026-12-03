@@ -386,7 +386,12 @@
   }
 
   // The source view: the code card fills the frame, with no second header.
+  // Its gutter keeps a small inset from the card frame so the first code
+  // column lines up under the header text instead of touching the border;
+  // the code card's own padding does the rest.
   .lg-live-source {
+    padding: 0.25rem 0.5rem 0.5rem;
+
     .hk-code-highlight {
       margin: 0;
     }
@@ -396,6 +401,21 @@
       border: 0;
       border-radius: 0;
     }
+  }
+
+  // The raw bodies are copy payloads, never content. The engine already
+  // hides each one INLINE; this rule is the belt to that braces — if a
+  // switch or a stray script ever clears the inline style, the reader still
+  // never sees a wall of unhighlighted source under the card.
+  .lg-live-raw {
+    display: none;
+  }
+
+  // The host a live pill is mounted into stands in for the SSR pill it
+  // replaced: `display: contents` keeps the `.hk-tabs` the header's direct
+  // flex item, so the swap moves nothing.
+  .lagrange-docs-live-tabs {
+    display: contents;
   }
 }
 

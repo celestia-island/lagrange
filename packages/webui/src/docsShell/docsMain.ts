@@ -10,14 +10,16 @@
 //   - KaTeX math keeps its vendored runtime for now (the template only
 //     pulls it on pages that need it) — its render loop is ported here
 //     from the legacy diagram.js;
-//   - the preview/source segmented toggle rides a delegated listener,
-//     the same semantics the legacy runtime had.
-//   - live example cards (```hikari fences): the two segmented controls
-//     become live HkTabs over the card's state, and each TSX example is
-//     mounted as its own Vue app when it scrolls into view — over the
-//     markup the SSR lane already rendered into the stage (see the live
-//     example section below).
-import { Fragment, computed, createApp, createSSRApp, h, onMounted, ref, type App } from "vue";
+//   - each card's segmented controls (the diagram card's preview/source
+//     pill, a live example card's language and view pills) are swapped, in
+//     place, for the live `HkTabs` — a radiogroup that moves its own
+//     indicator and answers the arrow keys;
+//   - live example cards (```hikari fences): every TSX example is mounted
+//     as its own Vue app when it scrolls into view, over the markup the
+//     SSR lane already rendered into its stage (liveDemos.ts); the card's
+//     stage / source / raw nodes stay the engine's and only their inline
+//     visibility is moved.
+import { Fragment, computed, createApp, createSSRApp, h, onMounted, reactive, ref, type App } from "vue";
 import {
   attachOverlayScrollbars,
   HkDirectionalSwap,
@@ -30,6 +32,7 @@ import {
   useI18n,
   useToast,
   type SwapDirection,
+  type TabItem,
 } from "@celestia-island/hikari";
 import { mermaidParser } from "@celestia-island/hikari/mermaid";
 import "@celestia-island/hikari/styles";
@@ -65,10 +68,12 @@ import { initDpiPrefs } from "./dpiPrefs";
 // The sidebar fold's soft-navigation handoff (the "auto" expand policy).
 import { handoffNavFold } from "./navFold";
 import {
-  installLiveCardSwitches,
+  applyLiveCardState,
   liveRawSource,
   localizeLiveChrome,
   mountLiveDemos,
+  normalizeLiveView,
+  readLiveState,
   unmountLiveDemos,
 } from "./liveDemos";
 import type { DocsPageData } from "./types";
@@ -551,6 +556,125 @@ function copyFrom(
   });
 }
 
+/**
+ * Live example card chrome (```hikari fences, SPEC §2.2 / §3.3).
+ *
+ * The engine ships each card with two family segmented controls as STATIC
+ * markup: the language switch (only when the example has both a TSX and a
+ * Rust implementation) and the preview/source switch. Their checked state
+ * is painted in (`aria-checked`, `data-active`, a roving `tabindex`, a
+ * pre-positioned indicator) — a radiogroup that cannot move its own
+ * highlight or answer an arrow key.
+ *
+ * `upgradeLiveCards` swaps each pill, in place, for the live `HkTabs` — the
+ * same swap `upgradeDiagramCard` makes, and for the same reason: the pill
+ * must become interactive, and the swap is visually a no-op (identical root
+ * markup, identical sheet). A pin test holds the two shapes together.
+ *
+ * The card's state is ONE reactive (language, view) pair per card. Both
+ * pills write to it and it alone; every change goes through
+ * `applyLiveCardState`, which keeps the card's attributes and the inline
+ * visibility of every stage / source / raw node in step (liveDemos.ts —
+ * the engine hides panes inline, so that is the only style a switch may
+ * move). The BODY is never re-parented into Vue: a TSX stage hosts a
+ * separate app mounted imperatively, and a Vue-owned copy of the stage
+ * would drop it. Pane switches are therefore a hard cut, as on the legacy
+ * lane — no height tween (the diagram's tween travels pane markup through
+ * a swap, which is exactly what must not happen here).
+ *
+ * Each pill is its own small app, registered with the diagram apps and
+ * swept by the same soft-navigation handoff.
+ */
+function mountLivePill(
+  pill: HTMLElement,
+  tabs: TabItem[],
+  ariaLabel: string,
+  current: () => string,
+  onPick: (key: string) => void,
+): void {
+  // `display: contents` on the host (docsContent.scss): the live `.hk-tabs`
+  // stays the header's direct flex item, exactly where the SSR pill was.
+  const host = document.createElement("div");
+  host.className = "lagrange-docs-live-tabs";
+  pill.replaceWith(host);
+  const app = createApp({
+    setup() {
+      return () =>
+        h(HkTabs, {
+          variant: "segmented",
+          block: false,
+          scrollable: false,
+          renderPanels: false,
+          ariaLabel,
+          modelValue: current(),
+          "onUpdate:modelValue": onPick,
+          tabs,
+        });
+    },
+  });
+  app.mount(host);
+  diagramSubApps.push(app);
+}
+
+/** Make every live example card on the page interactive. */
+export function upgradeLiveCards(): void {
+  const { t } = useI18n();
+  const preview = t("lagrange::docs.preview", "Preview");
+  const source = t("lagrange::docs.source", "Source");
+  for (const card of document.querySelectorAll<HTMLElement>(".lg-live:not([data-live-hydrated])")) {
+    // Mark first: a card whose upgrade throws must not be retried on every
+    // pass either.
+    card.setAttribute("data-live-hydrated", "1");
+    const viewPill = card.querySelector<HTMLElement>(".lg-live-actions .hk-tabs");
+    // Without a view pill there is nothing to make interactive (a card from
+    // an older build): leave its no-JS state alone.
+    if (!viewPill) continue;
+    // The engine's radiogroup names stay as they are: they are the no-JS
+    // baseline's, and reusing them keeps the swap attribute-for-attribute.
+    const labelOf = (pill: HTMLElement): string =>
+      pill.querySelector(".hk-tabs-list")?.getAttribute("aria-label") || "";
+    const state = reactive(readLiveState(card));
+    const commit = (): void => applyLiveCardState(card, state);
+    mountLivePill(
+      viewPill,
+      [
+        { key: "preview", label: preview },
+        { key: "source", label: source },
+      ],
+      labelOf(viewPill) || `${preview} / ${source}`,
+      () => state.view,
+      (key) => {
+        state.view = normalizeLiveView(key);
+        commit();
+      },
+    );
+
+    // The language pill is the header's OTHER pill — the one outside the
+    // action cluster. It only exists when both implementations are on the
+    // card; a one-language card carries a static label instead. Labels come
+    // off the SSR triggers: the language names are the engine's and are not
+    // translated.
+    const langPill = [...card.querySelectorAll<HTMLElement>(".lg-live-header .hk-tabs")].find(
+      (pill) => !pill.closest(".lg-live-actions"),
+    );
+    const langTriggers = langPill ? [...langPill.querySelectorAll<HTMLElement>("[data-lang]")] : [];
+    if (langPill && langTriggers.length > 1) {
+      const labels = langTriggers.map((trigger) => trigger.textContent ?? "");
+      mountLivePill(
+        langPill,
+        langTriggers.map((trigger) => ({ key: trigger.dataset.lang ?? "tsx", label: trigger.textContent ?? "" })),
+        labelOf(langPill) || labels.join(" / "),
+        () => state.lang,
+        (key) => {
+          state.lang = key === "rust" ? "rust" : "tsx";
+          commit();
+        },
+      );
+    }
+    commit();
+  }
+}
+
 
 /**
  * Translate the STATIC chrome the Rust renderer emits: the diagram cards'
@@ -593,9 +717,10 @@ function localizeStaticChrome(): void {
 }
 
 let pageApp: App | null = null;
-// Per-diagram Vue sub-apps: the CARD's pane app (the swap + toggle chrome,
-// registered in upgradeDiagramCard) and each mermaid board inside it
-// (registered in mountPreview). They are torn down on soft navigation — a
+// Card-chrome Vue sub-apps: the diagram CARD's pane app (the swap + toggle
+// chrome, registered in upgradeDiagramCard), each mermaid board inside it
+// (registered in mountPreview), and every live example card's pill apps
+// (registered in mountLivePill). They are torn down on soft navigation — a
 // leaked sub-app keeps its rAF/ResizeObserver/window listeners running
 // against a detached tree, and HkMermaidDiagram's memo/cache registry keeps
 // growing with every navigation.
@@ -612,7 +737,10 @@ export function diagramSubAppCount(): number {
   return diagramSubApps.length;
 }
 
-function unmountDiagramSubApps(): void {
+/** Tear down every card-chrome sub-app (diagram panes, mermaid boards, live
+ *  example pills). The soft-navigation handoff calls it before the markup
+ *  swap; exported so the live-card tests can sweep between cases. */
+export function unmountDiagramSubApps(): void {
   for (const app of diagramSubApps) {
     try {
       app.unmount();
@@ -661,7 +789,7 @@ async function pageSetup(): Promise<void> {
   for (const upgrade of [
     localizeStaticChrome,
     localizeLiveChrome,
-    installLiveCardSwitches,
+    upgradeLiveCards,
     installCodeCopy,
     () => mountLiveDemos({ lang: page.lang }),
     mountMermaidBoxes,

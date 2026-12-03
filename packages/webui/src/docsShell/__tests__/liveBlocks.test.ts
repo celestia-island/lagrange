@@ -1,31 +1,51 @@
 // @vitest-environment happy-dom
-// Live example cards on the client (src/docsShell/liveDemos.ts). The card's
-// markup is the ENGINE's (SPEC §2.2) — this fixture is that exact shape, so
-// a selector drift between the renderer and the shell fails here and not on
-// a reader's page as a dead switch.
+// Live example cards on the client: the demo mount (src/docsShell/liveDemos.ts)
+// and the card chrome (upgradeLiveCards in docsMain.ts).
+//
+// The card markup is the ENGINE's (SPEC §2.2) — `liveCardHtml` builds the
+// exact shape its renderer's own tests assert — so a selector drift between
+// the renderer and the shell fails here and not on a reader's page as a dead
+// switch.
 //
 // What is pinned, and why each was a defect before it was a test:
 //   - the TSX stage is MOUNTED as a live Vue app and its interactions answer
 //     (the first cut of this lane only imported the mount and never called
-//     it: every example rendered as static markup forever, and no gate could
-//     see it — lagrange R2, 2026-12-03);
-//   - every mounted app is unmounted on the page handoff;
-//   - both switches move the engine's inline `display:none` instead of
-//     fighting it (a stylesheet rule cannot undo an inline style);
+//     it: every example rendered as static markup forever);
+//   - mounting is LAZY while the observer works: a stage the observer never
+//     reports as on screen stays static, however long the reader lingers
+//     above it (a first fallback mounted the whole page 300ms after boot);
+//   - the page handoff leaves nothing behind: no timer, observer or frame
+//     of the outgoing page may mount onto a detached stage (a reviewer
+//     proved exactly that leak — the app mounted and was never unmounted);
+//   - both switches are live `HkTabs`: the indicator moves, the group
+//     answers arrow keys, and swapping them in moves nothing on screen;
 //   - the copy payload follows the ACTIVE language.
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { defineComponent, h, ref } from "vue";
+import { defineComponent, h, nextTick, ref } from "vue";
+import { useI18n } from "@celestia-island/hikari";
+import { installDocsLocale } from "../i18n";
 import {
-  activeLiveLanguage,
-  installLiveCardSwitches,
+  diagramSubAppCount,
+  unmountDiagramSubApps,
+  upgradeLiveCards,
+} from "../docsMain";
+import {
+  applyLiveCardState,
   liveDemoCount,
   liveRawSource,
   localizeLiveChrome,
   mountLiveDemos,
+  readLiveState,
   unmountLiveDemos,
 } from "../liveDemos";
-
-const KEY = "bd2c999f818e038e";
+import {
+  HI_TSX_KEY as KEY,
+  LIVE_TSX_FALLBACK,
+  liveCardHtml,
+} from "../../../scripts/demos/live-card-fixture.ts";
 
 /** An example that proves it is live: a click changes what it renders. */
 const Counter = defineComponent({
@@ -36,47 +56,8 @@ const Counter = defineComponent({
   },
 });
 
-/** The engine's card for a paired demo, TSX active (render.rs pins this
- *  exact shape on the Rust side). */
-function cardHtml(opts: { withTsx?: boolean; withRust?: boolean } = {}): string {
-  const withTsx = opts.withTsx ?? true;
-  const withRust = opts.withRust ?? true;
-  const languages = [
-    withTsx ? '<button class="hk-tabs-trigger" data-lang="tsx" data-active="true">TSX</button>' : "",
-    withRust ? '<button class="hk-tabs-trigger" data-lang="rust">Rust</button>' : "",
-  ].join("");
-  const header =
-    withTsx && withRust
-      ? `<div class="lg-live-header"><div class="hk-tabs">${languages}</div><div class="lg-live-actions">`
-      : `<div class="lg-live-header"><span class="lg-live-lang">${withTsx ? "TSX" : "Rust"}</span><div class="lg-live-actions">`;
-  const active = withTsx ? "tsx" : "rust";
-  return `
-    <div class="lg-live" data-live="3c385dc6dcf16ae2" data-live-active="${active}" data-view="preview">
-      ${header}
-        <button class="hk-tabs-trigger" data-pane="preview" data-active="true">Preview</button>
-        <button class="hk-tabs-trigger" data-pane="source">Source</button>
-        <button class="hk-icon-button hk-icon-button-32" aria-label="Copy code">copy</button>
-      </div>
-      <div class="lg-live-preview" data-pane="preview">
-        ${
-          withTsx
-            ? `<div class="lg-live-stage" data-lang-group="tsx" data-live-tsx="${KEY}"><div class="lg-live-demo"><button class="server">server</button></div></div>`
-            : ""
-        }
-        ${
-          withRust
-            ? `<div class="lg-live-stage" data-lang-group="rust"${withTsx ? ' style="display:none"' : ""}><button class="hk-btn">Primary</button></div>`
-            : ""
-        }
-      </div>
-      <div class="lg-live-source" data-pane="source" style="display:none">
-        ${withTsx ? '<div class="lg-live-src" data-lang-group="tsx" style="display:none">tsx source</div>' : ""}
-        ${withRust ? '<div class="lg-live-src" data-lang-group="rust" style="display:none">rust source</div>' : ""}
-      </div>
-      ${withTsx ? `<pre class="lg-live-raw" data-lang-group="tsx" style="display:none">export default () =&gt; 1;</pre>` : ""}
-      ${withRust ? `<pre class="lg-live-raw" data-lang-group="rust" style="display:none">rsx! { p {} }</pre>` : ""}
-    </div>`;
-}
+/** A stage the SSR lane already rendered. */
+const RENDERED = '<div class="lg-live-demo" data-demo="x"><button class="server">server</button></div>';
 
 const click = (el: Element | null | undefined): void => {
   if (!el) throw new Error("click target missing");
@@ -84,6 +65,7 @@ const click = (el: Element | null | undefined): void => {
 };
 
 const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 const $ = <T extends HTMLElement = HTMLElement>(selector: string, root: ParentNode = document): T => {
   const node = root.querySelector<T>(selector);
@@ -91,26 +73,71 @@ const $ = <T extends HTMLElement = HTMLElement>(selector: string, root: ParentNo
   return node;
 };
 
-beforeEach(() => {
-  unmountLiveDemos();
-  installLiveCardSwitches();
-});
+/** The live pill's radio with this visible label, inside `root`. */
+const radio = (label: string, root: ParentNode): HTMLElement => {
+  const node = [...root.querySelectorAll<HTMLElement>('[role="radio"]')].find((el) => el.textContent?.trim() === label);
+  if (!node) throw new Error(`no radio labelled ${label}`);
+  return node;
+};
+
+const shown = (el: HTMLElement | null): boolean => el !== null && el.style.display !== "none";
+
+/** A controllable IntersectionObserver: records every instance, never
+ *  reports a target unless a test says so. */
+function fakeObserver() {
+  const instances: {
+    cb: IntersectionObserverCallback;
+    targets: Set<Element>;
+    disconnected: boolean;
+  }[] = [];
+  class Fake {
+    cb: IntersectionObserverCallback;
+    targets = new Set<Element>();
+    disconnected = false;
+    constructor(cb: IntersectionObserverCallback) {
+      this.cb = cb;
+      instances.push(this);
+    }
+    observe(target: Element): void {
+      this.targets.add(target);
+    }
+    unobserve(target: Element): void {
+      this.targets.delete(target);
+    }
+    disconnect(): void {
+      this.disconnected = true;
+      this.targets.clear();
+    }
+  }
+  vi.stubGlobal("IntersectionObserver", Fake as unknown as typeof IntersectionObserver);
+  return {
+    instances,
+    report: (target: Element, isIntersecting: boolean): void => {
+      const last = instances[instances.length - 1]!;
+      last.cb(
+        [{ isIntersecting, target } as unknown as IntersectionObserverEntry],
+        last as unknown as IntersectionObserver,
+      );
+    },
+  };
+}
+
+const loaders = { [KEY]: (): Promise<{ default: unknown }> => Promise.resolve({ default: Counter }) };
 
 afterEach(() => {
   unmountLiveDemos();
+  unmountDiagramSubApps();
   document.body.innerHTML = "";
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe("live demo mount", () => {
   it("swaps the server-rendered stage for a live app that answers clicks", async () => {
-    document.body.innerHTML = cardHtml();
-    mountLiveDemos({
-      lang: "en",
-      lazy: false,
-      loaders: { [KEY]: () => Promise.resolve({ default: Counter }) },
-    });
+    document.body.innerHTML = liveCardHtml({ tsxStageHtml: RENDERED });
+    mountLiveDemos({ lang: "en", lazy: false, loaders });
     await flush();
-    const stage = $(".lg-live-stage[data-live-tsx]");
+    const stage = $("[data-live-tsx]");
     // The static markup is gone — no stacked copies.
     expect(stage.querySelector(".server")).toBeNull();
     const counter = $("button.counter", stage);
@@ -122,8 +149,7 @@ describe("live demo mount", () => {
   });
 
   it("is idempotent per stage and unmounts every app on the handoff", async () => {
-    document.body.innerHTML = cardHtml();
-    const loaders = { [KEY]: () => Promise.resolve({ default: Counter }) };
+    document.body.innerHTML = liveCardHtml({ tsxStageHtml: RENDERED });
     mountLiveDemos({ lang: "en", lazy: false, loaders });
     await flush();
     mountLiveDemos({ lang: "en", lazy: false, loaders });
@@ -134,176 +160,444 @@ describe("live demo mount", () => {
 
     unmountLiveDemos();
     expect(liveDemoCount()).toBe(0);
+    unmountLiveDemos();
+    expect(liveDemoCount()).toBe(0);
   });
 
-  it("leaves the server-rendered markup when the key is not in the registry", async () => {
-    document.body.innerHTML = cardHtml();
+  // MUT:live-demo-locale — the host factory installs the page's locale for
+  // every example, so an example's own strings come out in the page's
+  // language, as they did on the server.
+  it("mounts in the page's locale", async () => {
+    await installDocsLocale("en");
+    const Greeter = defineComponent({
+      setup() {
+        const { t } = useI18n();
+        return () => h("p", { class: "greeting" }, t("lagrange::docs.preview", "Preview"));
+      },
+    });
+    document.body.innerHTML = liveCardHtml({ tsxStageHtml: RENDERED });
+    mountLiveDemos({ lang: "zh-Hans", lazy: false, loaders: { [KEY]: () => Promise.resolve({ default: Greeter }) } });
+    await flush();
+    expect($(".greeting").textContent).toBe("预览");
+    await installDocsLocale("en");
+  });
+
+  // A stage the SSR lane skipped still holds the engine's "needs
+  // JavaScript" copy. With JavaScript ON that sentence is false: the reader
+  // gets the localized note instead.
+  it("replaces the no-JS copy with the localized note when the key is not in the registry", async () => {
+    document.body.innerHTML = liveCardHtml();
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    await installDocsLocale("en");
     try {
       mountLiveDemos({ lang: "en", lazy: false, loaders: {} });
       await flush();
-      expect($(".lg-live-stage[data-live-tsx] .server")).toBeTruthy();
+      const stage = $("[data-live-tsx]");
+      expect(stage.textContent).not.toContain(LIVE_TSX_FALLBACK);
+      expect(stage.querySelector(".lg-live-unavailable")?.textContent).toBe(
+        "Live preview unavailable for this example.",
+      );
+      expect(stage.querySelector(".lg-live-fallback")).toBeNull();
       expect(liveDemoCount()).toBe(0);
-      expect(error.mock.calls.some((call) => String(call[0]).includes(KEY))).toBe(true);
+      expect(error.mock.calls.some((call) => call.some((arg) => String(arg).includes(KEY)))).toBe(true);
     } finally {
       error.mockRestore();
     }
   });
 
-  it("refuses a module with no default-exported component instead of mounting nothing", async () => {
-    document.body.innerHTML = cardHtml();
-    const error = vi.spyOn(console, "error").mockImplementation(() => {});
-    try {
-      mountLiveDemos({ lang: "en", lazy: false, loaders: { [KEY]: () => Promise.resolve({ default: undefined } as never) } });
-      await flush();
-      expect(liveDemoCount()).toBe(0);
-      // The reader keeps what the server rendered rather than an empty stage.
-      expect($(".lg-live-stage[data-live-tsx] .server")).toBeTruthy();
-      expect(error.mock.calls.some((call) => String(call[0]).includes(KEY))).toBe(true);
-    } finally {
-      error.mockRestore();
-    }
-  });
-
-  it("waits for a stage to scroll into view when lazy, then mounts on arrival", async () => {
-    document.body.innerHTML = cardHtml();
-    let observed: HTMLElement[] = [];
-    let callback: IntersectionObserverCallback | undefined;
-    class FakeObserver {
-      constructor(cb: IntersectionObserverCallback) {
-        callback = cb;
+  it("leaves the server-rendered example alone when it cannot be made live", async () => {
+    await installDocsLocale("en");
+    // Three ways a mount can fail once the page is rendered: no loader, a
+    // module that is not a component, a chunk that fails to load.
+    const cases: Record<string, () => Promise<{ default: unknown }>> = {
+      missing: undefined as unknown as () => Promise<{ default: unknown }>,
+      "no default export": () => Promise.resolve({ default: undefined } as never),
+      "chunk failed": () => Promise.reject(new Error("chunk 404")),
+    };
+    for (const [why, loader] of Object.entries(cases)) {
+      document.body.innerHTML = liveCardHtml({ tsxStageHtml: RENDERED });
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        mountLiveDemos({ lang: "en", lazy: false, loaders: loader ? { [KEY]: loader } : {} });
+        await flush();
+        // The reader keeps what the server rendered rather than an empty
+        // or mislabelled stage.
+        expect($("[data-live-tsx] .server"), why).toBeTruthy();
+        expect($("[data-live-tsx]").querySelector(".lg-live-unavailable"), why).toBeNull();
+        expect(liveDemoCount()).toBe(0);
+        expect(error.mock.calls.some((call) => call.some((arg) => String(arg).includes(KEY))), why).toBe(true);
+      } finally {
+        error.mockRestore();
       }
-      observe(target: Element): void {
-        observed.push(target as HTMLElement);
-      }
-      unobserve(): void {}
-      disconnect(): void {}
-    }
-    const original = globalThis.IntersectionObserver;
-    globalThis.IntersectionObserver = FakeObserver as unknown as typeof IntersectionObserver;
-    // Keep the stage out of view so the immediate pass skips it.
-    const rect = vi
-      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
-      .mockReturnValue({ top: 5000, bottom: 5100, width: 100, height: 100, left: 0, right: 100, x: 0, y: 5000, toJSON: () => ({}) } as DOMRect);
-    try {
-      mountLiveDemos({ lang: "en", loaders: { [KEY]: () => Promise.resolve({ default: Counter }) } });
-      expect(observed.map((node) => node.dataset.liveTsx)).toEqual([KEY]);
-      expect(liveDemoCount()).toBe(0);
-      const stage = observed[0]!;
-      callback!([{ isIntersecting: true, target: stage } as unknown as IntersectionObserverEntry], {} as IntersectionObserver);
-      await flush();
-      expect($("button.counter", stage)).toBeTruthy();
-      expect(liveDemoCount()).toBe(1);
-    } finally {
-      rect.mockRestore();
-      globalThis.IntersectionObserver = original;
-    }
-  });
-
-  it("mounts what the observer never reports once the layout has settled", async () => {
-    document.body.innerHTML = cardHtml();
-    // An observer that is defined but never calls back (a test DOM, an
-    // embedded WebView): without the late pass the example stays static
-    // forever and nothing says why.
-    class SilentObserver {
-      observe(): void {}
-      unobserve(): void {}
-      disconnect(): void {}
-    }
-    const original = globalThis.IntersectionObserver;
-    globalThis.IntersectionObserver = SilentObserver as unknown as typeof IntersectionObserver;
-    const rect = vi
-      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
-      .mockReturnValue({ top: 5000, bottom: 5100, width: 100, height: 100, left: 0, right: 100, x: 0, y: 5000, toJSON: () => ({}) } as DOMRect);
-    try {
-      mountLiveDemos({ lang: "en", loaders: { [KEY]: () => Promise.resolve({ default: Counter }) } });
-      expect(liveDemoCount()).toBe(0);
-      await new Promise((resolve) => setTimeout(resolve, 450));
-      // MUT:live-observer-failsafe — dropping the late pass leaves this at 0.
-      expect(liveDemoCount()).toBe(1);
-      expect($("button.counter")).toBeTruthy();
-    } finally {
-      rect.mockRestore();
-      globalThis.IntersectionObserver = original;
     }
   });
 });
 
-describe("live card switches", () => {
-  it("the language switch shows that language's preview and hides the other", () => {
-    document.body.innerHTML = cardHtml();
-    const card = $(".lg-live");
-    const tsxStage = $('.lg-live-stage[data-lang-group="tsx"]');
-    const rustStage = $('.lg-live-stage[data-lang-group="rust"]');
-    expect(tsxStage.style.display).toBe("");
-    expect(rustStage.style.display).toBe("none");
-
-    click($('[data-lang="rust"]', card));
-    expect(activeLiveLanguage(card)).toBe("rust");
-    expect(card.dataset.liveActive).toBe("rust");
-    expect(rustStage.style.display).toBe("");
-    expect(tsxStage.style.display).toBe("none");
-    // MUT:live-lang-attr — not writing `data-live-active` leaves the copy
-    // payload and every later switch on the old language.
-    expect($('[data-lang="rust"]', card).classList.contains("active")).toBe(true);
-    expect($('[data-lang="tsx"]', card).classList.contains("active")).toBe(false);
+describe("lazy mount", () => {
+  // MUT:live-lazy-stays-lazy — the point of the observer. A stage that is
+  // not on screen must NOT mount, however long the reader stays above it;
+  // the first fallback mounted everything still waiting 300ms after boot.
+  it("stays static while the observer works and the stage is off screen, then mounts on arrival", async () => {
+    document.body.innerHTML = liveCardHtml({ tsxStageHtml: RENDERED });
+    const observer = fakeObserver();
+    mountLiveDemos({ lang: "en", loaders, graceMs: 40 });
+    const stage = $("[data-live-tsx]");
+    // A LIVE observer reports every target right away — "not intersecting".
+    observer.report(stage, false);
+    await wait(1000);
+    expect(liveDemoCount(), "off screen for a second: still server markup").toBe(0);
+    expect(stage.querySelector(".server")).toBeTruthy();
+    observer.report(stage, true);
+    await flush();
+    expect($("button.counter", stage)).toBeTruthy();
+    expect(liveDemoCount()).toBe(1);
   });
 
-  it("the view switch swaps preview for the ACTIVE language's source and back", () => {
-    document.body.innerHTML = cardHtml();
-    const card = $(".lg-live");
-    click($('[data-lang="rust"]', card));
-    click($('[data-pane="source"]', card));
-    expect(card.dataset.view).toBe("source");
-    expect($(".lg-live-source", card).style.display).toBe("");
-    expect($(".lg-live-preview", card).style.display).toBe("none");
-    expect($('.lg-live-src[data-lang-group="rust"]', card).style.display).toBe("");
-    expect($('.lg-live-src[data-lang-group="tsx"]', card).style.display).toBe("none");
-
-    click($('[data-lang="tsx"]', card));
-    // Still the source view: the language switch re-applies the CURRENT view.
-    expect(card.dataset.view).toBe("source");
-    expect($('.lg-live-src[data-lang-group="tsx"]', card).style.display).toBe("");
-    expect($('.lg-live-src[data-lang-group="rust"]', card).style.display).toBe("none");
-
-    click($('[data-pane="preview"]', card));
-    expect(card.dataset.view).toBe("preview");
-    expect($('.lg-live-stage[data-lang-group="tsx"]', card).style.display).toBe("");
-    expect($(".lg-live-source", card).style.display).toBe("none");
+  // MUT:live-observer-failsafe — an observer that never calls back would
+  // leave the whole page static with nothing to say why.
+  it("mounts what a silent observer never reports, once the grace period is up", async () => {
+    document.body.innerHTML = liveCardHtml({ tsxStageHtml: RENDERED });
+    fakeObserver();
+    mountLiveDemos({ lang: "en", loaders, graceMs: 40 });
+    expect(liveDemoCount()).toBe(0);
+    await vi.waitFor(() => expect($("button.counter")).toBeTruthy(), { timeout: 2000 });
+    expect(liveDemoCount()).toBe(1);
   });
 
-  it("a single-language card has no switch to press and shows its one preview", () => {
-    document.body.innerHTML = cardHtml({ withTsx: false });
-    const card = $(".lg-live");
-    expect(card.querySelector("[data-lang]")).toBeNull();
-    expect(activeLiveLanguage(card)).toBe("rust");
-    click($('[data-pane="source"]', card));
-    click($('[data-pane="preview"]', card));
-    expect($('.lg-live-stage[data-lang-group="rust"]', card).style.display).toBe("");
+  // MUT:live-hidden-gate — a prerendered or background document runs no
+  // rendering steps, so "no callback yet" means nothing there. Falling back
+  // in one mounts every example of a page nobody is looking at.
+  it("does not fall back while the document is hidden or prerendering, and judges again once it is visible", async () => {
+    document.body.innerHTML = liveCardHtml({ tsxStageHtml: RENDERED });
+    fakeObserver();
+    Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+    Object.defineProperty(document, "prerendering", { value: true, configurable: true });
+    try {
+      mountLiveDemos({ lang: "en", loaders, graceMs: 40 });
+      await wait(500);
+      expect(liveDemoCount(), "hidden: no fallback").toBe(0);
+      // On screen again: the observer gets a fresh grace period and is
+      // still silent → now the fallback may run.
+      Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+      Object.defineProperty(document, "prerendering", { value: false, configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.waitFor(() => expect(liveDemoCount()).toBe(1), { timeout: 2000 });
+    } finally {
+      // Drop the own-property overrides: the prototype's getter shows again.
+      delete (document as { prerendering?: boolean }).prerendering;
+      delete (document as { visibilityState?: string }).visibilityState;
+    }
+  });
+
+  it("stays lazy if the observer came alive while the document was hidden", async () => {
+    document.body.innerHTML = liveCardHtml({ tsxStageHtml: RENDERED });
+    const observer = fakeObserver();
+    Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+    try {
+      mountLiveDemos({ lang: "en", loaders, graceMs: 40 });
+      await wait(300);
+      expect(liveDemoCount()).toBe(0);
+      // The document comes up and the observer reports — not on screen.
+      Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+      observer.report($("[data-live-tsx]"), false);
+      document.dispatchEvent(new Event("visibilitychange"));
+      await wait(600);
+      expect(liveDemoCount(), "a live observer is never overridden by the fallback").toBe(0);
+    } finally {
+      delete (document as { visibilityState?: string }).visibilityState;
+    }
+  });
+
+  // MUT:live-handoff-leak — the reviewer's case: a navigation inside the
+  // grace window used to let the old timer mount an app onto the detached
+  // stage, and nothing ever unmounted it.
+  it("mounts nothing after the handoff: the timer, the frame and a late observer callback are all inert", async () => {
+    document.body.innerHTML = liveCardHtml({ tsxStageHtml: RENDERED });
+    const observer = fakeObserver();
+    const lateCallback = () => observer.instances[0]!.cb;
+    mountLiveDemos({ lang: "en", loaders, graceMs: 40 });
+    const stage = $("[data-live-tsx]");
+    expect(observer.instances[0]!.targets.has(stage)).toBe(true);
+    // The soft-navigation handoff, then the markup swap detaches the stage.
+    unmountLiveDemos();
+    document.body.innerHTML = "";
+    await wait(400);
+    expect(liveDemoCount(), "the grace timer must not mount onto a swept page").toBe(0);
+    expect(observer.instances[0]!.disconnected).toBe(true);
+    // …and a callback the observer had already queued is inert as well.
+    lateCallback()(
+      [{ isIntersecting: true, target: stage } as unknown as IntersectionObserverEntry],
+      {} as IntersectionObserver,
+    );
+    await flush();
+    expect(liveDemoCount()).toBe(0);
+    expect(stage.querySelector(".counter")).toBeNull();
+  });
+
+  it("never mounts a chunk that lands after the handoff", async () => {
+    document.body.innerHTML = liveCardHtml({ tsxStageHtml: RENDERED });
+    let land!: (module: { default: unknown }) => void;
+    const slow = { [KEY]: () => new Promise<{ default: unknown }>((resolve_) => { land = resolve_; }) };
+    mountLiveDemos({ lang: "en", lazy: false, loaders: slow });
+    // The stage is still IN the document — only the page moved on.
+    unmountLiveDemos();
+    land({ default: Counter });
+    await flush();
+    await flush();
+    expect(liveDemoCount()).toBe(0);
+    expect($("[data-live-tsx] .server")).toBeTruthy();
+  });
+
+  it("mounts everything at once when there is no observer to wait for", async () => {
+    document.body.innerHTML = liveCardHtml({ tsxStageHtml: RENDERED });
+    vi.stubGlobal("IntersectionObserver", undefined);
+    mountLiveDemos({ lang: "en", loaders });
+    await flush();
+    expect(liveDemoCount()).toBe(1);
+  });
+});
+
+describe("live card chrome", () => {
+  beforeEach(async () => {
+    await installDocsLocale("en");
+  });
+
+  const card = (): HTMLElement => $(".lg-live");
+
+  it("swaps both SSR pills for live HkTabs and leaves the body in place", async () => {
+    document.body.innerHTML = liveCardHtml({ tsxStageHtml: RENDERED });
+    const before = $("[data-live-tsx]");
+    const beforeRaw = $(".lg-live-raw");
+    const beforePills = [...document.querySelectorAll(".hk-tabs")];
+    upgradeLiveCards();
+    await nextTick();
+
+    expect(card().getAttribute("data-live-hydrated")).toBe("1");
+    // The SSR triggers (with their data hooks) are gone; two live
+    // radiogroups took their seats, under the engine's own names.
+    expect(document.querySelectorAll(".hk-tabs-trigger[data-pane], .hk-tabs-trigger[data-lang]")).toHaveLength(0);
+    const groups = [...document.querySelectorAll('[role="radiogroup"]')];
+    expect(groups.map((g) => g.getAttribute("aria-label"))).toEqual(["Example language", "Preview / Source"]);
+    expect(groups.map((g) => [...g.querySelectorAll('[role="radio"]')].map((r) => r.textContent?.trim()))).toEqual([
+      ["TSX", "Rust"],
+      ["Preview", "Source"],
+    ]);
+    // …and the pills took the SSR pills' places, not new ones.
+    const afterPills = [...document.querySelectorAll(".hk-tabs")];
+    expect(afterPills).toHaveLength(2);
+    expect(afterPills[0]!.closest(".lg-live-header")?.firstElementChild).toBe(afterPills[0]!.parentElement);
+    expect(afterPills[1]!.closest(".lg-live-actions")!.querySelector(".hk-icon-button")).toBeTruthy();
+    // The body was never re-parented: same nodes, still the engine's.
+    expect($("[data-live-tsx]")).toBe(before);
+    expect($(".lg-live-raw")).toBe(beforeRaw);
+    expect(beforePills.every((pill) => !pill.isConnected)).toBe(true);
+    // MUT:live-pills-share-registry — the pill apps ride the one sweep the
+    // diagram cards use.
+    expect(diagramSubAppCount()).toBe(2);
+    unmountDiagramSubApps();
+    expect(diagramSubAppCount()).toBe(0);
+  });
+
+  // The four (language × view) combinations, driven through the live pills.
+  it("switches through all four language × view combinations", async () => {
+    document.body.innerHTML = liveCardHtml({ tsxStageHtml: RENDERED });
+    upgradeLiveCards();
+    await nextTick();
+    const c = card();
+    const tsxStage = $('.lg-live-stage[data-lang-group="tsx"]', c);
+    const rustStage = $('.lg-live-stage[data-lang-group="rust"]', c);
+    const tsxSrc = $('.lg-live-src[data-lang-group="tsx"]', c);
+    const rustSrc = $('.lg-live-src[data-lang-group="rust"]', c);
+    const isOpen = (label: string): string | null => radio(label, c).getAttribute("aria-checked");
+
+    // preview × tsx (as shipped).
+    expect([tsxStage, rustStage, tsxSrc, rustSrc].map(shown)).toEqual([true, false, false, false]);
+    expect([isOpen("TSX"), isOpen("Preview")]).toEqual(["true", "true"]);
+
+    click(radio("Source", c));
+    await nextTick();
+    expect(c.dataset.view).toBe("source");
+    expect([tsxStage, rustStage, tsxSrc, rustSrc].map(shown)).toEqual([false, false, true, false]);
+    expect(shown($(".lg-live-preview", c))).toBe(false);
+    expect(shown($(".lg-live-source", c))).toBe(true);
+    // The indicator follows the checked trigger (a live HkTabs measures it).
+    expect(isOpen("Source")).toBe("true");
+    expect(isOpen("Preview")).toBe("false");
+
+    click(radio("Rust", c));
+    await nextTick();
+    // Still the source view — the language switch re-applies the CURRENT view.
+    expect(c.dataset.view).toBe("source");
+    expect(c.dataset.liveActive).toBe("rust");
+    expect([tsxStage, rustStage, tsxSrc, rustSrc].map(shown)).toEqual([false, false, false, true]);
+
+    click(radio("Preview", c));
+    await nextTick();
+    expect([tsxStage, rustStage, tsxSrc, rustSrc].map(shown)).toEqual([false, true, false, false]);
+
+    click(radio("TSX", c));
+    await nextTick();
+    expect([tsxStage, rustStage, tsxSrc, rustSrc].map(shown)).toEqual([true, false, false, false]);
+    // The raw bodies never show, whatever the switches do.
+    for (const raw of c.querySelectorAll<HTMLElement>(".lg-live-raw")) expect(shown(raw)).toBe(false);
+  });
+
+  it("is a radiogroup: the arrow keys move the selection", async () => {
+    document.body.innerHTML = liveCardHtml({ tsxStageHtml: RENDERED });
+    upgradeLiveCards();
+    await nextTick();
+    const c = card();
+    radio("Preview", c).dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    await nextTick();
+    expect(c.dataset.view).toBe("source");
+    // The tab stop moved with the selection.
+    expect(radio("Source", c).getAttribute("tabindex")).toBeNull();
+    expect(radio("Preview", c).getAttribute("tabindex")).toBe("-1");
+  });
+
+  it("a single-language card has one pill and no language switch", async () => {
+    document.body.innerHTML = liveCardHtml({ tsxKey: null, rustHtml: "<button class=\"hk-btn\">Primary</button>" });
+    upgradeLiveCards();
+    await nextTick();
+    const c = card();
+    expect(c.querySelectorAll('[role="radiogroup"]')).toHaveLength(1);
+    expect($(".lg-live-lang", c).textContent).toBe("Rust");
+    expect(c.querySelector("[data-lang]")).toBeNull();
+    expect(diagramSubAppCount()).toBe(1);
+    click(radio("Source", c));
+    await nextTick();
+    expect(shown($('.lg-live-src[data-lang-group="rust"]', c))).toBe(true);
+  });
+
+  // MUT:live-view-strict — only `preview` and `source` are views. Anything
+  // else is a preview, and the card is rewritten to say so, so the copy
+  // handler, the pills and the panes can never disagree.
+  it("treats any other view value as preview and writes that back", async () => {
+    document.body.innerHTML = liveCardHtml({ tsxStageHtml: RENDERED });
+    const c = card();
+    c.setAttribute("data-view", "sideways");
+    expect(readLiveState(c).view).toBe("preview");
+    applyLiveCardState(c, readLiveState(c));
+    expect(c.dataset.view).toBe("preview");
+    expect(shown($('.lg-live-stage[data-lang-group="tsx"]', c))).toBe(true);
+    applyLiveCardState(c, { lang: "tsx", view: "source" });
+    applyLiveCardState(c, { lang: "rust", view: "sideways" as never });
+    expect(c.dataset.view).toBe("preview");
+    expect(c.dataset.liveActive).toBe("rust");
+  });
+
+  it("starts from the state the engine shipped: a card on its source view opens there", async () => {
+    document.body.innerHTML = liveCardHtml({ view: "source", active: "rust", tsxStageHtml: RENDERED });
+    upgradeLiveCards();
+    await nextTick();
+    const c = card();
+    expect(c.dataset.view).toBe("source");
+    expect(radio("Source", c).getAttribute("aria-checked")).toBe("true");
+    expect(radio("Rust", c).getAttribute("aria-checked")).toBe("true");
+    expect(shown($('.lg-live-src[data-lang-group="rust"]', c))).toBe(true);
+  });
+
+  it("skips a card whose markup it does not know, and only once", () => {
+    document.body.innerHTML = '<div class="lg-live"><div class="lg-live-header"></div></div>';
+    upgradeLiveCards();
+    expect($(".lg-live").getAttribute("data-live-hydrated")).toBe("1");
+    expect(diagramSubAppCount()).toBe(0);
+    upgradeLiveCards();
+    expect(document.querySelectorAll(".lagrange-docs-live-tabs")).toHaveLength(0);
   });
 });
 
 describe("live card copy and chrome", () => {
-  it("copies the ACTIVE language's raw source", () => {
-    document.body.innerHTML = cardHtml();
-    const card = $(".lg-live");
-    expect(liveRawSource(card)).toBe("export default () => 1;");
-    click($('[data-lang="rust"]', card));
-    expect(liveRawSource(card)).toBe("rsx! { p {} }");
+  it("copies the ACTIVE language's raw source", async () => {
+    document.body.innerHTML = liveCardHtml();
+    upgradeLiveCards();
+    await nextTick();
+    const c = $(".lg-live");
+    expect(liveRawSource(c)).toBe("export default () => <p>hi</p>;");
+    click(radio("Rust", c));
+    await nextTick();
+    expect(liveRawSource(c)).toBe('rsx! { Button { variant: ButtonVariant::Primary, "Primary" } }');
   });
 
-  it("localizes the copy control's name and the unavailable notice", () => {
-    document.body.innerHTML = cardHtml({ withRust: true }).replace(
-      '<button class="hk-btn">Primary</button>',
-      '<div class="lg-live-unavailable">Live preview unavailable for this example.</div>',
-    );
+  it("localizes the copy control's name and the unavailable notice", async () => {
+    await installDocsLocale("zh-Hans");
+    document.body.innerHTML = liveCardHtml({ rustHtml: '<div class="lg-live-unavailable">Live preview unavailable for this example.</div>' });
     localizeLiveChrome();
     const button = $(".lg-live-actions .hk-icon-button");
-    expect(button.getAttribute("title")).toBeTruthy();
-    expect(button.getAttribute("aria-label")).toBe(button.getAttribute("title"));
-    // The English no-JS sentence is replaced by whatever the installed
-    // locale table holds (the test locale is en, so only non-emptiness is
-    // assertable here; the wording itself is the i18n table's).
-    expect($(".lg-live-unavailable").textContent).not.toBe("");
+    expect(button.getAttribute("title")).toBe("复制代码");
+    expect(button.getAttribute("aria-label")).toBe("复制代码");
+    expect($(".lg-live-unavailable").textContent).toBe("此示例的实时预览不可用。");
+  });
+});
+
+/** The parts of a tag that carry meaning: its name, and its attributes
+ *  sorted (attribute ORDER is serialization detail; `style` is measurement). */
+function signature(el: Element): string {
+  const attrs = [...el.attributes]
+    .filter((attr) => attr.name !== "style")
+    .map((attr) => `${attr.name}=${attr.value}`)
+    .sort()
+    .join(" ");
+  return `<${el.tagName.toLowerCase()}${attrs ? ` ${attrs}` : ""}>`;
+}
+
+/** What a trigger IS, minus the engine's per-trigger hooks (`data-pane`,
+ *  `data-lang`): the live pill keys its tabs by position instead. */
+function triggerSignature(el: Element): string {
+  const keep = ["type", "role", "aria-checked", "tabindex", "data-active"];
+  const attrs = keep
+    .filter((name) => el.hasAttribute(name))
+    .map((name) => `${name}=${el.getAttribute(name)}`)
+    .join(" ");
+  return `<${el.tagName.toLowerCase()} class=${el.getAttribute("class")} ${attrs}>${el.textContent?.trim()}`;
+}
+
+// MUT:live-pill-visual-noop — the swap must be invisible. The live pill's
+// root and list carry exactly the engine pill's attributes, and so does
+// every trigger; any difference is a visible change at hydration.
+describe("the live pill is the SSR pill, to the eye", () => {
+  it("matches the engine's pill root-for-root and trigger-for-trigger", async () => {
+    await installDocsLocale("en");
+    document.body.innerHTML = liveCardHtml({ tsxStageHtml: RENDERED });
+    const ssrRoots = [...document.querySelectorAll(".lg-live-header .hk-tabs")].map(signature);
+    const ssrLists = [...document.querySelectorAll(".lg-live-header .hk-tabs-list")].map(signature);
+    const ssrTriggers = [...document.querySelectorAll(".lg-live-header .hk-tabs-trigger")].map(triggerSignature);
+    const ssrIndicator = document.querySelector(".lg-live-header .hk-tabs-indicator")!.className;
+    const firstIsIndicator = (): boolean =>
+      [...document.querySelectorAll(".lg-live-header .hk-tabs-list")].every((list) =>
+        list.firstElementChild?.classList.contains("hk-tabs-indicator"),
+      );
+    const ssrFirstIsIndicator = firstIsIndicator();
+
+    upgradeLiveCards();
+    await nextTick();
+    expect([...document.querySelectorAll(".lg-live-header .hk-tabs")].map(signature)).toEqual(ssrRoots);
+    expect([...document.querySelectorAll(".lg-live-header .hk-tabs-list")].map(signature)).toEqual(ssrLists);
+    expect([...document.querySelectorAll(".lg-live-header .hk-tabs-trigger")].map(triggerSignature)).toEqual(ssrTriggers);
+    expect(ssrIndicator).toBe("hk-tabs-indicator");
+    expect(firstIsIndicator()).toBe(ssrFirstIsIndicator);
+    expect(ssrFirstIsIndicator).toBe(true);
+    // The strings this fixture stands on are the renderer's own assertions.
+    expect(ssrRoots[0]).toBe('<div class=hk-tabs data-tauri-drag-region=false data-variant=segmented>');
+  });
+
+  // LOCKSTEP with the engine's source. The strings above are what
+  // `render_live_card` (src/render.rs) asserts of its own output; once that
+  // renderer is in THIS tree the pin reads it directly, so a change on
+  // either side fails here. (Before that merge the renderer is not in the
+  // tree and only the frozen copy above is checked.)
+  it("stays in step with the engine renderer once it is in the tree", () => {
+    const here = dirname(fileURLToPath(import.meta.url));
+    const rustPath = resolve(here, "../../../../../src/render.rs");
+    const rust = readFileSync(rustPath, "utf8");
+    const engineLanded = rust.includes("lg-live-header");
+    if (!engineLanded) return;
+    expect(rust).toContain('data-tauri-drag-region="false" data-variant="segmented" class="hk-tabs"');
+    expect(rust).toContain('"Example language"');
+    expect(rust).toContain("lg-live-actions");
+    // The anchor this lane replaces, and the fallback copy it displaces.
+    expect(rust).toContain("<!--lg-live-tsx:{key}-->");
+    expect(rust).toContain("lg-live-fallback");
+    expect(rust).toContain(LIVE_TSX_FALLBACK);
   });
 });
