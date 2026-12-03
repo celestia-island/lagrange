@@ -62,6 +62,8 @@ import { DocsPage } from "./DocsPage";
 import { installSoftNavigation } from "@celestia-island/hikari/runtime";
 import { installDocsLocale } from "./i18n";
 import { initDpiPrefs } from "./dpiPrefs";
+// The sidebar fold's soft-navigation handoff (the "auto" expand policy).
+import { handoffNavFold } from "./navFold";
 import {
   installLiveCardSwitches,
   liveRawSource,
@@ -730,6 +732,10 @@ async function boot(): Promise<void> {
       pageApp = null;
       unmountDiagramSubApps();
       unmountLiveDemos();
+      // The sidebar's fold store outlives the page app that provided it:
+      // under the "auto" expand policy the next mount adopts it, so a group
+      // the reader folded stays folded on the page they navigate to.
+      handoffNavFold();
     },
     rerun: pageSetup,
   });
