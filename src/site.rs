@@ -2041,6 +2041,17 @@ fn write_redirects(
     // reader on `home` without it after the chain fix — R6, 2026-12-03).
     let mut raw_tos: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
     for redirect in redirects {
+        if redirect.from.contains(['#', '?', '\\']) {
+            // A `from` with a fragment or query is not a filename: the
+            // normalized path would keep the mark and write a file no URL
+            // can reach (`real.html#sec.html`), while the webui lane rejects
+            // the same value outright. Say why and skip, mirroring that.
+            warn!(
+                "[[redirects]] `from` {:?} carries a fragment/query/backslash — skipped",
+                redirect.from
+            );
+            continue;
+        }
         let from = normalize_redirect_path(&redirect.from);
         if from.is_empty() {
             warn!("[[redirects]] has an empty `from` — skipped");
@@ -2108,30 +2119,33 @@ fn validate_redirects(
         .collect();
     let is_external =
         |to: &str| to.starts_with("https://") || to.starts_with("http://") || to.starts_with("//");
-    // `to` values carry fragments and `.md` spellings; compare them as pages.
-    let page_of = |to: &str| -> Option<String> {
+    // `to` values carry fragments and `.md` spellings; compare them as
+    // pages. `None` = off-site (nothing to check, nothing to walk);
+    // `Some("")` = names no page — the empty-target refusal's business.
+    // THE one resolution the refusal and the cycle walk share: a mutation
+    // that folds the empty case into either skip turns the empty-target
+    // cases red, with no second predicate to forget.
+    let resolve_to = |to: &str| -> Option<String> {
         if is_external(to) {
             return None;
         }
         let bare = to.split('#').next().unwrap_or("");
-        let path = normalize_redirect_path(bare);
-        (!path.is_empty()).then_some(path)
+        Some(normalize_redirect_path(bare))
     };
     let mut problems = Vec::new();
     for (from, to, _) in active {
-        if is_external(to) {
+        let Some(target) = resolve_to(to) else {
             continue;
-        }
+        };
         // An empty destination — `""`, a bare fragment, `"./"`, blank —
         // normalizes to no page at all, and `absolute_href` would silently
         // send the reader to the SITE ROOT. That is not the "external, skip"
         // case: it is a misconfiguration the docs promise to refuse, named
         // like the rest.
         //
-        // MUT:redirect-empty-target — folding this refusal into the generic
-        // skip turns exactly the empty-target cases red.
-        let bare = to.split('#').next().unwrap_or("");
-        let target = normalize_redirect_path(bare);
+        // MUT:redirect-empty-target — folding this refusal into either skip
+        // (`None` above, or the `continue` below) turns exactly the
+        // empty-target cases red: the resolution is the one shared predicate.
         if target.is_empty() {
             problems.push(format!("`{from}` redirects to an empty target"));
             continue;
@@ -2150,7 +2164,7 @@ fn validate_redirects(
         // entry once and still has a next hop has necessarily come back
         // around. Bounding here (and not only on the `seen` test below) keeps
         // the loop finite by construction, whatever the detection says.
-        while let Some(next) = starts.get(cursor.as_str()).and_then(|to| page_of(to)) {
+        while let Some(next) = starts.get(cursor.as_str()).and_then(|to| resolve_to(to)) {
             if seen.len() > active.len() || seen.contains(&next) {
                 problems.push(format!(
                     "`{from}` redirects in a circle: {} → `{}`",
@@ -2181,6 +2195,17 @@ fn normalize_redirect_path(path: &str) -> String {
     let path = path.strip_prefix("./").unwrap_or(path);
     if path.is_empty() {
         // Nothing named — never the site's index.
+        return String::new();
+    }
+    // Dot segments name nothing on a flat site: `"../"` would otherwise fold
+    // through `page_path_of` into a real-looking filename whose URL the
+    // browser resolves back to the site root — the silent send-to-root the
+    // empty-target refusal exists for, by a neighbouring spelling. The
+    // webui's redirectPath rejects the same segments, so the lanes agree.
+    if path
+        .split('/')
+        .any(|segment| segment == ".." || segment == ".")
+    {
         return String::new();
     }
     let lower = path.to_ascii_lowercase();
@@ -3159,7 +3184,7 @@ mod tests {
     /// (the dangling check or the walk) turns exactly its own case red.
     #[test]
     fn a_dangling_or_circular_redirect_table_fails_the_build() {
-        let cases: [(&str, &str); 8] = [
+        let cases: [(&str, &str); 10] = [
             ("self", "[[redirects]]\nfrom = \"z.html\"\nto = \"z.html\"\n"),
             (
                 "two-way",
@@ -3174,6 +3199,8 @@ mod tests {
             ("fragment only", "[[redirects]]\nfrom = \"f.html\"\nto = \"#sec\"\n"),
             ("dot-slash only", "[[redirects]]\nfrom = \"d.html\"\nto = \"./\"\n"),
             ("blank target", "[[redirects]]\nfrom = \"b2.html\"\nto = \"   \"\n"),
+            ("dot-dot target", "[[redirects]]\nfrom = \"up.html\"\nto = \"../\"\n"),
+            ("dot-dot deep", "[[redirects]]\nfrom = \"up2.html\"\nto = \"a/../../x.html\"\n"),
         ];
         for (name, table) in cases {
             let (_dir, options) = fixture(&format!(
@@ -3186,7 +3213,9 @@ mod tests {
             assert!(err.contains("[[redirects]]"), "{name}: {err}");
             // Refused as a whole: not one jump page of the table reaches the
             // output, so a reader never meets half a broken chain.
-            for stem in ["z", "x", "y", "a", "b", "c", "gone", "e", "f", "d", "b2"] {
+            for stem in [
+                "z", "x", "y", "a", "b", "c", "gone", "e", "f", "d", "b2", "up", "up2",
+            ] {
                 assert!(
                     !options.out.join(format!("{stem}.html")).exists(),
                     "{name}: `{stem}.html` was written for a refused table"
@@ -3237,9 +3266,39 @@ mod tests {
         );
     }
 
+    /// A `from` with a fragment or query is not a filename: the normalized
+    /// path would keep the mark and write a file no URL can reach, and the
+    /// manifest would export a corrupt key. Skipped with a warning, the way
+    /// the webui lane rejects the same value.
+    ///
+    /// MUT:redirect-from-fragment — folding the skip into the normalize call
+    /// writes the unreachable file and turns both halves red.
+    #[test]
+    fn a_from_carrying_a_fragment_is_skipped_not_written() {
+        let (_dir, options) = fixture("[site]\ntitle = \"T\"\n[languages]\ndefault = \"en\"\norder = [\"en\"]\n[[redirects]]\nfrom = \"real.html#sec\"\nto = \"guides/b.html\"\n");
+        write(&options.src.join("en/guides/b.md"), "# B\nbody\n");
+        build(&options).expect("build");
+
+        let json = manifest(&options.out);
+        let froms: Vec<&str> = json["redirects"]
+            .as_array()
+            .expect("redirects in the manifest")
+            .iter()
+            .map(|entry| entry["from"].as_str().expect("from"))
+            .collect();
+        assert!(
+            !froms.iter().any(|f| f.contains('#')),
+            "a fragment-bearing `from` must not reach the manifest: {froms:?}"
+        );
+        assert!(
+            !options.out.join("real.html#sec.html").exists(),
+            "no unreachable filename on disk"
+        );
+    }
+
     #[test]
     fn redirects_write_jump_pages_and_reach_the_manifest() {
-        let (_dir, mut options) = fixture("[site]\ntitle = \"T\"\n[languages]\ndefault = \"en\"\norder = [\"en\"]\n[[redirects]]\nfrom = \"old/a.html\"\nto = \"guides/b.html\"\n\n[[redirects]]\nfrom = \"legacy/c.md\"\nto = \"guides/b.html#sec\"\n");
+        let (_dir, mut options) = fixture("[site]\ntitle = \"T\"\n[languages]\ndefault = \"en\"\norder = [\"en\"]\n[[redirects]]\nfrom = \"old/a.html\"\nto = \"guides/b.html\"\n\n[[redirects]]\nfrom = \"legacy/c.md\"\nto = \"guides/b.html#sec\"\n\n[[redirects]]\nfrom = \"cdn.html\"\nto = \"//cdn.example.org/x\"\n");
         write(&options.src.join("en/guides/b.md"), "# B\nbody\n");
         options.site_url = Some("https://x.example/docs".to_string());
         build(&options).expect("build");
@@ -3255,6 +3314,12 @@ mod tests {
         );
         assert!(jump.contains("<a href=\"/docs/guides/b.html\">"), "{jump}");
         // A `.md` `from` folds like a page; a fragment on `to` survives.
+        // MUT:redirect-protocol-relative — the engine declares `//host/x`
+        // external (`normalize_redirect_target`); a pin here keeps that
+        // branch from silently folding into the dangling check (R8 MUT-c).
+        let cdn = std::fs::read_to_string(options.out.join("cdn.html")).expect("cdn jump page");
+        assert!(cdn.contains("url=//cdn.example.org/x"), "{cdn}");
+
         let anchored =
             std::fs::read_to_string(options.out.join("legacy/c.html")).expect("jump page");
         assert!(
@@ -3268,6 +3333,7 @@ mod tests {
             serde_json::json!([
                 {"from": "old/a.html", "to": "guides/b.html"},
                 {"from": "legacy/c.html", "to": "guides/b.html"},
+                {"from": "cdn.html", "to": "//cdn.example.org/x"},
             ]),
             "{}",
             json["redirects"]
