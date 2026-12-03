@@ -333,6 +333,22 @@
     border-bottom: 1px solid rgb(var(--color-border) / 40%);
   }
 
+  // The pills hug their triggers in here. The family sheet gives every
+  // `.hk-tabs` `width: 100%` and shrink-wraps only the scrollable /
+  // end-action forms; the card's pills are neither (the engine's and the
+  // live ones alike: `scrollable: false`, no actions), so as direct items
+  // of this wrapping row each claimed a whole line — measured in Chromium
+  // at 375px: a 267px-wide language pill, then the view pill, then the
+  // copy button, three rows tall. With the library's own three shrink-wrap
+  // declarations (its `[data-scrollable]` rule) the header reads
+  // `[language] ··· [view] [copy]` while it fits, and wraps as whole
+  // controls when it does not.
+  .lg-live-header .hk-tabs {
+    width: auto;
+    max-width: 100%;
+    min-width: 0;
+  }
+
   // A single-language card names its language instead of offering a switch.
   .lg-live-lang {
     font-size: 0.7rem;
