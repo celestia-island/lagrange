@@ -185,6 +185,31 @@ describe("injectLiveDemos", () => {
     expect((err as Error).message).toContain("failed to render (Error: chunk 404)");
   });
 
+  // MUT:live-ssr-no-default — a chunk that LOADS but exports nothing usable
+  // renders `<!---->` with no error at all. That is an authoring error, not a
+  // deploy window, so it is refused in BOTH modes: under lenient it must not
+  // be downgraded to "keep the fallback" the way a load failure is.
+  it("refuses a loaded module with no default-exported component, even lenient", async () => {
+    const empty: DemoLoaders = { [KEY_A]: () => Promise.resolve({ default: undefined } as never) };
+    for (const lenient of [false, true]) {
+      const err = await injectLiveDemos({ ...base, html: stage(KEY_A), loaders: empty, lenient, warn: () => {} }).catch(
+        (e: unknown) => e,
+      );
+      expect((err as LiveDemoSsrError).tsxKey, `lenient=${lenient}`).toBe(KEY_A);
+      expect((err as Error).message).toContain("has no default-exported Vue component");
+    }
+  });
+
+  // A load failure IS environmental: lenient keeps the fallback for it.
+  it("lenient: keeps the fallback when the chunk cannot be loaded", async () => {
+    const gone: DemoLoaders = { [KEY_A]: () => Promise.reject(new Error("chunk 404")) };
+    const lines: string[] = [];
+    const out = await injectLiveDemos({ ...base, html: stage(KEY_A), loaders: gone, lenient: true, warn: (l) => lines.push(l) });
+    expect(out.rendered).toEqual([]);
+    expect(out.kept).toEqual([KEY_A]);
+    expect(lines.some((line) => line.includes("chunk 404"))).toBe(true);
+  });
+
   // MUT:live-ssr-lenient — under LAGRANGE_DOCS_LENIENT the same failures
   // keep the no-JS fallback (anchor AND copy, byte for byte) and only warn.
   it("lenient: keeps the no-JS fallback for a missing key and for a render error, with warnings", async () => {

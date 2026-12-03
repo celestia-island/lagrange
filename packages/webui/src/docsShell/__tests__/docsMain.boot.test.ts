@@ -288,29 +288,35 @@ describe("docsMain boot — pane switching", () => {
   });
 });
 
-describe("docsMain boot — live component blocks", () => {
-  // MUT:live-blocks-boot — the boot upgrade list must wire the live
-  // block delegation: the webui lane renders the Rust chrome (language
-  // picker, preview/source tabs) but never shipped the legacy runtime,
-  // so without the installer every toggle was dead chrome (lagrange #211
-  // review附带). Dropping installLiveBlocks from boot turns both halves
-  // red.
-  it("boots live blocks responsive: tabs and language clicks re-filter", { timeout: 20000 }, async () => {
+describe("docsMain boot — live example cards", () => {
+  // MUT:live-boot-mount — the boot upgrade list must wire BOTH halves of a
+  // live card: the card switches and the demo mount. The first cut of this
+  // lane only imported the mount and never called it, so every example
+  // stayed server-rendered markup and no gate could see it (lagrange R2,
+  // 2026-12-03). Dropping `mountLiveDemos` from the upgrade list turns the
+  // mount half red; dropping `installLiveCardSwitches` turns the switch half.
+  it("boots a live card responsive AND mounted", { timeout: 20000 }, async () => {
     fixture();
-    // Append a live block (the renderer's shape) beside the mermaid card.
+    // The engine's card shape for a paired demo (render.rs pins it on the
+    // Rust side); the TSX stage still carries its server-rendered example.
     const payload = document.getElementById("lagrange-page-data") as HTMLScriptElement;
     const page = JSON.parse(payload.textContent as string);
-    page.html += '<div class="lg-live-block">'
-      + '<div class="lg-live-langs">'
-      + '<button class="lg-live-lang" data-lang="rust">Rust</button>'
-      + '<button class="lg-live-lang active" data-lang="tsx">TSX</button></div>'
-      + '<div class="lg-live-tabs">'
-      + '<button class="lg-live-tab active" data-tab="preview">Preview</button>'
-      + '<button class="lg-live-tab" data-tab="source">Source</button></div>'
-      + '<div class="lg-live-preview" data-lang-group="rust" style="display:none">rust preview</div>'
-      + '<div class="lg-live-preview" data-lang-group="tsx">tsx preview</div>'
-      + '<pre data-lg-source data-lang-group="rust" style="display:none">rust source</pre>' +
-      '<pre data-lg-source data-lang-group="tsx" style="display:none">tsx source</pre>'
+    page.html += '<div class="lg-live" data-live="3c385dc6dcf16ae2" data-live-active="tsx" data-view="preview">'
+      + '<div class="lg-live-header"><div class="hk-tabs">'
+      + '<button class="hk-tabs-trigger" data-lang="tsx" data-active="true">TSX</button>'
+      + '<button class="hk-tabs-trigger" data-lang="rust">Rust</button></div>'
+      + '<div class="lg-live-actions">'
+      + '<button class="hk-tabs-trigger" data-pane="preview" data-active="true">Preview</button>'
+      + '<button class="hk-tabs-trigger" data-pane="source">Source</button>'
+      + '<button class="hk-icon-button hk-icon-button-32" aria-label="Copy code">copy</button></div></div>'
+      + '<div class="lg-live-preview" data-pane="preview">'
+      + '<div class="lg-live-stage" data-lang-group="tsx" data-live-tsx="bd2c999f818e038e"><div class="lg-live-demo"><p class="server-only">server</p></div></div>'
+      + '<div class="lg-live-stage" data-lang-group="rust" style="display:none"><button class="hk-btn">Primary</button></div></div>'
+      + '<div class="lg-live-source" data-pane="source" style="display:none">'
+      + '<div class="lg-live-src" data-lang-group="tsx" style="display:none">tsx source</div>'
+      + '<div class="lg-live-src" data-lang-group="rust" style="display:none">rust source</div></div>'
+      + '<pre class="lg-live-raw" data-lang-group="tsx" style="display:none">export default () =&gt; 1;</pre>'
+      + '<pre class="lg-live-raw" data-lang-group="rust" style="display:none">rsx! { p {} }</pre>'
       + "</div>";
     payload.textContent = JSON.stringify(page);
 
@@ -322,25 +328,38 @@ describe("docsMain boot — live component blocks", () => {
       userAgent: "vitest",
     });
     await boot();
-    const block = document.querySelector<HTMLElement>(".lg-live-block")!;
+    // happy-dom has no IntersectionObserver: the mount falls back to
+    // mounting at once, so by the time boot resolves the stage is live.
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const card = document.querySelector<HTMLElement>(".lg-live")!;
     const visible = (el: HTMLElement): boolean => el.style.display !== "none";
     const click = (sel: string): void => {
-      block.querySelector<HTMLElement>(sel)!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      card.querySelector<HTMLElement>(sel)!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     };
 
-    click('[data-tab="source"]');
-    // Source view: previews hidden; the ACTIVE language's source shows.
-    const previews = [...block.querySelectorAll<HTMLElement>(".lg-live-preview")];
-    const sources = [...block.querySelectorAll<HTMLElement>("[data-lg-source]")];
-    const byGroup = (els: HTMLElement[], g: string): HTMLElement[] =>
-      els.filter((el) => el.getAttribute("data-lang-group") === g);
-    expect(previews.every((p) => !visible(p)), "source hides previews").toBe(true);
-    expect(byGroup(sources, "tsx").every(visible), "active language's source shows").toBe(true);
-    expect(byGroup(sources, "rust").every((s) => !visible(s)), "inactive source hides").toBe(true);
+    // Mount half: the generated registry is EMPTY in this test run, so the
+    // key is unknown and the stage keeps its server-rendered markup — which
+    // is itself the observable: the mount RAN and took the not-in-registry
+    // branch (it stamps the stage as visited either way). Without the mount
+    // in the upgrade list the stamp is absent.
+    expect(card.querySelector(".lg-live-stage[data-live-tsx]")!.getAttribute("data-live-mounted")).toBe("1");
+    expect(card.querySelector(".server-only"), "an unknown key keeps the server markup").toBeTruthy();
+
+    // Switch half: the same delegation the unit suite pins, driven through
+    // the real boot sequence.
+    click('[data-pane="source"]');
+    expect(visible(card.querySelector<HTMLElement>(".lg-live-preview")!), "source hides previews").toBe(false);
+    expect(visible(card.querySelector<HTMLElement>('.lg-live-src[data-lang-group="tsx"]')!), "active language's source shows").toBe(true);
+    expect(visible(card.querySelector<HTMLElement>('.lg-live-src[data-lang-group="rust"]')!), "inactive source hides").toBe(false);
 
     click('[data-lang="rust"]');
-    expect(byGroup(sources, "rust").every(visible), "language click re-filters the source view").toBe(true);
-    expect(byGroup(sources, "tsx").every((s) => !visible(s)), "inactive source hides").toBe(true);
+    expect(card.dataset.liveActive).toBe("rust");
+    expect(visible(card.querySelector<HTMLElement>('.lg-live-src[data-lang-group="rust"]')!), "language click re-filters the source view").toBe(true);
+    expect(visible(card.querySelector<HTMLElement>('.lg-live-src[data-lang-group="tsx"]')!), "inactive source hides").toBe(false);
+    // The copy control's name was re-labelled from the locale table.
+    const copyButton = card.querySelector<HTMLElement>(".lg-live-actions .hk-icon-button")!;
+    expect(copyButton.getAttribute("title")).toBeTruthy();
+    expect(copyButton.getAttribute("aria-label")).toBe(copyButton.getAttribute("title"));
     vi.unstubAllGlobals();
   });
 });

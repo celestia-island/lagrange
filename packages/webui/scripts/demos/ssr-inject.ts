@@ -210,17 +210,47 @@ export async function injectLiveDemos(opts: InjectLiveDemosOptions): Promise<Inj
       warn(`ssr-docs: ${where}: demo ${key} is not in the demo registry — keeping its no-JS fallback`);
       continue;
     }
+    // Two different failures meet here, and they must not share an outcome.
+    //
+    // LOADING the chunk is ENVIRONMENTAL — a deploy window names a bundle
+    // that is gone — so it rides the ordinary strict / lenient split: strict
+    // fails naming the coordinates, lenient keeps the fallback and warns.
+    //
+    // A chunk that LOADS but exports nothing usable is an AUTHORING error,
+    // and it is refused in BOTH modes. `renderToString` renders such a
+    // module as `<!---->` with no error at all, so the render-error path
+    // below never sees it; the build-time pre-check usually catches the
+    // missing `export default`, but this seam is reached whenever the
+    // registry and the manifest come from different docs trees — exactly
+    // when that check is silent. An empty stage is not a fallback.
+    let demo: unknown;
+    try {
+      demo = (await loader()).default;
+    } catch (err) {
+      const detail = `failed to render (${describe(err)})`;
+      if (!lenient) throw new LiveDemoSsrError(lang, path, key, detail);
+      kept.push(key);
+      warn(`ssr-docs: ${where}: demo ${key} failed to render — keeping its no-JS fallback (${detail})`);
+      continue;
+    }
+    if (typeof demo !== "function" && (typeof demo !== "object" || demo === null)) {
+      throw new LiveDemoSsrError(
+        lang,
+        path,
+        key,
+        "has no default-exported Vue component (the fence must `export default` a component)",
+      );
+    }
     // A render error does NOT reject `renderToString`: the demo host's
     // error handler receives it and the renderer carries on. Collect them
     // here so strict mode can still fail the example.
     const errors: string[] = [];
     let markup: string;
     try {
-      const module = await loader();
       // The page locale is installed before each variant is rendered; the
       // host factory states it again so an example never depends on the
       // caller's order.
-      const app = await createDemoHost(module.default, {
+      const app = await createDemoHost(demo as Component, {
         tsxKey: key,
         lang,
         ssr: true,

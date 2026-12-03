@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createApp, defineComponent, h, nextTick } from "vue";
 import { mount } from "../testUtils";
-import { buildLocaleOptions, LagrangeDocsShell, navToMenuItems } from "../LagrangeDocsShell";
+import { buildLocaleOptions, fallbackFlag, LagrangeDocsShell, navToMenuItems } from "../LagrangeDocsShell";
 import { DocsPage } from "../DocsPage";
 import type { DocsPageData } from "../types";
 
@@ -59,6 +59,67 @@ describe("navToMenuItems", () => {
     expect(items[0].children?.[0]?.key).toBe("guides/quickstart.html");
     expect(items[1].key).toBe("guides/architecture.html");
     expect(items[1].children).toBeUndefined();
+  });
+
+  it("keeps a three-level tree (layer → group → page) with an icon on every level", () => {
+    const items = navToMenuItems([
+      {
+        title: "Basic Components",
+        href: "",
+        icon: "component",
+        children: [
+          {
+            title: "Buttons & Actions",
+            href: "",
+            icon: "pointer",
+            children: [{ title: "Button", href: "components/button.html", icon: "rectangle-horizontal" }],
+          },
+        ],
+      },
+    ]);
+    const layer = items[0]!;
+    const group = layer.children![0]!;
+    const page = group.children![0]!;
+    expect(layer.children).toHaveLength(1);
+    expect(group.children).toHaveLength(1);
+    expect(page.key).toBe("components/button.html");
+    expect(page.children).toBeUndefined();
+    // An icon on every level: no dot fallback anywhere in the chain.
+    for (const item of [layer, group, page]) {
+      expect(item.iconNoScale, `${item.label} opts out of the density tween`).not.toBe(true);
+    }
+  });
+
+  it("flags an untranslated page with the language its href leads to", () => {
+    const [fallback, section, plain] = navToMenuItems([
+      { title: "Architecture", href: "/en/guides/architecture.html", fallback: true },
+      { title: "Guides", href: "", children: [] },
+      { title: "Quick start", href: "guides/quickstart.html" },
+    ]);
+    expect(fallback!.flag).toBe("EN");
+    // A malformed href must not squeeze the label with a long flag.
+    expect(fallbackFlag("/not-a-language-code/x.html")).toBe("");
+    expect(fallbackFlag("/zh-Hans/a.html")).toBe("ZH-HA");
+    // Only a fallback entry carries a flag.
+    expect(section!.flag).toBeUndefined();
+    expect(plain!.flag).toBeUndefined();
+  });
+});
+
+describe("sidebar expand policy", () => {
+  it("expands every group unless the site asks for the active chain only", async () => {
+    const menu = (root: HTMLElement): Element | null => root.querySelector(".hk-menu-sidebar nav, nav.hk-menu-sidebar");
+    const all = await mount(LagrangeDocsShell, { page: makePage({ site: { ...makePage().site, sidebarExpand: "all" } }) });
+    const auto = await mount(LagrangeDocsShell, { page: makePage({ site: { ...makePage().site, sidebarExpand: "auto" } }) });
+    // "all": a group with no relation to the active row is open.
+    expect(all.root.querySelector('.hk-menu-sidebar-group[data-open="true"]')).toBeTruthy();
+    // "auto": that same group starts folded — only the chain holding the
+    // active page opens. MUT:sidebar-expand-auto — hard-coding
+    // `defaultExpandGroups` back to true opens it here.
+    expect(auto.root.querySelector('.hk-menu-sidebar-group[data-open="true"]')).toBeNull();
+    for (const host of [all, auto]) {
+      expect(menu(host.root), "the menu itself renders in both modes").toBeTruthy();
+    }
   });
 });
 

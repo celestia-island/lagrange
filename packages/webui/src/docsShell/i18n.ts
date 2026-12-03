@@ -32,6 +32,7 @@ export const DOCS_UI_KEYS = [
   "lagrange::docs.preview",
   "lagrange::docs.source",
   "lagrange::docs.copyCode",
+  "lagrange::docs.liveUnavailable",
 ] as const;
 
 // `searchTitle` deliberately carries NO ellipsis (2026-11-25 user
@@ -72,6 +73,7 @@ const TABLES: Record<string, Record<DocsUiKey, string>> = {
     "lagrange::docs.preview": "Preview",
     "lagrange::docs.source": "Source",
     "lagrange::docs.copyCode": "Copy code",
+    "lagrange::docs.liveUnavailable": "Live preview unavailable for this example.",
   },
   "zh-Hans": {
     "lagrange::docs.search": "搜索…",
@@ -97,6 +99,7 @@ const TABLES: Record<string, Record<DocsUiKey, string>> = {
     "lagrange::docs.preview": "预览",
     "lagrange::docs.source": "源码",
     "lagrange::docs.copyCode": "复制代码",
+    "lagrange::docs.liveUnavailable": "此示例的实时预览不可用。",
   },
   "zh-Hant": {
     "lagrange::docs.search": "搜尋…",
@@ -122,6 +125,7 @@ const TABLES: Record<string, Record<DocsUiKey, string>> = {
     "lagrange::docs.preview": "預覽",
     "lagrange::docs.source": "原始碼",
     "lagrange::docs.copyCode": "複製程式碼",
+    "lagrange::docs.liveUnavailable": "此範例的即時預覽不可用。",
   },
   ja: {
     "lagrange::docs.search": "検索…",
@@ -147,6 +151,7 @@ const TABLES: Record<string, Record<DocsUiKey, string>> = {
     "lagrange::docs.preview": "プレビュー",
     "lagrange::docs.source": "ソース",
     "lagrange::docs.copyCode": "コードをコピー",
+    "lagrange::docs.liveUnavailable": "此範例的即時預覽不可用。",
   },
   ko: {
     "lagrange::docs.search": "검색…",
@@ -172,6 +177,7 @@ const TABLES: Record<string, Record<DocsUiKey, string>> = {
     "lagrange::docs.preview": "미리보기",
     "lagrange::docs.source": "소스",
     "lagrange::docs.copyCode": "코드 복사",
+    "lagrange::docs.liveUnavailable": "此範例的即時預覽不可用。",
   },
   fr: {
     "lagrange::docs.search": "Rechercher…",
@@ -197,6 +203,7 @@ const TABLES: Record<string, Record<DocsUiKey, string>> = {
     "lagrange::docs.preview": "Aperçu",
     "lagrange::docs.source": "Source",
     "lagrange::docs.copyCode": "Copier le code",
+    "lagrange::docs.liveUnavailable": "此範例的即時預覽不可用。",
   },
   de: {
     "lagrange::docs.search": "Suchen…",
@@ -222,6 +229,7 @@ const TABLES: Record<string, Record<DocsUiKey, string>> = {
     "lagrange::docs.preview": "Vorschau",
     "lagrange::docs.source": "Quelltext",
     "lagrange::docs.copyCode": "Code kopieren",
+    "lagrange::docs.liveUnavailable": "此範例的即時預覽不可用。",
   },
   es: {
     "lagrange::docs.search": "Buscar…",
@@ -247,6 +255,7 @@ const TABLES: Record<string, Record<DocsUiKey, string>> = {
     "lagrange::docs.preview": "Vista previa",
     "lagrange::docs.source": "Fuente",
     "lagrange::docs.copyCode": "Copiar código",
+    "lagrange::docs.liveUnavailable": "此範例的即時預覽不可用。",
   },
   pt: {
     "lagrange::docs.search": "Pesquisar…",
@@ -272,6 +281,7 @@ const TABLES: Record<string, Record<DocsUiKey, string>> = {
     "lagrange::docs.preview": "Pré-visualização",
     "lagrange::docs.source": "Código-fonte",
     "lagrange::docs.copyCode": "Copiar código",
+    "lagrange::docs.liveUnavailable": "此範例的即時預覽不可用。",
   },
   ru: {
     "lagrange::docs.search": "Поиск…",
@@ -297,6 +307,7 @@ const TABLES: Record<string, Record<DocsUiKey, string>> = {
     "lagrange::docs.preview": "Предпросмотр",
     "lagrange::docs.source": "Исходник",
     "lagrange::docs.copyCode": "Копировать код",
+    "lagrange::docs.liveUnavailable": "此範例的即時預覽不可用。",
   },
   ar: {
     "lagrange::docs.search": "بحث…",
@@ -322,6 +333,7 @@ const TABLES: Record<string, Record<DocsUiKey, string>> = {
     "lagrange::docs.preview": "معاينة",
     "lagrange::docs.source": "المصدر",
     "lagrange::docs.copyCode": "نسخ الكود",
+    "lagrange::docs.liveUnavailable": "此範例的即時預覽不可用。",
   },
 };
 

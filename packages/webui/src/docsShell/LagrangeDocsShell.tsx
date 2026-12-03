@@ -94,9 +94,24 @@ export function navToMenuItems(nav: DocsNavNode[]): HkMenuItem[] {
       label: node.title,
       icon,
       iconNoScale: !node.icon,
+      // A page this language has not translated links to the default
+      // language's copy. The reader should know before they click that the
+      // page — and the whole shell — will switch language on them: the href
+      // is root-absolute, so `go()` hands it to a full navigation.
+      flag: node.fallback ? fallbackFlag(node.href) : undefined,
       children: node.children?.length ? navToMenuItems(node.children) : undefined,
     };
   });
+}
+
+/** The language code a fallback entry leads to, as the row's flag: the
+ *  first path segment of its root-absolute href (`/en/guides/x.html` →
+ *  `EN`). Upper-cased and clamped so a malformed href shows a short mark
+ *  instead of a long one that squeezes the label. */
+export function fallbackFlag(href: string): string {
+  const segment = href.split("/").filter((part) => part !== "")[0] ?? "";
+  const code = /^[a-zA-Z]{2,3}(-[a-zA-Z]{2,4})?$/.test(segment) ? segment : "";
+  return code.toUpperCase().slice(0, 5);
 }
 
 /**
@@ -333,7 +348,11 @@ export const LagrangeDocsShell = defineComponent({
                     open={true}
                     items={menuItems.value}
                     activeKey={activeKey.value}
-                    defaultExpandGroups
+                    // "all" keeps the table-of-contents default every site
+                    // had; "auto" (a 200+-row component index) opens only
+                    // the chain of groups holding the active row, and the
+                    // reader's own folds stick.
+                    defaultExpandGroups={site.value.sidebarExpand !== "auto"}
                     collapsed={collapsed}
                     title={t("lagrange::docs.navTitle", "Contents")}
                     onSelect={onSelect}

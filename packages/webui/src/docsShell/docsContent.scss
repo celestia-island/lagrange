@@ -308,58 +308,94 @@
     margin: 0;
   }
 
-  // ── live component blocks (```hikari fences) ───────────────────────
-  // The full chrome: language picker, preview/source tabs, preview frame.
-  // Scoping dropped the tab strip in the first pass and the labels
-  // rendered as bare text (round 7 caught it on quickstart.html).
-  .lg-live-block {
+  // ── live example cards (```hikari fences) ──────────────────────────
+  // One card per demo: the engine renders the header, the two switches
+  // (language, preview/source) and the panes; the SSR step fills the TSX
+  // stage; the client mounts the live app into it (liveDemos.ts). The look
+  // is the diagram card's — same frame, same header band, same segmented
+  // controls (whose sheet is hikari's own `.hk-tabs*`, not restyled here).
+  .lg-live {
     margin: 1.5rem 0;
     border: 1px solid rgb(var(--color-border) / 40%);
     border-radius: var(--radius-md, 8px);
     overflow: hidden;
-  }
-
-  .lg-live-langs,
-  .lg-live-tabs {
-    display: flex;
-    gap: 0;
-    border-bottom: 1px solid rgb(var(--color-border) / 40%);
-    background: rgb(var(--color-surface));
-  }
-
-  .lg-live-lang,
-  .lg-live-tab {
-    padding: 0.3rem 0.8rem;
-    border: none;
-    background: transparent;
-    color: rgb(var(--color-muted));
-    font-size: 0.75rem;
-    font-weight: 600;
-    cursor: pointer;
-    border-bottom: 2px solid transparent;
-
-    &:hover {
-      color: rgb(var(--color-text));
-    }
-
-    &.active {
-      color: rgb(var(--color-primary));
-      border-bottom-color: rgb(var(--color-primary));
-    }
-  }
-
-  .lg-live-tab {
-    padding: 0.4rem 1rem;
-    font-size: 0.8rem;
-  }
-
-  .lg-live-preview {
-    padding: 0;
     background: rgb(var(--color-background));
   }
 
-  .lg-live-preview-inner {
-    padding: 1rem;
+  .lg-live-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem 0.75rem;
+    padding: 0.6rem 0.8rem;
+    background: rgb(var(--color-surface));
+    border-bottom: 1px solid rgb(var(--color-border) / 40%);
+  }
+
+  // A single-language card names its language instead of offering a switch.
+  .lg-live-lang {
+    font-size: 0.7rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: rgb(var(--color-primary));
+  }
+
+  .lg-live-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    margin-left: auto;
+  }
+
+  // The preview band. `min-width: 0` on the stages: a wide example (a table,
+  // a canvas) must scroll inside the card instead of widening the page.
+  .lg-live-preview {
+    padding: 1.25rem;
+    background:
+      // A dotted grid, faint, so an example with no visible box of its own
+      // (a bare button, a line of text) still reads as sitting on a stage.
+      radial-gradient(circle, rgb(var(--color-border) / 55%) 1px, transparent 1px)
+        0 0 / 16px 16px,
+      rgb(var(--color-background));
+  }
+
+  .lg-live-stage {
+    min-width: 0;
+
+    > .lg-live-demo {
+      min-height: 2rem;
+    }
+
+    // A tall example (a virtual list, a board) scrolls rather than pushing
+    // the page open. The author who needs more sets a height in the demo.
+    max-height: 70vh;
+    overflow: auto;
+  }
+
+  // No-JS / failed-example notices. Plain text, muted — never a red error
+  // block: an unavailable Rust snapshot is a documented limitation, not a
+  // page fault.
+  .lg-live-fallback,
+  .lg-live-unavailable {
+    padding: 0.35rem 0;
+    color: rgb(var(--color-muted));
+    font-size: 0.85rem;
+  }
+
+  // The source view: the code card fills the frame, with no second header.
+  .lg-live-source {
+    .hk-code-highlight {
+      margin: 0;
+    }
+
+    pre {
+      margin: 0;
+      border: 0;
+      border-radius: 0;
+    }
   }
 }
 
