@@ -127,10 +127,14 @@ impl LayoutConfig {
         if self.sidebar_expand == "auto" {
             "auto"
         } else {
-            // An EMPTY value is the derived-default shape (a `LayoutConfig`
-            // built programmatically, not from a file) — the same `all` the
-            // serde default picks, said silently: a warning here would fire
-            // in every programmatic construction, not at a typo in a file.
+            // An EMPTY value is the derived-default shape — nothing in this
+            // crate builds `LayoutConfig` programmatically, but it is a
+            // published library, and a consumer that does gets the same
+            // `all` the serde default picks, said silently: only a value
+            // read from a file can be a typo. The guard is load-bearing in
+            // the other direction too: a site whose toml has NO `[layout]`
+            // table yields "" through the derived default, and the warning
+            // would fire on every ordinary build without it.
             if self.sidebar_expand != "all" && !self.sidebar_expand.is_empty() {
                 tracing::warn!(
                     "`[layout] sidebar_expand = {:?}` is not `all` or `auto` — using `all`",
@@ -720,10 +724,19 @@ archive_dir = "comments"
         assert_eq!(cfg.site.title.as_deref(), Some("Kept"));
         assert_eq!(cfg.layout.sidebar_policy(), "all");
 
-        // The derived-default shape (`""`, a `LayoutConfig` built
-        // programmatically) resolves to the same `all`. (Its silence is not
-        // assertable here — a tracing warning changes no return value; the
-        // `is_empty` guard beside the warn is what keeps it quiet.)
+        // An empty value arrives BOTH ways: as the derived-default shape
+        // (nothing in this crate builds one programmatically, but library
+        // consumers can) and from a toml that spells it. A blank value and a
+        // near-miss fall back the same way. (Silence is not assertable here
+        // — a tracing warning changes no return value; the `is_empty` guard
+        // beside the warn is what keeps the empty cases quiet.)
+        for value in ["", " ", "Autoo"] {
+            let cfg: Config = toml::from_str(&format!(
+                "[site]\ntitle = \"T\"\n[layout]\nsidebar_expand = \"{value}\"\n"
+            ))
+            .unwrap();
+            assert_eq!(cfg.layout.sidebar_policy(), "all", "value {value:?}");
+        }
         let cfg = LayoutConfig::default();
         assert_eq!(cfg.sidebar_policy(), "all");
     }

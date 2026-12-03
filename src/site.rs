@@ -2034,6 +2034,12 @@ fn write_redirects(
     // legitimate leftover, warned and skipped), nothing here is recoverable
     // by serving the rest.
     let mut active: Vec<(String, String, String)> = Vec::new();
+    // The `to` AS WRITTEN, per active entry. Chain resolution walks these:
+    // the normalized `to` in `active` is fragment-stripped, and a chain
+    // resolved through stripped values would silently drop the terminal
+    // step's anchor (a deep link `b → guides/home.html#install` landed the
+    // reader on `home` without it after the chain fix — R6, 2026-12-03).
+    let mut raw_tos: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
     for redirect in redirects {
         let from = normalize_redirect_path(&redirect.from);
         if from.is_empty() {
@@ -2048,6 +2054,7 @@ fn write_redirects(
             continue;
         }
         let (to, target) = normalize_redirect_target(&redirect.to, base);
+        raw_tos.insert(from.clone(), redirect.to.clone());
         active.push((from, to, target));
     }
     validate_redirects(&active, pages)?;
@@ -2059,16 +2066,14 @@ fn write_redirects(
     // language, 404ing the locales the terminal does not exist in. One hop
     // to the terminal is better for the reader too. Cycles were refused
     // above, so the walk terminates.
-    let starts: std::collections::BTreeMap<String, String> = active
-        .iter()
-        .map(|(from, to, _)| (from.clone(), to.clone()))
-        .collect();
     let mut resolved: Vec<(String, String, String)> = Vec::with_capacity(active.len());
     for (from, to, target) in active {
         let mut terminal_to = to;
         let mut terminal_target = target;
-        while let Some(next_to) = starts.get(&terminal_to).cloned() {
-            let (next_to, next_target) = normalize_redirect_target(&next_to, base);
+        // A fragment written on ANY step belongs to that step's destination;
+        // the terminal step's fragment wins (the reader lands there).
+        while let Some(raw) = raw_tos.get(&terminal_to).cloned() {
+            let (next_to, next_target) = normalize_redirect_target(&raw, base);
             terminal_to = next_to;
             terminal_target = next_target;
         }
@@ -3177,7 +3182,7 @@ mod tests {
     /// redirect's `from`, are both legitimate.
     #[test]
     fn a_redirect_chain_that_ends_on_a_real_page_builds() {
-        let (_dir, options) = fixture("[site]\ntitle = \"T\"\n[languages]\ndefault = \"en\"\norder = [\"en\"]\n[[redirects]]\nfrom = \"v1.html\"\nto = \"v2.html\"\n\n[[redirects]]\nfrom = \"v2.html\"\nto = \"guides/home.html\"\n\n[[redirects]]\nfrom = \"off.html\"\nto = \"https://elsewhere.example/x\"\n");
+        let (_dir, options) = fixture("[site]\ntitle = \"T\"\n[languages]\ndefault = \"en\"\norder = [\"en\"]\n[[redirects]]\nfrom = \"v1.html\"\nto = \"v2.html#install\"\n\n[[redirects]]\nfrom = \"v2.html\"\nto = \"guides/home.html#install\"\n\n[[redirects]]\nfrom = \"off.html\"\nto = \"https://elsewhere.example/x\"\n");
         write(&options.src.join("en/guides/home.md"), "# H\nbody\n");
         build(&options).expect("a walkable chain builds");
         for stem in ["v1", "v2", "off"] {
@@ -3206,8 +3211,11 @@ mod tests {
         );
         let v1 = std::fs::read_to_string(options.out.join("v1.html")).expect("v1 jump page");
         assert!(
-            v1.contains("url=/guides/home.html"),
-            "one hop to the terminal, not through v2: {v1}"
+            v1.contains("url=/guides/home.html#install"),
+            // MUT:redirect-chain-fragment — resolving through the stripped
+            // normalized values loses the terminal step's anchor: the deep
+            // link lands on the page top instead of `#install` (R6, S2).
+            "one hop to the terminal, anchor intact: {v1}"
         );
     }
 
