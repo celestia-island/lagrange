@@ -20,13 +20,13 @@
 
   .hint {
     font-size: 0.8rem;
-    color: #888;
+    color: rgb(var(--color-muted));
     margin-bottom: 0.5rem;
   }
 
   .settings-select {
     padding: 0.4rem;
-    border: 1px solid #ccc;
+    border: 1px solid color-mix(in srgb, rgb(var(--color-text)) 14%, transparent);
     border-radius: 4px;
     min-width: 200px;
   }
@@ -44,7 +44,7 @@
 
   .settings-input {
     padding: 0.4rem;
-    border: 1px solid #ccc;
+    border: 1px solid color-mix(in srgb, rgb(var(--color-text)) 14%, transparent);
     border-radius: 4px;
     width: 100%;
     max-width: 400px;
@@ -64,7 +64,7 @@
   .about-label {
     min-width: 140px;
     font-weight: 600;
-    color: #555;
+    color: rgb(var(--color-text-secondary));
   }
 
   .mono {

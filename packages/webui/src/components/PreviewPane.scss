@@ -25,17 +25,17 @@
   .preview-status[data-status="loading"] { color: #d97706; }
 
   .preview-status[data-status="unavailable"],
-  .preview-status[data-status="idle"] { color: #888; }
+  .preview-status[data-status="idle"] { color: rgb(var(--color-muted)); }
 
   .hint {
-    color: #888;
+    color: rgb(var(--color-muted));
     font-size: 0.85rem;
   }
 
   .preview-frame {
     width: 100%;
     height: 60vh;
-    border: 1px solid #e0e0e0;
+    border: 1px solid rgb(var(--color-border) / 40%);
     border-radius: 6px;
     background: #fff;
   }
