@@ -2119,9 +2119,23 @@ fn validate_redirects(
     };
     let mut problems = Vec::new();
     for (from, to, _) in active {
-        let Some(target) = page_of(to) else {
+        if is_external(to) {
             continue;
-        };
+        }
+        // An empty destination — `""`, a bare fragment, `"./"`, blank —
+        // normalizes to no page at all, and `absolute_href` would silently
+        // send the reader to the SITE ROOT. That is not the "external, skip"
+        // case: it is a misconfiguration the docs promise to refuse, named
+        // like the rest.
+        //
+        // MUT:redirect-empty-target — folding this refusal into the generic
+        // skip turns exactly the empty-target cases red.
+        let bare = to.split('#').next().unwrap_or("");
+        let target = normalize_redirect_path(bare);
+        if target.is_empty() {
+            problems.push(format!("`{from}` redirects to an empty target"));
+            continue;
+        }
         if !pages.contains_key(&target) && !starts.contains_key(target.as_str()) {
             problems.push(format!(
                 "`{from}` redirects to `{to}`, which is neither a page nor a redirect"
@@ -3145,7 +3159,7 @@ mod tests {
     /// (the dangling check or the walk) turns exactly its own case red.
     #[test]
     fn a_dangling_or_circular_redirect_table_fails_the_build() {
-        let cases: [(&str, &str); 4] = [
+        let cases: [(&str, &str); 8] = [
             ("self", "[[redirects]]\nfrom = \"z.html\"\nto = \"z.html\"\n"),
             (
                 "two-way",
@@ -3156,6 +3170,10 @@ mod tests {
                 "[[redirects]]\nfrom = \"a.html\"\nto = \"b.html\"\n\n[[redirects]]\nfrom = \"b.html\"\nto = \"c.html\"\n\n[[redirects]]\nfrom = \"c.html\"\nto = \"a.html\"\n",
             ),
             ("dangling", "[[redirects]]\nfrom = \"gone.html\"\nto = \"nowhere.html\"\n"),
+            ("empty target", "[[redirects]]\nfrom = \"e.html\"\nto = \"\"\n"),
+            ("fragment only", "[[redirects]]\nfrom = \"f.html\"\nto = \"#sec\"\n"),
+            ("dot-slash only", "[[redirects]]\nfrom = \"d.html\"\nto = \"./\"\n"),
+            ("blank target", "[[redirects]]\nfrom = \"b2.html\"\nto = \"   \"\n"),
         ];
         for (name, table) in cases {
             let (_dir, options) = fixture(&format!(
@@ -3168,7 +3186,7 @@ mod tests {
             assert!(err.contains("[[redirects]]"), "{name}: {err}");
             // Refused as a whole: not one jump page of the table reaches the
             // output, so a reader never meets half a broken chain.
-            for stem in ["z", "x", "y", "a", "b", "c", "gone"] {
+            for stem in ["z", "x", "y", "a", "b", "c", "gone", "e", "f", "d", "b2"] {
                 assert!(
                     !options.out.join(format!("{stem}.html")).exists(),
                     "{name}: `{stem}.html` was written for a refused table"
