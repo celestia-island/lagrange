@@ -115,6 +115,19 @@ describe("verifySite", () => {
 
   // MUT: M-red-selfcheck-bites — a verifier that never reports a problem
   // would pass any bundle. Each break below must be named.
+  // MUT:ssr-anchor-residue — dropping the `anchors === 0` half of the
+  // injected-branch assertion leaves this case green: a page can carry the
+  // rendered example AND a leftover anchor (a silent half-injection) and
+  // the self-check must refuse it, not just the missing-demo case.
+  it("refuses a page that still carries an anchor beside a rendered example", () => {
+    const key = UNKNOWN_KEY;
+    const tree = goodTree(key, true);
+    const pagePath = join(tree, "en/components/button.html");
+    writeFileSync(pagePath, readFileSync(pagePath, "utf8") + `<!--lg-live-tsx:${key}-->`);
+    const problems = verifySite(tree, { key, injected: true });
+    expect(problems.some((problem) => problem.includes("the TSX example is injected"))).toBe(true);
+  });
+
   it("names what a broken build is missing", () => {
     const key = UNKNOWN_KEY;
     const missingPage = goodTree(key, true);

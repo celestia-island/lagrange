@@ -369,7 +369,10 @@ function armDeadObserverFallback(
 export function mountLiveDemos(opts: MountLiveDemosOptions = {}): void {
   const lang = opts.lang || pageLang();
   const loaders = opts.loaders ?? demoLoaders;
-  const stages = document.querySelectorAll<HTMLElement>("[data-live-tsx]");
+  // Scoped to cards: the attribute is the engine's stage hook and only a
+  // card's stage is mountable — a document-wide match would adopt a stage
+  // that belongs to no card if a producer ever emits one outside.
+  const stages = document.querySelectorAll<HTMLElement>(".lg-live [data-live-tsx]");
   if (stages.length === 0) return;
 
   if (opts.lazy === false || typeof IntersectionObserver === "undefined") {

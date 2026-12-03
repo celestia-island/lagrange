@@ -199,7 +199,7 @@ export async function buildDemos(opts: BuildDemosOptions): Promise<number> {
   const registryText = registrySource(collected.demos.keys());
   const registry = await syncFile(registryFile, registryText);
 
-  // ── 4. Rust-snapshot styles ─────────────────────────────────────────
+  // ── 3. Rust-snapshot styles ────────────────────────────────────────
   const identifiers = collected.rust.flatMap((source) => collectComponentIdentifiers(source));
   let styles = liveStylesSource([]);
   let missing: string[] = [];
@@ -218,7 +218,7 @@ export async function buildDemos(opts: BuildDemosOptions): Promise<number> {
   }
   const stylesState = await syncFile(stylesFile, styles);
 
-  // ── 3. type gate ───────────────────────────────────────────────────
+  // ── 4. type gate ───────────────────────────────────────────────────
   let failures = 0;
   const noDefault = new Set<string>();
   for (const [key, demo] of collected.demos) {

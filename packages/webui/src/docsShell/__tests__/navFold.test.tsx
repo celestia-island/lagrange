@@ -325,3 +325,48 @@ describe("a store of an unexpected shape", () => {
     warn.mockRestore();
   });
 });
+
+// MUT:navfold-handoff-unwrap — R4 (2026-12-03): the handoff carries the store
+// OBJECT, and a carried store was already decorated by the page that handed
+// it off. Adopting a decoration as the base baked the previous page's chain
+// into every later page: a second-level group of a page left two navigations
+// ago stayed open forever (reproduced in the real built site; the older test
+// here missed it because its successor page always carried a USER word on the
+// stale key, which outranks any chain by construction).
+describe("navFold handoff across pages", () => {
+  it("does not bake the previous page's chain into the next handoff", () => {
+    const first = fakeStore();
+    adoptNavFold(first, computed(() => new Set(["layer", "buttons"])));
+    expect(first.get("buttons"), "the first page's own chain opens").toBe(true);
+
+    handoffNavFold();
+    const second = fakeStore();
+    adoptNavFold(second, computed(() => new Set(["design"])));
+    // The successor reads ITS chain — and nothing of the page left behind.
+    expect(second.get("design")).toBe(true);
+    expect(second.get("buttons"), "the stale chain must not leak").toBeUndefined();
+    expect(second.get("layer"), "the stale chain must not leak").toBeUndefined();
+    // …and the first page's store keeps answering for itself unchanged.
+    expect(first.get("buttons")).toBe(true);
+    expect(first.get("design")).toBeUndefined();
+  });
+
+  it("keeps user words written through the decoration, across two handoffs", () => {
+    const first = fakeStore();
+    adoptNavFold(first, computed(() => new Set(["layer", "buttons"])));
+    first.set("buttons", false); // the reader folds a chain group by hand
+
+    handoffNavFold();
+    const second = fakeStore();
+    adoptNavFold(second, computed(() => new Set(["design"])));
+    second.set("guides", true); // the reader opens something on page two
+
+    handoffNavFold();
+    const third = fakeStore();
+    adoptNavFold(third, computed(() => new Set(["buttons"])));
+    // The reader's false outranks the third page's chain, by construction.
+    expect(third.get("buttons")).toBe(false);
+    expect(third.get("guides"), "a word from page two rides the same base").toBe(true);
+    expect(third.get("design")).toBeUndefined();
+  });
+});

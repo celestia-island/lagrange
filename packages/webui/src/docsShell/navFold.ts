@@ -87,6 +87,22 @@ let current: MenuGroupState | null = null;
 let carried: MenuGroupState | null = null;
 let warned = false;
 
+/**
+ * The UNdecorated `get`/`set` of every store this module has decorated,
+ * captured before the first decoration touched it. The soft-nav handoff
+ * carries the store OBJECT, and a carried store was already decorated by
+ * the page that handed it off — decorating a decoration would bake the
+ * previous page's chain into every later page (the second-level group of a
+ * page left two navigations ago stayed open forever; R4 of the docs wave,
+ * 2026-12-03, reproduced in the real built site). Adoption therefore
+ * re-wraps the pristine pair this map holds, and a store keeps exactly one
+ * pristine pair for its lifetime.
+ */
+const pristineFold = new WeakMap<
+  MenuGroupState,
+  { get: (key: string) => boolean | undefined; set: (key: string, expanded: boolean) => void }
+>();
+
 function warnOnce(): void {
   if (warned) return;
   warned = true;
@@ -118,6 +134,15 @@ export function adoptNavFold(store: MenuGroupState, chain: ComputedRef<ReadonlyS
   const base = carried ?? store;
   carried = null;
   current = base;
+  // The base behaviour under this page's decoration: the pristine pair the
+  // map holds for a carried store, or the store's own methods when it is
+  // fresh. NEVER the store's current `get` — on a handoff that is the
+  // previous page's decoration.
+  const basePair =
+    (base && pristineFold.get(base)) ??
+    (typeof base?.get === "function" && typeof base?.set === "function"
+      ? { get: base.get.bind(base), set: base.set.bind(base) }
+      : undefined);
   const shape =
     typeof store === "object" &&
     store !== null &&
@@ -125,17 +150,20 @@ export function adoptNavFold(store: MenuGroupState, chain: ComputedRef<ReadonlyS
     base !== null &&
     typeof store.get === "function" &&
     typeof store.set === "function" &&
-    typeof base.get === "function" &&
-    typeof base.set === "function";
+    typeof basePair?.get === "function" &&
+    typeof basePair?.set === "function";
   if (!shape) {
     warnOnce();
     return;
   }
-  const readBase = base.get.bind(base);
-  const writeBase = base.set.bind(base);
-  const get = (key: string): boolean | undefined => readBase(key) ?? (chain.value.has(key) ? true : undefined);
-  const set = (key: string, expanded: boolean): void => writeBase(key, expanded);
+  const get = (key: string): boolean | undefined => basePair!.get(key) ?? (chain.value.has(key) ? true : undefined);
+  const set = (key: string, expanded: boolean): void => basePair!.set(key, expanded);
   try {
+    // Capture the store's own pair BEFORE the overwrite, once per store:
+    // everything a later handoff needs to see through this decoration.
+    if (!pristineFold.has(store)) {
+      pristineFold.set(store, { get: store.get.bind(store), set: store.set.bind(store) });
+    }
     store.get = get;
     if (store !== base) store.set = set;
   } catch {
