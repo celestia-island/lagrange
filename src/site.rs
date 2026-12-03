@@ -2117,8 +2117,15 @@ fn validate_redirects(
         .iter()
         .map(|(from, to, _)| (from.as_str(), to.as_str()))
         .collect();
-    let is_external =
-        |to: &str| to.starts_with("https://") || to.starts_with("http://") || to.starts_with("//");
+    // Case-fold before the scheme check: `HTTPS://X` in a hand-written toml
+    // is the same URL as its lowercase spelling, and treating it as a site
+    // path would manufacture a garbage page name (the webui lane's stub
+    // writer is case-insensitive on this exact check, so the lanes must
+    // agree — R8, 2026-12-03).
+    let is_external = |to: &str| {
+        let lower = to.to_ascii_lowercase();
+        lower.starts_with("https://") || lower.starts_with("http://") || lower.starts_with("//")
+    };
     // `to` values carry fragments and `.md` spellings; compare them as
     // pages. `None` = off-site (nothing to check, nothing to walk);
     // `Some("")` = names no page — the empty-target refusal's business.
@@ -2221,7 +2228,10 @@ fn normalize_redirect_path(path: &str) -> String {
 /// to. An absolute URL passes through untouched.
 fn normalize_redirect_target(to: &str, base: &str) -> (String, String) {
     let to = to.trim();
-    if to.starts_with("https://") || to.starts_with("http://") || to.starts_with("//") {
+    // Case-fold, like the validator: an upper-spelled scheme is still an
+    // off-site URL, and the original case travels verbatim.
+    let lower = to.to_ascii_lowercase();
+    if lower.starts_with("https://") || lower.starts_with("http://") || lower.starts_with("//") {
         return (to.to_string(), to.to_string());
     }
     let (path, fragment) = match to.split_once('#') {
@@ -3298,7 +3308,7 @@ mod tests {
 
     #[test]
     fn redirects_write_jump_pages_and_reach_the_manifest() {
-        let (_dir, mut options) = fixture("[site]\ntitle = \"T\"\n[languages]\ndefault = \"en\"\norder = [\"en\"]\n[[redirects]]\nfrom = \"old/a.html\"\nto = \"guides/b.html\"\n\n[[redirects]]\nfrom = \"legacy/c.md\"\nto = \"guides/b.html#sec\"\n\n[[redirects]]\nfrom = \"cdn.html\"\nto = \"//cdn.example.org/x\"\n");
+        let (_dir, mut options) = fixture("[site]\ntitle = \"T\"\n[languages]\ndefault = \"en\"\norder = [\"en\"]\n[[redirects]]\nfrom = \"old/a.html\"\nto = \"guides/b.html\"\n\n[[redirects]]\nfrom = \"legacy/c.md\"\nto = \"guides/b.html#sec\"\n\n[[redirects]]\nfrom = \"cdn.html\"\nto = \"//cdn.example.org/x\"\n\n[[redirects]]\nfrom = \"upper.html\"\nto = \"HTTPS://Elsewhere.Example/Y\"\n");
         write(&options.src.join("en/guides/b.md"), "# B\nbody\n");
         options.site_url = Some("https://x.example/docs".to_string());
         build(&options).expect("build");
@@ -3319,6 +3329,12 @@ mod tests {
         // branch from silently folding into the dangling check (R8 MUT-c).
         let cdn = std::fs::read_to_string(options.out.join("cdn.html")).expect("cdn jump page");
         assert!(cdn.contains("url=//cdn.example.org/x"), "{cdn}");
+        // MUT:redirect-uppercase-scheme — a case-folded external check is
+        // the twin of the webui stub writer's case-insensitive one; without
+        // it an upper-spelled URL became a garbage page name.
+        let upper =
+            std::fs::read_to_string(options.out.join("upper.html")).expect("upper jump page");
+        assert!(upper.contains("url=HTTPS://Elsewhere.Example/Y"), "{upper}");
 
         let anchored =
             std::fs::read_to_string(options.out.join("legacy/c.html")).expect("jump page");
@@ -3334,6 +3350,7 @@ mod tests {
                 {"from": "old/a.html", "to": "guides/b.html"},
                 {"from": "legacy/c.html", "to": "guides/b.html"},
                 {"from": "cdn.html", "to": "//cdn.example.org/x"},
+                {"from": "upper.html", "to": "HTTPS://Elsewhere.Example/Y"},
             ]),
             "{}",
             json["redirects"]
