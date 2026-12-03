@@ -386,7 +386,7 @@ describe("docsMain boot — live example cards", () => {
     expect(copyButton.getAttribute("aria-label")).toBe("Copy code");
     copyButton.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(writes).toEqual(['rsx! { Button { variant: ButtonVariant::Primary, "Primary" } }']);
+    expect(writes).toEqual(['rsx! {\n    Button { variant: ButtonVariant::Primary, "Primary" }\n}']);
     vi.unstubAllGlobals();
   });
 });

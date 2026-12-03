@@ -559,7 +559,7 @@ describe("live card copy and chrome", () => {
     expect(liveRawSource(c)).toBe("export default () => <p>hi</p>;");
     click(radio("Rust", c));
     await nextTick();
-    expect(liveRawSource(c)).toBe('rsx! { Button { variant: ButtonVariant::Primary, "Primary" } }');
+    expect(liveRawSource(c)).toBe('rsx! {\n    Button { variant: ButtonVariant::Primary, "Primary" }\n}');
   });
 
   it("localizes the copy control's name and the unavailable notice", async () => {

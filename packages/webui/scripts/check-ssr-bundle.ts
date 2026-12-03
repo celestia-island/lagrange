@@ -66,7 +66,7 @@ export function buttonPageHtml(key: string): string {
     '<h1 id="button">Button</h1><p>An example page.</p>'
     + liveCardHtml({ tsxKey: key })
     + "<p>Between the cards.</p>"
-    + liveCardHtml({ tsxKey: null, rustHtml: '<button class="hk-btn">Primary</button>', demoId: "40c87bf3a1fd738a" })
+    + liveCardHtml({ tsxKey: null, rustHtml: '<button class="hk-btn">Primary</button>' })
     + "<p>After the cards.</p>"
   );
 }
@@ -231,7 +231,7 @@ export function verifySite(out: string, expected: { key: string; injected: boole
       need(`${lang}/components/button.html: the no-JS fallback is kept whole`, anchors === 1 && html.includes(LIVE_TSX_FALLBACK) && !injected);
     }
     // The Rust-only card needs no injection.
-    need(`${lang}/components/button.html: the Rust-only card`, html.includes('data-live="40c87bf3a1fd738a"') && html.includes("hk-btn"));
+    need(`${lang}/components/button.html: the Rust-only card`, html.includes('data-live="7f096bcfabbb70bb"') && html.includes("hk-btn"));
   }
 
   // ── stubs ───────────────────────────────────────────────────────────

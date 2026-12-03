@@ -139,9 +139,7 @@ async function main(): Promise<void> {
         // pointing that at `LAGRANGE_DOCS_SRC` sends the operator rebuilding
         // the wrong thing (R9, 2026-12-03).
         if (err instanceof LiveDemoSsrError) {
-          const explain =
-            err.kind === "missing" ? `\n  ssr-docs: ${explainMissingDemo(err.tsxKey, manifest)}` : "";
-          throw new Error(`${err.message}${explain}`);
+          throw new Error(`${err.message}${explainLiveDemoError(err, manifest, explainMissingDemo)}`);
         }
         throw err;
       }

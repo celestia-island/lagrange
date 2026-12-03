@@ -111,12 +111,22 @@ export interface LiveCardOptions {
 export function liveCardHtml(opts: LiveCardOptions = {}): string {
   const tsxKey = opts.tsxKey === undefined ? HI_TSX_KEY : opts.tsxKey;
   const hasTsx = tsxKey !== null;
-  const hasRust = opts.rustHtml !== null;
+  // A rust side exists unless the caller opts it out (`rustHtml: null`).
+  // A rust-ONLY card (`tsxKey: null`) always has one — without a snapshot
+  // the engine renders the unavailable note inside the stage (render.rs:
+  // 545), which is the shape a real build of such a page produces.
+  const rustOnly = opts.tsxKey === null;
+  const hasRust = opts.rustHtml !== null || rustOnly;
 
   const active: "tsx" | "rust" = opts.active ?? (hasTsx ? "tsx" : "rust");
   const view = opts.view ?? "preview";
   const tsxSource = opts.tsxSource ?? "export default () => <p>hi</p>;";
-  const rustSource = opts.rustSource ?? 'rsx! { Button { variant: ButtonVariant::Primary, "Primary" } }';
+  // The SPEC's rust body, verbatim: the computed demo ids then equal the
+  // engine's for every shape (V1 paired / V3 rust-only), instead of hashing
+  // a single-line lookalike (R11, 2026-12-03: `80a8c75e…` ≠ V3).
+  const rustSource =
+    opts.rustSource
+    ?? 'rsx! {\n    Button { variant: ButtonVariant::Primary, "Primary" }\n}';
   // The default demo_id is COMPUTED, not a constant: the engine hashes the
   // pair, so a fixture that hard-codes one card's id on a different card
   // shape disagrees with every real registry (R10, 2026-12-03 — the paired
@@ -155,8 +165,13 @@ export function liveCardHtml(opts: LiveCardOptions = {}): string {
         opts.tsxStageHtml ?? `${liveAnchor(tsxKey!)}<div class="lg-live-fallback">${LIVE_TSX_FALLBACK}</div>`
       }</div>`
     : "";
+  const rustContent =
+    opts.rustHtml
+    ?? (opts.tsxKey === null
+      ? '<div class="lg-live-unavailable">Live preview unavailable for this example.</div>'
+      : '<button class="hk-btn">Primary</button>');
   const rustStage = hasRust
-    ? `<div class="lg-live-stage" data-lang-group="rust"${active === "rust" ? "" : HIDDEN}>${opts.rustHtml}</div>`
+    ? `<div class="lg-live-stage" data-lang-group="rust"${active === "rust" ? "" : HIDDEN}>${rustContent}</div>`
     : "";
   const source = (lang: "tsx" | "rust", code: string): string =>
     `<div class="lg-live-src" data-lang-group="${lang}"${HIDDEN}>${code}</div>`;
