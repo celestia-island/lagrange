@@ -32,11 +32,18 @@
 // agrees with them as shipped, so the page is right before any script runs.
 
 /** What a TSX stage holds before the docs shell mounts the component. */
+import { demoId } from "./live-hash.ts";
 export const LIVE_TSX_FALLBACK = "This example is rendered in the browser and needs JavaScript.";
 /** What a Rust stage holds when its snapshot could not be compiled. */
 export const LIVE_UNAVAILABLE = "Live preview unavailable for this example.";
 /** The V1 vector of SPEC §6 — a paired demo's `data-live`. */
 export const PAIRED_DEMO_ID = "3c385dc6dcf16ae2";
+/** SPEC §6 V2 — what the engine's demo_id is for a card with a TSX side and
+ *  no Rust side. The paired constant above is for the two-language card;
+ *  using it on a tsx-only card makes the fixture's `data-demo` disagree with
+ *  the engine's (R10, 2026-12-03), and a self-check manifest built from it
+ *  strict-fails against a real registry. */
+export const TSX_ONLY_DEMO_ID = "07256a06c2996d42";
 /** `tsxKey` of `export default () => <p>hi</p>;`. */
 export const HI_TSX_KEY = "bd2c999f818e038e";
 
@@ -105,10 +112,18 @@ export function liveCardHtml(opts: LiveCardOptions = {}): string {
   const tsxKey = opts.tsxKey === undefined ? HI_TSX_KEY : opts.tsxKey;
   const hasTsx = tsxKey !== null;
   const hasRust = opts.rustHtml !== null;
+
   const active: "tsx" | "rust" = opts.active ?? (hasTsx ? "tsx" : "rust");
   const view = opts.view ?? "preview";
   const tsxSource = opts.tsxSource ?? "export default () => <p>hi</p>;";
   const rustSource = opts.rustSource ?? 'rsx! { Button { variant: ButtonVariant::Primary, "Primary" } }';
+  // The default demo_id is COMPUTED, not a constant: the engine hashes the
+  // pair, so a fixture that hard-codes one card's id on a different card
+  // shape disagrees with every real registry (R10, 2026-12-03 — the paired
+  // constant sat on a tsx-only card, and a self-check manifest built from it
+  // strict-fails against a real registry). The named constants remain for
+  // callers that pin a SPEC vector.
+  const defaultDemoId = demoId(hasTsx ? tsxSource : null, hasRust ? rustSource : null);
 
   const languages = [hasTsx ? "tsx" : null, hasRust ? "rust" : null]
     .filter((lang): lang is string => lang !== null)
@@ -149,7 +164,7 @@ export function liveCardHtml(opts: LiveCardOptions = {}): string {
     `<pre class="lg-live-raw" data-lang-group="${lang}"${HIDDEN}>${escapeHtml(code)}</pre>`;
 
   return (
-    `<div class="lg-live" data-live="${opts.demoId ?? PAIRED_DEMO_ID}" data-live-active="${active}" data-live-langs="${languages}" data-view="${view}">`
+    `<div class="lg-live" data-live="${opts.demoId ?? defaultDemoId}" data-live-active="${active}" data-live-langs="${languages}" data-view="${view}">`
     + `<div class="lg-live-header">${language}<div class="lg-live-actions">${paneSwitch}${COPY_BUTTON}</div></div>`
     + `<div class="lg-live-preview" data-pane="preview"${view === "preview" ? "" : HIDDEN}>${tsxStage}${rustStage}</div>`
     + `<div class="lg-live-source" data-pane="source"${view === "source" ? "" : HIDDEN}>`

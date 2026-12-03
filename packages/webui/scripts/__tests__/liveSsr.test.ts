@@ -10,12 +10,15 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   LiveDemoSsrError,
+  explainLiveDemoError,
+  explainMissingDemo,
   fillLiveStages,
   injectLiveDemos,
   liveDemoAnchor,
   liveDemoAnchors,
   type DemoLoaders,
 } from "../demos/ssr-inject.ts";
+import { rustKey, tsxKey } from "../demos/live-hash";
 
 /** A demo that renders a labelled paragraph. */
 function demo(label: string): Component {
@@ -34,6 +37,8 @@ const BROKEN: Component = defineComponent({
   },
 });
 
+const TSX_SOURCE = "export default () => <p>hi</p>;";
+const RUST_SOURCE = 'rsx! { Button { variant: ButtonVariant::Primary, "Primary" } }';
 const KEY_A = "aaaaaaaaaaaaaaaa";
 const KEY_B = "bbbbbbbbbbbbbbbb";
 const KEY_X = "0123456789abcdef";
@@ -117,6 +122,41 @@ describe("fillLiveStages — the extent of one replacement", () => {
     );
     expect((err as Error).name).toBe("LiveDemoSsrError");
     expect((err as Error).message).toContain("not balanced");
+  });
+
+  // MUT:live-ssr-explain-gate — the advice routing (missing/load get the
+  // docs-tree comparison; render/unbounded name their own defect) lived in
+  // ssr-docs' orchestrator with no test its mutation could fail (R10,
+  // 2026-12-03: dropping the whole gate passed every other test).
+  describe("explainLiveDemoError", () => {
+    const MISSING_KEY = tsxKey(TSX_SOURCE);
+    const manifest = {
+      site: { title: "T", description: "d", logo: null, base: "", defaultLang: "en", langs: [{ code: "en", label: "E" }], buildStamp: "s", favicon: null },
+      pages: [],
+      navs: {},
+      demos: {
+        [rustKey(RUST_SOURCE)]: { tsx: TSX_SOURCE, rust: RUST_SOURCE, rustHtml: "<button />" },
+      },
+    } as unknown as Parameters<typeof explainLiveDemoError>[1];
+    const fail = (kind: Parameters<typeof explainLiveDemoError>[0]["kind"], key = MISSING_KEY): LiveDemoSsrError =>
+      new LiveDemoSsrError("en", "p.html", key, kind, "detail");
+
+    it("routes missing and load failures to the docs-tree comparison", () => {
+      for (const kind of ["missing", "load"] as const) {
+        const advice = explainLiveDemoError(fail(kind), manifest, explainMissingDemo);
+        expect(advice, kind).toContain("registry was built from a different docs tree");
+      }
+    });
+    it("lets render failures and unbounded stages name their own defect", () => {
+      for (const kind of ["render", "unbounded"] as const) {
+        expect(explainLiveDemoError(fail(kind), manifest, explainMissingDemo), kind).toBe("");
+      }
+    });
+    it("reports an unhashable manifest without pretending the registry is foreign", () => {
+      const empty = { ...manifest, demos: {} };
+      const advice = explainLiveDemoError(fail("missing"), empty, explainMissingDemo);
+      expect(advice).toContain("no example sources to compare against");
+    });
   });
 
   it("injectLiveDemos lenient: an unbounded stage keeps the fallback whole", async () => {

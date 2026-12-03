@@ -22,6 +22,8 @@
 import type { Component } from "vue";
 import { renderToString } from "vue/server-renderer";
 import { createDemoHost } from "../../src/docsShell/demoHost.ts";
+import type { Manifest } from "../../src/docsShell/template";
+import { tsxKey } from "./live-hash";
 
 export type DemoLoader = () => Promise<{ default: Component }>;
 export type DemoLoaders = Readonly<Record<string, DemoLoader>>;
@@ -48,7 +50,7 @@ export function liveDemoAnchors(html: string): string[] {
  *  stage or a render failure names its own defect, and pointing that at
  *  `LAGRANGE_DOCS_SRC` sends the operator rebuilding the wrong thing
  *  (R9, 2026-12-03). */
-export type LiveDemoErrorKind = "missing" | "unbounded" | "render";
+export type LiveDemoErrorKind = "missing" | "load" | "unbounded" | "render";
 
 export class LiveDemoSsrError extends Error {
   constructor(
@@ -61,6 +63,43 @@ export class LiveDemoSsrError extends Error {
     super(`ssr-docs: live example ${tsxKey} on ${lang}/${path} ${detail}`);
     this.name = "LiveDemoSsrError";
   }
+}
+
+/** The docs-tree comparison for a missing key: names whether the manifest's
+ *  own sources hash to the missing key (registry built elsewhere) or not
+ *  (the two scanners read different bytes). Lives here so the advice gate
+ *  below has an executable unit gate of its own (R10, 2026-12-03: the gate
+ *  had no test its mutation could fail). */
+export function explainMissingDemo(key: string, manifest: Manifest): string {
+  const sources = Object.entries(manifest.demos ?? {}).filter(([, demo]) => demo.tsx !== null);
+  for (const [rustKey, demo] of sources) {
+    const source = demo.tsx;
+    if (source !== null && tsxKey(source) === key) {
+      return (
+        `the manifest carries this example's source (rustKey ${rustKey}) and it hashes to the same key, `
+        + "so the registry was built from a different docs tree — rebuild with LAGRANGE_DOCS_SRC pointing at THIS site's docs"
+      );
+    }
+  }
+  return sources.length === 0
+    ? "the manifest carries no example sources to compare against (examples without a Rust twin are not listed there)"
+    : "no example source in the manifest hashes to this key — the engine and build:demos read different bytes for this fence";
+}
+
+/**
+ * The advice a strict `LiveDemoSsrError` should carry BEYOND its own
+ * message. Only a missing key wants the docs-tree comparison; a load
+ * failure wants it too (the manifest hash either indicts the registry's
+ * tree or clears it); an unbounded stage and a render failure name their
+ * own defect (R10, 2026-12-03: the first cut stripped the advice from load
+ * failures, and nothing anywhere tested this gate — a whole-branch
+ * mutation passed every other test).
+ */
+export function explainLiveDemoError(err: LiveDemoSsrError, manifest: Manifest, explainMissing: (key: string, manifest: Manifest) => string): string {
+  if (err.kind === "missing" || err.kind === "load") {
+    return `\n  ${explainMissing(err.tsxKey, manifest)}`;
+  }
+  return "";
 }
 
 /** Replace every occurrence of the anchor — plus the fallback copy that
@@ -240,9 +279,9 @@ export async function injectLiveDemos(opts: InjectLiveDemosOptions): Promise<Inj
       demo = (await loader()).default;
     } catch (err) {
       const detail = `failed to render (${describe(err)})`;
-      if (!lenient) throw new LiveDemoSsrError(lang, path, key, "render", detail);
+      if (!lenient) throw new LiveDemoSsrError(lang, path, key, "load", detail);
       kept.push(key);
-      warn(`ssr-docs: ${where}: demo ${key} failed to render — keeping its no-JS fallback (${detail})`);
+      warn(`ssr-docs: ${where}: demo ${key} failed to load — keeping its no-JS fallback (${detail})`);
       continue;
     }
     if (typeof demo !== "function" && (typeof demo !== "object" || demo === null)) {

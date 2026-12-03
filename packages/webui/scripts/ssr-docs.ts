@@ -49,7 +49,12 @@ import {
   type Manifest,
 } from "../src/docsShell/template";
 import { tsxKey } from "./demos/live-hash.ts";
-import { LiveDemoSsrError, injectLiveDemos } from "./demos/ssr-inject.ts";
+import {
+  explainLiveDemoError,
+  explainMissingDemo,
+  LiveDemoSsrError,
+  injectLiveDemos,
+} from "./demos/ssr-inject.ts";
 
 function parseArgs(): { manifest: string; out: string; clientDir: string } {
   const args = process.argv.slice(2);
@@ -76,21 +81,6 @@ const warn = (line: string): void => {
  *  was built from somewhere else; when none does, the two scanners read
  *  different bytes for that fence — the one failure the whole parity port
  *  (`demos/markdown-fences.ts`) exists to prevent, so say so by name. */
-function explainMissingDemo(key: string, manifest: Manifest): string {
-  const sources = Object.entries(manifest.demos ?? {}).filter(([, demo]) => demo.tsx !== null);
-  for (const [rustKey, demo] of sources) {
-    const source = demo.tsx;
-    if (source !== null && tsxKey(source) === key) {
-      return (
-        `the manifest carries this example's source (rustKey ${rustKey}) and it hashes to the same key, `
-        + "so the registry was built from a different docs tree — rebuild with LAGRANGE_DOCS_SRC pointing at THIS site's docs"
-      );
-    }
-  }
-  return sources.length === 0
-    ? "the manifest carries no example sources to compare against (examples without a Rust twin are not listed there)"
-    : "no example source in the manifest hashes to this key — the engine and build:demos read different bytes for this fence";
-}
 
 /** Read the vite client manifest and pick the docs entry (the pure
  * selection + prefix-strip lives in template.ts so it has a unit gate). */
