@@ -228,9 +228,17 @@ export const SEAM_PAGE = [
 /** `SEAM_PAGE` as a CRLF file with a BOM — the same examples, other bytes. */
 export const SEAM_PAGE_CRLF = `\uFEFF${SEAM_PAGE.replace(/\n/g, "\r\n")}`;
 
-/** The `tsxKey`s a page's markup carries, in document order, repeats kept. */
+/** The `tsxKey`s a page's markup carries, in document order, repeats kept.
+ *
+ *  The legacy lane embeds the page a SECOND time — the hydration payload
+ *  (`window.__LAGRANGE_PAGE__`) carries the same HTML inside a `<script>`
+ *  JSON string, anchors included. Those are not markup: strip script blocks
+ *  before counting, or every anchor doubles and the seam report lies (the
+ *  first real run, 2026-12-03, "DIFFER"ed exactly this way — the manifest
+ *  half, which parses JSON, was right all along). */
 export function anchorKeys(html: string): string[] {
-  return [...html.matchAll(/<!--lg-live-tsx:([0-9a-f]{16})-->/g)].map((match) => match[1]!);
+  const markup = html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/g, "");
+  return [...markup.matchAll(/<!--lg-live-tsx:([0-9a-f]{16})-->/g)].map((match) => match[1]!);
 }
 
 /** The `tsxKey`s the Node scanner derives from the same markdown. */
