@@ -127,7 +127,11 @@ impl LayoutConfig {
         if self.sidebar_expand == "auto" {
             "auto"
         } else {
-            if self.sidebar_expand != "all" {
+            // An EMPTY value is the derived-default shape (a `LayoutConfig`
+            // built programmatically, not from a file) — the same `all` the
+            // serde default picks, said silently: a warning here would fire
+            // in every programmatic construction, not at a typo in a file.
+            if self.sidebar_expand != "all" && !self.sidebar_expand.is_empty() {
                 tracing::warn!(
                     "`[layout] sidebar_expand = {:?}` is not `all` or `auto` — using `all`",
                     self.sidebar_expand
@@ -715,6 +719,13 @@ archive_dir = "comments"
                 .unwrap();
         assert_eq!(cfg.site.title.as_deref(), Some("Kept"));
         assert_eq!(cfg.layout.sidebar_policy(), "all");
+
+        // The derived-default shape (`""`, a `LayoutConfig` built
+        // programmatically) resolves to the same `all`. (Its silence is not
+        // assertable here — a tracing warning changes no return value; the
+        // `is_empty` guard beside the warn is what keeps it quiet.)
+        let cfg = LayoutConfig::default();
+        assert_eq!(cfg.sidebar_policy(), "all");
     }
 
     #[test]
