@@ -103,3 +103,7 @@ minimumReleaseAgeExclude:
   # upstream — the docs shell consumes hikari's runtime pipeline (install
   # + navigateTo) and holds no router of its own (lagrange #225).
   - '@celestia-island/hikari@0.55.525'
+  # Same-day pickup (2026-12-03): a theme switch keeps the input's own ink —
+  # the autofill freeze no longer paints black text on the themed field
+  # (hikari#1695, shipped in 0.55.530 / hikari#1697).
+  - '@celestia-island/hikari@0.55.530'
