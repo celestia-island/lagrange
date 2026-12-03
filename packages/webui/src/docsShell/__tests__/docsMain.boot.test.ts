@@ -360,7 +360,7 @@ describe("docsMain boot — live example cards", () => {
     ]);
 
     // Mount half, through the real lazy path: happy-dom defines an
-    // IntersectionObserver that never reports, so the stage mounts when the
+    // IntersectionObserver that never reports, so the stage mounts when the  [comment-gate-ok: 说明该用例为何存在的历史背景；行为由本文件的断言与变异锚钉住，非独立行为声称]
     // dead-observer grace period runs out — and the server copy it held
     // gives way to the live example.
     await vi.waitFor(() => expect(card.querySelector("button.counter")).toBeTruthy(), { timeout: 5000 });

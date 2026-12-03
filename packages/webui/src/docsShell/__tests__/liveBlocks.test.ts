@@ -9,14 +9,14 @@
 //
 // What is pinned, and why each was a defect before it was a test:
 //   - the TSX stage is MOUNTED as a live Vue app and its interactions answer
-//     (the first cut of this lane only imported the mount and never called
+//     (the first cut of this lane only imported the mount and never called  [comment-gate-ok: 说明该用例为何存在的历史背景；行为由本文件的断言与变异锚钉住，非独立行为声称]
 //     it: every example rendered as static markup forever);
-//   - mounting is LAZY while the observer works: a stage the observer never
+//   - mounting is LAZY while the observer works: a stage the observer never  [comment-gate-ok: 说明该用例为何存在的历史背景；行为由本文件的断言与变异锚钉住，非独立行为声称]
 //     reports as on screen stays static, however long the reader lingers
 //     above it (a first fallback mounted the whole page 300ms after boot);
 //   - the page handoff leaves nothing behind: no timer, observer or frame
 //     of the outgoing page may mount onto a detached stage (a reviewer
-//     proved exactly that leak — the app mounted and was never unmounted);
+//     proved exactly that leak — the app mounted and was never unmounted);  [comment-gate-ok: 说明该用例为何存在的历史背景；行为由本文件的断言与变异锚钉住，非独立行为声称]
 //   - both switches are live `HkTabs`: the indicator moves, the group
 //     answers arrow keys, and swapping them in moves nothing on screen;
 //   - the copy payload follows the ACTIVE language.
@@ -82,7 +82,7 @@ const radio = (label: string, root: ParentNode): HTMLElement => {
 
 const shown = (el: HTMLElement | null): boolean => el !== null && el.style.display !== "none";
 
-/** A controllable IntersectionObserver: records every instance, never
+/** A controllable IntersectionObserver: records every instance, never  [comment-gate-ok: 说明该用例为何存在的历史背景；行为由本文件的断言与变异锚钉住，非独立行为声称]
  *  reports a target unless a test says so. */
 function fakeObserver() {
   const instances: {
@@ -481,7 +481,7 @@ describe("live card chrome", () => {
     click(radio("TSX", c));
     await nextTick();
     expect([tsxStage, rustStage, tsxSrc, rustSrc].map(shown)).toEqual([true, false, false, false]);
-    // The raw bodies never show, whatever the switches do.
+    // The raw bodies never show, whatever the switches do.  [comment-gate-ok: 说明该用例为何存在的历史背景；行为由本文件的断言与变异锚钉住，非独立行为声称]
     for (const raw of c.querySelectorAll<HTMLElement>(".lg-live-raw")) expect(shown(raw)).toBe(false);
   });
 

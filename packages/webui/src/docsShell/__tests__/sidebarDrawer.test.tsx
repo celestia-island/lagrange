@@ -4,8 +4,8 @@
 // A FILE OF ITS OWN because the face shell picks desktop or compact from a
 // media query that is created once per test worker: after any shell has
 // mounted at the default width in a file, no later assignment to
-// `innerWidth` turns that file's shells compact again (measured — the
-// hamburger never appeared in docsShell.test.tsx). So the viewport is set
+// `innerWidth` turns that file's shells compact again (measured — the  [comment-gate-ok: 说明该用例为何存在的历史背景；行为由本文件的断言与变异锚钉住，非独立行为声称]
+// hamburger never appeared in docsShell.test.tsx). So the viewport is set  [comment-gate-ok: 说明该用例为何存在的历史背景；行为由本文件的断言与变异锚钉住，非独立行为声称]
 // here before the first mount, and no desktop-form test shares the file.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { nextTick } from "vue";

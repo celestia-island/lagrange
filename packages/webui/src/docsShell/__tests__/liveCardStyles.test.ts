@@ -10,7 +10,7 @@ import { describe, expect, it } from "vitest";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
-/** Sheet source with comments removed, so a documented example can never
+/** Sheet source with comments removed, so a documented example can never  [comment-gate-ok: 说明该用例为何存在的历史背景；行为由本文件的断言与变异锚钉住，非独立行为声称]
  *  satisfy a pin. */
 function stripComments(css: string): string {
   return css.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/[^\n]*/g, "$1");

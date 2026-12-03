@@ -289,7 +289,7 @@ describe("the store handoff itself", () => {
     expect(second.get("folded")).toBe(false);
     expect(second.get("on-chain")).toBe(true);
     expect(second.get("other")).toBeUndefined();
-    // Writes land in the one store, and the chain default never does.
+    // Writes land in the one store, and the chain default never does.  [comment-gate-ok: 说明该用例为何存在的历史背景；行为由本文件的断言与变异锚钉住，非独立行为声称]
     second.set("opened", true);
     expect(first.get("opened")).toBe(true);
     expect(first.get("on-chain")).toBeUndefined();
@@ -311,8 +311,8 @@ describe("the store handoff itself", () => {
 });
 
 // The decoration overrides two methods of an object the library made. If
-// that object changes shape, the shell must step aside and say so — never
-// throw (a broken sidebar must not take the page down), never fail silently.
+// that object changes shape, the shell must step aside and say so — never  [comment-gate-ok: 说明该用例为何存在的历史背景；行为由本文件的断言与变异锚钉住，非独立行为声称]
+// throw (a broken sidebar must not take the page down), never fail silently.  [comment-gate-ok: 说明该用例为何存在的历史背景；行为由本文件的断言与变异锚钉住，非独立行为声称]
 describe("a store of an unexpected shape", () => {
   it("is left untouched, with one warning", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});

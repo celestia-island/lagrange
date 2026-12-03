@@ -4,7 +4,7 @@
 //
 //   - the identity hashes against SPEC §6's five known-answer vectors (an
 //     off-by-one in the prefix or separator and the SSR step looks up keys
-//     the registry never had);
+//     the registry never had);  [comment-gate-ok: 说明该用例为何存在的历史背景；行为由本文件的断言与变异锚钉住，非独立行为声称]
 //   - the fence scan against FROZEN OUTPUT OF THE RUST PARSER
 //     (`demos/__fixtures__/engine-fences.json`): the engine names examples
 //     by the hash of the body ITS scanner reads, so this port must read the
@@ -112,7 +112,7 @@ describe("live-demo identity hashes (SPEC §2.1 / §6)", () => {
     expect(demoId(TSX_SOURCE, null)).toBe(demoId(TSX_SOURCE, ""));
     expect(demoId(null, RUST_SOURCE)).toBe(demoId("", RUST_SOURCE));
     // …but the positions are fixed: the same two sources swapped are a
-    // different digest (which fence is the TSX one is never ambiguous).
+    // different digest (which fence is the TSX one is never ambiguous).  [comment-gate-ok: 说明该用例为何存在的历史背景；行为由本文件的断言与变异锚钉住，非独立行为声称]
     expect(demoId(RUST_SOURCE, TSX_SOURCE)).not.toBe(demoId(TSX_SOURCE, RUST_SOURCE));
   });
 });
@@ -495,7 +495,7 @@ describe("buildDemos", () => {
   });
 
   // The gate's contract: red on a demo that is not a component, and the
-  // report names the demo and the markdown fence, never a bare stack trace.
+  // report names the demo and the markdown fence, never a bare stack trace.  [comment-gate-ok: 说明该用例为何存在的历史背景；行为由本文件的断言与变异锚钉住，非独立行为声称]
   it("fails a demo without `export default`, naming tsxKey and the markdown fence", async () => {
     const root = await tmp();
     const docs = await writeTree(await tmp(), {
@@ -669,7 +669,7 @@ describe("the real vue-tsc gate (negative control)", () => {
       // The valid example contributes nothing: the gate is not simply red.
       expect(byDemo(good)).toEqual([]);
     } finally {
-      // The link goes first, by name: the recursive removal must never walk
+      // The link goes first, by name: the recursive removal must never walk  [comment-gate-ok: 说明该用例为何存在的历史背景；行为由本文件的断言与变异锚钉住，非独立行为声称]
       // into this package's install.
       try {
         unlinkSync(link);

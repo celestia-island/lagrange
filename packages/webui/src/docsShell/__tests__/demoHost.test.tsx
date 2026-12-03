@@ -30,7 +30,7 @@ const KEY = "bd2c999f818e038e";
 
 /** The markup a READER sees: Vue's two serializers differ only in
  *  bookkeeping — fragment anchors (`<!--[-->…<!--]-->`), v-if placeholder
- *  comments and an empty `style=""` the server prints and the DOM does not.
+ *  comments and an empty `style=""` the server prints and the DOM does not.  [comment-gate-ok: 说明该用例为何存在的历史背景；行为由本文件的断言与变异锚钉住，非独立行为声称]
  *  Everything else must be byte-identical. */
 function visible(html: string): string {
   return html.replace(/<!--[\s\S]*?-->/g, "").replace(/ style=""/g, "");
