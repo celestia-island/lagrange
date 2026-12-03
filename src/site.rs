@@ -2014,6 +2014,10 @@ fn walk_md_inner(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
 /// plain link for a reader whose browser ignores the refresh. A `from` that is
 /// a real page is NOT written: the page wins, and the collision is said aloud
 /// (it is almost always a redirect left in place after the page came back).
+///
+/// Returns the table for the manifest — which is why it is called BEFORE the
+/// manifest is written: a table refused here fails the build outright, so a
+/// half-checked table never reaches the webui lane either.
 fn write_redirects(
     out: &Path,
     redirects: &[crate::config::RedirectConfig],

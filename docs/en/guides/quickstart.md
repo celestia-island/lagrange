@@ -43,10 +43,11 @@ Section titles in `SUMMARY.md` may carry a sidebar icon: `## Buttons {icon=point
 (a lucide icon name, or a URL). A page's own icon is its frontmatter `icon`.
 Entries whose page is missing in one language link to the default language's
 page, and `[[redirects]]` in `lagrange.toml` (`from` / `to`, language-relative
-paths) emits redirect stubs for moved pages: a meta-refresh jump page on the
-legacy lane, and a language-negotiated stub on the webui lane (the manifest
-carries the table to the SSR step). A table whose target is neither a page nor
-another redirect, or that leads back into itself, fails the build.
+paths) emits redirect stubs for moved pages: this crate writes a meta-refresh
+jump page on the legacy lane and carries the table in the manifest; the webui
+lane's SSR step (the hikari shell) turns that table into language-negotiated
+stubs. A table whose target is neither a page nor another redirect, or that
+leads back into itself, fails the build.
 
 ## Directory layout
 

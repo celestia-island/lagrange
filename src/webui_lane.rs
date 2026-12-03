@@ -121,8 +121,8 @@ pub struct ManifestPage {
 /// The manifest is the Rust→TS contract `scripts/ssr-docs.ts` parses:
 /// field names are camelCase (`defaultLang`, `buildStamp`) — the TS side
 /// declares the same shape, and the serialization test pins the casing
-/// (a snake_case regression silently breaks redirects + the footer
-/// stamp; review round 2 of PR #119).
+/// (a snake_case regression silently breaks the language stubs and the
+/// footer stamp; review round 2 of PR #119).
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ManifestSite {
