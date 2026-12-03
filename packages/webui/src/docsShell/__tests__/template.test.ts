@@ -363,6 +363,25 @@ describe("configured redirects", () => {
     expect(stubs[0]!.html).not.toContain("/repo/zh-Hans/old/real.html");
   });
 
+  // MUT: M-red-same-base — a redirect's destination must be built by the
+  // SAME formula as every ordinary page's flat→language stub. A reader of
+  // the source took `${base}/${lang}/${to}` for a doubled base on a
+  // sub-path site (R3 of the engine PR, 2026-12-03); this pins that `base`
+  // here is exactly the site's own sub-path prefix, once — the form the
+  // deployed sub-path sites already serve for every page.
+  it("builds a redirect's destination exactly like an ordinary page's stub, base included once", () => {
+    const subPath = {
+      ...manifest,
+      site: { ...manifest.site, base: "/docs" },
+      redirects: [{ from: "old/a.html", to: "components/button.html" }],
+    };
+    const page = buildRedirectTargets(subPath, "components/button.html").find((l) => l.code === "en")!.url;
+    const { stubs } = redirectStubs(subPath);
+    expect(page).toBe("/docs/en/components/button.html");
+    expect(stubs[0]!.html).toContain(`"${page}"`);
+    expect(stubs[0]!.html).not.toContain("/docs/docs/");
+  });
+
   it("accepts a leading slash and normalizes it away", () => {
     const { stubs } = only([
       { from: "/components/layer1/button.html", to: "/components/button.html" },
