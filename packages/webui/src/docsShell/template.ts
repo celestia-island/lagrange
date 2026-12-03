@@ -369,14 +369,17 @@ export function redirectStubs(manifest: Manifest): {
       skipped.push({ from: redirect.from, to: redirect.to, reason: "a real page has this path" });
       continue;
     }
-    if (/^https?:\/\//i.test(target)) {
-      // An off-site target: one URL, no negotiation (an empty map makes the
-      // stub land on its default for every visitor).
+    // Off-site targets: one URL, no negotiation (an empty map makes the
+    // stub land on its default for every visitor). Protocol-relative
+    // (`//host/x`) counts — the ENGINE declares it external too
+    // (`normalize_redirect_target`), and treating it as a site path here
+    // rewrote it into `/en/cdn.example.org/x` (R6, 2026-12-03).
+    if (/^(https?:)?\/\//i.test(target)) {
       stubs.push({ path: from, html: redirectStub({ defaultUrl: target, langUrls: [] }) });
       continue;
     }
     if (!to) {
-      skipped.push({ from: redirect.from, to: redirect.to, reason: "to is not a language-relative path or an http(s) URL" });
+      skipped.push({ from: redirect.from, to: redirect.to, reason: "to is not a language-relative path or a URL" });
       continue;
     }
     let langUrls = buildRedirectTargets(manifest, to);

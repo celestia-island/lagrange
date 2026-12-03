@@ -382,6 +382,18 @@ describe("configured redirects", () => {
     expect(stubs[0]!.html).not.toContain("/docs/docs/");
   });
 
+  // MUT: M-red-protocol-relative — the engine declares `//host/x` external
+  // (`normalize_redirect_target`), so the stub must send the reader THERE,
+  // not rewrite the authority into a site path under the default language
+  // (R6, 2026-12-03: `/en/cdn.example.org/x`).
+  it("treats a protocol-relative target as off-site, like the engine does", () => {
+    const { stubs, skipped } = only([{ from: "old/cdn.html", to: "//cdn.example.org/x" }]);
+    expect(stubs.map((entry) => entry.path)).toEqual(["old/cdn.html"]);
+    expect(stubs[0]!.html).toContain("url=//cdn.example.org/x");
+    expect(stubs[0]!.html).not.toContain("/en/cdn.example.org");
+    expect(skipped).toEqual([]);
+  });
+
   it("accepts a leading slash and normalizes it away", () => {
     const { stubs } = only([
       { from: "/components/layer1/button.html", to: "/components/button.html" },
@@ -403,8 +415,8 @@ describe("configured redirects", () => {
       "from is not a language-relative path",
       "from is not a language-relative path",
       "from is not a language-relative path",
-      "to is not a language-relative path or an http(s) URL",
-      "to is not a language-relative path or an http(s) URL",
+      "to is not a language-relative path or a URL",
+      "to is not a language-relative path or a URL",
     ]);
   });
 
