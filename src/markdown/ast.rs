@@ -74,9 +74,16 @@ pub enum Block {
     Paragraph(Vec<Inline>),
     /// A fenced (` ``` `) code block.
     CodeBlock { lang: Option<String>, code: String },
-    /// A ```` ```hikari ```` code block — a live hikari component snippet.
-    /// At build time lagrange compiles and executes this `rsx!{...}` expression
-    /// to produce rendered HTML, displayed in a preview/source-toggle card.
+    /// A hikari live-demo fence — ```` ```hikari tsx ```` / ```` ```hikari rust ````
+    /// (plus the bare ```` ```hikari ```` and `hikari:tsx` / `hikari:rust`
+    /// spellings). `source` is the fence body, `trim_end()`ed and otherwise
+    /// verbatim; `lang` is the label the fence carried (`None` for the bare
+    /// form, which is Rust). The body is NOT a complete program: at build
+    /// time lagrange wraps a Rust body in a fixed `main` and compiles and
+    /// executes it for a static preview; a TSX body is hydrated by the docs
+    /// shell. Two adjacent fences of different languages are one demo card
+    /// (`crate::live` owns that pairing); rendering shows a
+    /// preview/source-toggle card either way.
     LiveComponent {
         source: String,
         lang: Option<String>,

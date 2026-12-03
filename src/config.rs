@@ -24,11 +24,16 @@ pub struct Config {
     /// Theme customisation (colour overrides for code blocks, etc.).
     #[serde(default)]
     pub theme: ThemeConfig,
-    /// Live preview server configuration (`[live]` in `lagrange.toml`).
-    /// When set, TSX blocks render as iframes pointing to this URL.
-    /// Rust blocks continue to use compile-time rendering.
+    /// Legacy live-preview setting (`[live]` in `lagrange.toml`). Nothing
+    /// reads it any more — a `hikari tsx` demo is mounted by the docs shell,
+    /// not loaded from a preview server — but it stays parsed so an older
+    /// site's config keeps loading whole (a rejected key would reset the
+    /// entire file to defaults).
     #[serde(default)]
     pub live: LiveConfig,
+    /// Page redirects (`[[redirects]]` in `lagrange.toml`), applied in order.
+    #[serde(default)]
+    pub redirects: Vec<RedirectConfig>,
     /// Dev-server MCP surface configuration (`[mcp]` in `lagrange.toml`),
     /// consumed by `lagrange dev --mcp`.
     #[serde(default)]
@@ -55,15 +60,24 @@ pub struct McpConfig {
     pub write_paths: Vec<String>,
 }
 
-/// Live preview server configuration (`[live]` in `lagrange.toml`).
+/// Legacy `[live]` block. See [`Config::live`].
 #[derive(Deserialize, Default)]
 pub struct LiveConfig {
-    /// Base URL of the hikari dev server for TSX component previews.
-    /// Example: `"http://localhost:5173/demo"` — iframes will load
-    /// `{url}/?component=Button&variant=primary&...`.
-    /// Leave empty to show placeholder text instead.
+    /// Unused. Formerly the base URL of a dev server whose pages were shown
+    /// in an iframe for `hikari:tsx` fences.
     #[serde(default)]
     pub preview_url: Option<String>,
+}
+
+/// One `[[redirects]]` row: a page path that moved.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct RedirectConfig {
+    /// Language-relative page path that is no longer served, e.g.
+    /// `components/layer1/button.html`.
+    pub from: String,
+    /// Where it lives now — a language-relative page path, or an absolute
+    /// URL for a page that left the site.
+    pub to: String,
 }
 
 /// Layout behaviour configuration (`[layout]` in `lagrange.toml`).
@@ -88,10 +102,48 @@ pub struct LayoutConfig {
     /// padding keep their built-in defaults. Works in both sidebar and
     /// hero layout modes.
     pub content_padding: Option<String>,
+    /// How the docs sidebar opens by default: `all` (every group expanded —
+    /// the behavior every site had before the key existed) or `auto` (only
+    /// the chain of groups that holds the current page). Parsed as a plain
+    /// string on purpose: an unknown value falls back to `all` with a
+    /// warning instead of failing the whole file, which would silently reset
+    /// every other setting to its default.
+    #[serde(default = "default_sidebar_expand")]
+    pub sidebar_expand: String,
 }
 
 fn default_layout_mode() -> String {
     "sidebar".to_string()
+}
+
+fn default_sidebar_expand() -> String {
+    "all".to_string()
+}
+
+impl LayoutConfig {
+    /// The sidebar policy the docs shell understands, whatever the file
+    /// said. Anything but `auto` is `all`, and a typo is said aloud once.
+    pub fn sidebar_policy(&self) -> &'static str {
+        if self.sidebar_expand == "auto" {
+            "auto"
+        } else {
+            // An EMPTY value is the derived-default shape — nothing in this
+            // crate builds `LayoutConfig` programmatically, but it is a
+            // published library, and a consumer that does gets the same
+            // `all` the serde default picks, said silently: only a value
+            // read from a file can be a typo. The guard is load-bearing in
+            // the other direction too: a site whose toml has NO `[layout]`
+            // table yields "" through the derived default, and the warning
+            // would fire on every ordinary build without it.
+            if self.sidebar_expand != "all" && !self.sidebar_expand.is_empty() {
+                tracing::warn!(
+                    "`[layout] sidebar_expand = {:?}` is not `all` or `auto` — using `all`",
+                    self.sidebar_expand
+                );
+            }
+            "all"
+        }
+    }
 }
 
 /// Theme colour overrides (`[theme]` in `lagrange.toml`).
@@ -651,6 +703,91 @@ archive_dir = "comments"
         let cfg: Config = toml::from_str(toml).unwrap();
         assert_eq!(cfg.comments.mode, CommentMode::StaticJson);
         assert_eq!(cfg.comments.archive_dir, "comments");
+    }
+
+    #[test]
+    fn sidebar_expand_defaults_to_all_and_accepts_auto() {
+        // Absent key = the behavior every site had before it existed.
+        let cfg: Config = toml::from_str("[site]\ntitle = \"T\"\n").unwrap();
+        assert_eq!(cfg.layout.sidebar_policy(), "all");
+
+        let cfg: Config = toml::from_str("[layout]\nsidebar_expand = \"auto\"\n").unwrap();
+        assert_eq!(cfg.layout.sidebar_policy(), "auto");
+
+        let cfg: Config = toml::from_str("[layout]\nsidebar_expand = \"all\"\n").unwrap();
+        assert_eq!(cfg.layout.sidebar_policy(), "all");
+
+        // A typo must not take the rest of the file down with it.
+        let cfg: Config =
+            toml::from_str("[site]\ntitle = \"Kept\"\n[layout]\nsidebar_expand = \"some\"\n")
+                .unwrap();
+        assert_eq!(cfg.site.title.as_deref(), Some("Kept"));
+        assert_eq!(cfg.layout.sidebar_policy(), "all");
+
+        // An empty value arrives BOTH ways: as the derived-default shape
+        // (nothing in this crate builds one programmatically, but library
+        // consumers can) and from a toml that spells it. A blank value and a
+        // near-miss fall back the same way. (Silence is not assertable here
+        // — a tracing warning changes no return value; the `is_empty` guard
+        // beside the warn is what keeps the empty cases quiet.)
+        for value in ["", " ", "Autoo"] {
+            let cfg: Config = toml::from_str(&format!(
+                "[site]\ntitle = \"T\"\n[layout]\nsidebar_expand = \"{value}\"\n"
+            ))
+            .unwrap();
+            assert_eq!(cfg.layout.sidebar_policy(), "all", "value {value:?}");
+        }
+        let cfg = LayoutConfig::default();
+        assert_eq!(cfg.sidebar_policy(), "all");
+    }
+
+    #[test]
+    fn parses_redirects_in_order() {
+        let toml = r#"
+[[redirects]]
+from = "components/layer1/button.html"
+to = "components/button.html"
+
+[[redirects]]
+from = "old/intro.md"
+to = "https://example.com/moved"
+"#;
+        let cfg: Config = toml::from_str(toml).unwrap();
+        assert_eq!(
+            cfg.redirects,
+            vec![
+                RedirectConfig {
+                    from: "components/layer1/button.html".to_string(),
+                    to: "components/button.html".to_string(),
+                },
+                RedirectConfig {
+                    from: "old/intro.md".to_string(),
+                    to: "https://example.com/moved".to_string(),
+                },
+            ]
+        );
+    }
+
+    /// A redirect row is only useful with both ends. A half-written one must
+    /// be a configuration error, not a silently ignored entry.
+    #[test]
+    fn a_redirect_row_needs_both_ends() {
+        assert!(toml::from_str::<Config>("[[redirects]]\nfrom = \"a.html\"\n").is_err());
+        assert!(toml::from_str::<Config>("[[redirects]]\nto = \"a.html\"\n").is_err());
+        // Sites without the table keep parsing, with none.
+        let cfg: Config = toml::from_str("[site]\ntitle = \"T\"\n").unwrap();
+        assert!(cfg.redirects.is_empty());
+    }
+
+    #[test]
+    fn a_legacy_live_block_still_parses() {
+        // `[live] preview_url` predates the two-language demo card. Nothing
+        // reads it, but rejecting it would reset the whole file to defaults.
+        let cfg: Config =
+            toml::from_str("[site]\ntitle = \"T\"\n[live]\npreview_url = \"http://x:5173/demo\"\n")
+                .unwrap();
+        assert_eq!(cfg.site.title.as_deref(), Some("T"));
+        assert_eq!(cfg.live.preview_url.as_deref(), Some("http://x:5173/demo"));
     }
 
     #[test]

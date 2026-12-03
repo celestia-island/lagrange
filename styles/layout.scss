@@ -457,60 +457,72 @@ a {
     ul, ol { padding-left: 1.5rem; }
 }
 
-.lg-live-block {
-    margin: 1.5rem 0;
+/* Live demo cards (```hikari tsx / ```hikari rust) — the diagram card's
+ * chrome: header with the language on the left and the Preview | Source
+ * switch plus copy on the right, a preview stage, and the highlighted
+ * source one toggle away. The renderer hides every inactive pane with an
+ * INLINE style, so these rules only shape what is on show; a reader without
+ * JavaScript sees exactly one preview. */
+.lg-live {
     border: 1px solid var(--border);
     border-radius: var(--radius);
     overflow: hidden;
-}
-.lg-live-langs {
-    display: flex;
-    gap: 0;
-    border-bottom: 1px solid var(--border);
-    background: var(--bg-subtle);
-}
-.lg-live-lang {
-    padding: 0.3rem 0.8rem;
-    border: none;
-    background: transparent;
-    color: var(--fg-sec);
-    font-size: 0.7rem;
-    font-weight: 600;
-    cursor: pointer;
-    transition: color 0.15s;
-    &:hover { color: var(--fg); }
-    &.active {
-        color: var(--accent);
-        border-bottom: 2px solid var(--accent);
-    }
-}
-.lg-live-tabs {
-    display: flex;
-    gap: 0;
-    border-bottom: 1px solid var(--border);
-    background: var(--code-bg);
-}
-.lg-live-tab {
-    padding: 0.4rem 1rem;
-    border: none;
-    background: transparent;
-    color: var(--fg-sec);
-    font-size: 0.8rem;
-    cursor: pointer;
-    border-bottom: 2px solid transparent;
-    transition: color 0.15s, border-color 0.15s;
-    &:hover { color: var(--fg); }
-    &.active {
-        color: var(--accent);
-        border-bottom-color: var(--accent);
-    }
-}
-.lg-live-preview {
-    padding: 0;
+    margin: 1.5rem 0;
     background: var(--bg);
 }
-.lg-live-preview-inner {
+
+.lg-live-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    /* two segmented controls and a button do not fit a phone in one row */
+    flex-wrap: wrap;
+    gap: 0.5rem 0.75rem;
+    padding: 0.75rem 1rem;
+    background: var(--bg-subtle);
+    border-bottom: 1px solid var(--border);
+}
+
+.lg-live-lang {
+    font-size: 0.7rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--accent);
+}
+
+.lg-live-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin-left: auto;
+}
+
+.lg-live-stage {
     padding: 1rem;
+}
+
+/* A TSX stage before the docs shell mounts it (and without JavaScript). */
+.lg-live-fallback {
+    color: var(--fg-sec);
+    font-size: 0.85rem;
+}
+
+/* A Rust stage whose example did not compile, on a build that was not
+ * strict about it. */
+.lg-live-unavailable {
+    padding: 0.6rem 0.85rem;
+    background: var(--accent-bg);
+    border: 1px solid var(--accent);
+    border-radius: var(--radius);
+    color: var(--accent);
+    font-size: 0.85rem;
+}
+
+.lg-live-source {
+    border-top: 0;
+
+    .hk-code-highlight { margin: 0; }
 }
 
 .hi-card {
@@ -541,11 +553,13 @@ a {
     }
 }
 
-.lg-live-block {
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    overflow: hidden;
-    margin: 1.5rem 0;
+/* A SUMMARY group heading's icon suffix, when it is a URL, as drawn by the
+ * legacy sidebar (a lucide name needs the docs shell's icon set). */
+.lg-nav-icon {
+    width: 16px;
+    height: 16px;
+    margin-right: 0.4rem;
+    vertical-align: -3px;
 }
 
 /* Diagram demo blocks (mermaid / math) — same chrome language as the code
