@@ -248,6 +248,34 @@ describe("live demo mount", () => {
     }
   });
 
+  // MUT:live-anchor-colon — the sentinel's colon separates the real anchor
+  // from a lookalike: a comment starting `lg-live-tsx` WITHOUT the colon
+  // must NOT produce the note, or a stray node could fake the half-swap
+  // state (R20', 2026-12-03: the prefix-only mutation was invisible because
+  // nothing produced a lookalike — the existing fixture had the real anchor,
+  // so `stageHasAnchor` short-circuited and the mutation never executed).
+  it("does not treat a lookalike comment as the anchor", async () => {
+    document.body.innerHTML = liveCardHtml();
+    const stage = $("[data-live-tsx]");
+    for (const node of [...stage.childNodes]) {
+      if (node.nodeType === 8 /* COMMENT_NODE */) node.remove();
+    }
+    stage.prepend(document.createComment("lg-live-tsx-not-the-anchor"));
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    await installDocsLocale("en");
+    try {
+      mountLiveDemos({ lang: "en", lazy: false, loaders: {} });
+      await flush();
+      expect(
+        stage.querySelector(".lg-live-unavailable"),
+        "a lookalike comment must not produce the note",
+      ).toBeNull();
+      expect(error.mock.calls.some((call) => call.some((arg) => String(arg).includes(KEY)))).toBe(true);
+    } finally {
+      error.mockRestore();
+    }
+  });
+
   it("leaves the server-rendered example alone when it cannot be made live", async () => {
     await installDocsLocale("en");
     // Three ways a mount can fail once the page is rendered: no loader, a
