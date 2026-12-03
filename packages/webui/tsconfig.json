@@ -5,6 +5,10 @@
     "moduleResolution": "bundler",
     "strict": true,
     "jsx": "preserve",
+    // Node-run TypeScript (`node scripts/*.ts`, type stripping) resolves its
+    // imports itself and needs the real extension on disk; no emit here, so
+    // the extension may simply be spelled out.
+    "allowImportingTsExtensions": true,
     "noEmit": true,
     "skipLibCheck": true,
     "esModuleInterop": true,

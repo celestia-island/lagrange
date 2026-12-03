@@ -1,0 +1,249 @@
+// SSR injection of the TSX examples (SPEC §3.2): replace each TSX stage's
+// no-JS content — the anchor `<!--lg-live-tsx:<tsxKey>-->` AND the fallback
+// copy the engine puts after it — with the example's server-rendered HTML.
+//
+// Split out of `scripts/ssr-docs.ts` — which only runs as a built bundle —
+// so the anchor handling, the strict / lenient split and the per-demo error
+// wording have an executing gate.
+//
+// What a reader gets out of it:
+//   - no JS: the example's first paint is real markup (the Rust snapshot's
+//     twin for the TSX side), styled by the entry sheet;
+//   - with JS: the same markup until the stage scrolls into view, when the
+//     client mounts the live app over it (docsMain.ts) through the SAME
+//     host factory, so the swap changes nothing visually.
+//
+// EXTENT OF A REPLACEMENT ("整段替换", SPEC §2.2): the stage is
+// `<div class="lg-live-stage" … data-live-tsx="KEY"><!--anchor-->FALLBACK</div>`
+// and a successful render must leave NO trace of the fallback — swapping
+// the comment alone would print "needs JavaScript" right beside a working
+// example. Everything from the anchor up to the stage's own closing tag is
+// therefore replaced; the stage element itself (the engine's) stays.
+import type { Component } from "vue";
+import { renderToString } from "vue/server-renderer";
+import { createDemoHost } from "../../src/docsShell/demoHost.ts";
+
+export type DemoLoader = () => Promise<{ default: Component }>;
+export type DemoLoaders = Readonly<Record<string, DemoLoader>>;
+
+/** The anchor the engine leaves in a TSX stage for this lane to fill. */
+export function liveDemoAnchor(key: string): string {
+  return `<!--lg-live-tsx:${key}-->`;
+}
+
+const ANCHOR = /<!--lg-live-tsx:([0-9a-f]{16})-->/g;
+
+/** Every anchor key in a body, in document order, without repeats. */
+export function liveDemoAnchors(html: string): string[] {
+  const keys: string[] = [];
+  for (const match of html.matchAll(ANCHOR)) {
+    if (!keys.includes(match[1]!)) keys.push(match[1]!);
+  }
+  return keys;
+}
+
+/** A strict-mode failure. The message always names the three coordinates a
+ *  missing example is debugged by: `lang/path/tsxKey`. */
+export class LiveDemoSsrError extends Error {
+  constructor(
+    readonly lang: string,
+    readonly path: string,
+    readonly tsxKey: string,
+    detail: string,
+  ) {
+    super(`ssr-docs: live example ${tsxKey} on ${lang}/${path} ${detail}`);
+    this.name = "LiveDemoSsrError";
+  }
+}
+
+/** Replace every occurrence of the anchor — plus the fallback copy that
+ *  follows it inside the stage — with `markup`. The stage's closing tag is
+ *  kept; a stage whose end cannot be found falls back to swapping the
+ *  comment alone. */
+export function fillLiveStages(html: string, key: string, markup: string): string {
+  const anchor = liveDemoAnchor(key);
+  let out = "";
+  let cursor = 0;
+  for (;;) {
+    const at = html.indexOf(anchor, cursor);
+    if (at < 0) {
+      out += html.slice(cursor);
+      return out;
+    }
+    out += html.slice(cursor, at) + markup;
+    // `from` sits just past the anchor, i.e. INSIDE the stage element.
+    const end = stageClose(html, at + anchor.length);
+    cursor = end ?? at + anchor.length;
+  }
+}
+
+/**
+ * Offset of the `</div` that closes the element containing offset `from`
+ * (depth 1 = that element), or null when the text runs out first.
+ *
+ * Counts DIV tags only, skipping comments and quoted attribute values —
+ * enough for the engine's stage and the fallback copy inside it, which is
+ * plain text or simple markup. Void and self-closing tags never open a
+ * level.
+ */
+function stageClose(html: string, from: number): number | null {
+  let i = from;
+  let depth = 1;
+  while (i < html.length) {
+    if (html.startsWith("<!--", i)) {
+      const end = html.indexOf("-->", i + 4);
+      if (end < 0) return null;
+      i = end + 3;
+      continue;
+    }
+    if (html[i] !== "<") {
+      const next = html.indexOf("<", i);
+      if (next < 0) return null;
+      i = next;
+      continue;
+    }
+    if (html.startsWith("</", i)) {
+      const end = html.indexOf(">", i);
+      if (end < 0) return null;
+      if (html.slice(i + 2, end).trim().toLowerCase() === "div") {
+        depth -= 1;
+        if (depth === 0) return i;
+      }
+      i = end + 1;
+      continue;
+    }
+    // An opening tag: its name, then its attributes with quoted values
+    // skipped, up to the `>`.
+    let nameEnd = i + 1;
+    while (nameEnd < html.length && !/[\s/>]/.test(html[nameEnd]!)) nameEnd += 1;
+    const name = html.slice(i + 1, nameEnd).toLowerCase();
+    let k = nameEnd;
+    while (k < html.length && html[k] !== ">") {
+      const quote = html[k];
+      if (quote === '"' || quote === "'") {
+        const close = html.indexOf(quote, k + 1);
+        if (close < 0) return null;
+        k = close + 1;
+        continue;
+      }
+      k += 1;
+    }
+    if (k >= html.length) return null;
+    if (name === "div" && html[k - 1] !== "/") depth += 1;
+    i = k + 1;
+  }
+  return null;
+}
+
+export interface InjectLiveDemosOptions {
+  /** Page language and language-relative path — error coordinates. */
+  lang: string;
+  path: string;
+  /** The page body as the engine emitted it. */
+  html: string;
+  /** The `tsxKey`s the manifest lists for this page variant. Anchors are
+   *  the ground truth (they are what gets replaced); the list is used to
+   *  report drift between the engine's markup and its own manifest. */
+  declared?: readonly string[] | undefined;
+  /** The registry (`demoLoaders` of `demos.generated.ts`). */
+  loaders: DemoLoaders;
+  /** `LAGRANGE_DOCS_LENIENT=1`: keep the no-JS fallback and warn instead of
+   *  failing. */
+  lenient?: boolean;
+  /** Receives warnings (drift, lenient degradations). */
+  warn?: (line: string) => void;
+}
+
+export interface InjectedLiveDemos {
+  html: string;
+  /** Keys whose markup was rendered into the page. */
+  rendered: string[];
+  /** Keys left as their no-JS fallback (lenient mode only). */
+  kept: string[];
+}
+
+function describe(err: unknown): string {
+  return err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+}
+
+/** Replace every anchor of every example with its rendered markup. */
+export async function injectLiveDemos(opts: InjectLiveDemosOptions): Promise<InjectedLiveDemos> {
+  const { lang, path, loaders } = opts;
+  const lenient = opts.lenient === true;
+  const warn = opts.warn ?? ((line: string) => console.warn(line));
+  const anchored = liveDemoAnchors(opts.html);
+  const declared = opts.declared ?? [];
+  const where = `${lang}/${path}`;
+
+  // Drift between the engine's markup and its manifest is not this lane's
+  // failure to fix — but it is worth a line, because the next thing to
+  // break will be traced from here.
+  for (const key of declared) {
+    if (!anchored.includes(key)) {
+      warn(`ssr-docs: ${where}: the manifest lists demo ${key} but the body carries no anchor for it`);
+    }
+  }
+  for (const key of anchored) {
+    if (declared.length > 0 && !declared.includes(key)) {
+      warn(`ssr-docs: ${where}: the body carries an anchor for demo ${key} that the manifest does not list`);
+    }
+  }
+
+  let html = opts.html;
+  const rendered: string[] = [];
+  const kept: string[] = [];
+  for (const key of anchored) {
+    const loader = loaders[key];
+    if (!loader) {
+      if (!lenient) {
+        throw new LiveDemoSsrError(
+          lang,
+          path,
+          key,
+          "is not in the demo registry — `build:demos` scanned a different docs tree "
+            + "(set LAGRANGE_DOCS_SRC to the site's docs when running build:docs:all), "
+            + "or the fence body differs from what the engine hashed "
+            + `(registry holds ${Object.keys(loaders).length} example(s))`,
+        );
+      }
+      kept.push(key);
+      warn(`ssr-docs: ${where}: demo ${key} is not in the demo registry — keeping its no-JS fallback`);
+      continue;
+    }
+    // A render error does NOT reject `renderToString`: the demo host's
+    // error handler receives it and the renderer carries on. Collect them
+    // here so strict mode can still fail the example.
+    const errors: string[] = [];
+    let markup: string;
+    try {
+      const module = await loader();
+      // The page locale is installed before each variant is rendered; the
+      // host factory states it again so an example never depends on the
+      // caller's order.
+      const app = await createDemoHost(module.default, {
+        tsxKey: key,
+        lang,
+        ssr: true,
+        onError: (err, info) => errors.push(`${info}: ${describe(err)}`),
+      });
+      markup = await renderToString(app);
+    } catch (err) {
+      errors.push(describe(err));
+      markup = "";
+    }
+    if (errors.length > 0) {
+      const detail = errors.join("; ");
+      if (!lenient) {
+        throw new LiveDemoSsrError(lang, path, key, `failed to render (${detail})`);
+      }
+      kept.push(key);
+      warn(`ssr-docs: ${where}: demo ${key} failed to render — keeping its no-JS fallback (${detail})`);
+      continue;
+    }
+    // The same example can sit on a page more than once: every stage of
+    // the key receives the same markup.
+    html = fillLiveStages(html, key, markup);
+    rendered.push(key);
+  }
+  return { html, rendered, kept };
+}
