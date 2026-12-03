@@ -12,14 +12,14 @@
 //   - the type gate: a demo without `export default` or with a type error
 //     must fail the build and be reported as tsxKey + markdown file:line.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { cp, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 
-import { buildDemos, ensureGenerated, listMarkdown, type BuildLog } from "../build-demos.ts";
+import { buildDemos, ensureGenerated, listMarkdown, packageRootOf, type BuildLog } from "../build-demos.ts";
 import { collectLiveFences } from "../demos/collect.ts";
 import { demoId, rustKey, tsxKey } from "../demos/live-hash.ts";
 import {
@@ -589,6 +589,33 @@ describe("buildDemos", () => {
     expect(quiet.lines).toEqual([]);
     expect(await readFile(join(root, REGISTRY_FILE), "utf8")).toContain("filled: true");
   });
+});
+
+// ── where the script writes ───────────────────────────────────────────────
+
+describe("the package root the script resolves", () => {
+  // MUT: M-red-cwd — `pnpm test` and `pnpm lint` run `--if-missing` before
+  // anything else. A root derived from the working directory would write the
+  // generated modules wherever the caller happened to stand (the repo root,
+  // another package) and the entry's import would not resolve there.
+  it("comes from the module's own location, never the working directory", async () => {
+    // A copy of the script tree as a stand-in package, run from an
+    // unrelated directory: the modules land under the COPY's root, and the
+    // working directory is left untouched.
+    const copy = await tmp();
+    await cp(resolve(pkgRoot, "scripts"), join(copy, "scripts"), { recursive: true });
+    const elsewhere = await tmp();
+    const out = spawnSync(process.execPath, [join(copy, "scripts", "build-demos.ts"), "--if-missing"], {
+      cwd: elsewhere,
+      encoding: "utf8",
+    });
+    expect(out.status, out.stderr).toBe(0);
+    expect(existsSync(join(copy, REGISTRY_FILE))).toBe(true);
+    expect(existsSync(join(copy, STYLES_FILE))).toBe(true);
+    expect(readdirSync(elsewhere)).toEqual([]);
+    // The pure half: a module URL under this package maps to its root.
+    expect(packageRootOf(pathToFileURL(join(pkgRoot, "scripts", "build-demos.ts")).href)).toBe(pkgRoot);
+  }, 60_000);
 });
 
 // ── the REAL gate ─────────────────────────────────────────────────────────

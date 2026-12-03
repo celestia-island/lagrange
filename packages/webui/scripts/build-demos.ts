@@ -286,8 +286,16 @@ export async function buildDemos(opts: BuildDemosOptions): Promise<number> {
   return 0;
 }
 
+/** The package this script belongs to, read off the module's own URL —
+ *  never off the working directory. `pnpm test` / `pnpm lint` run it before
+ *  anything else; from a repo root, another package or a symlink it must
+ *  still find (and write) THIS package's generated modules. */
+export function packageRootOf(moduleUrl: string): string {
+  return resolve(dirname(fileURLToPath(moduleUrl)), "..");
+}
+
 async function main(argv: string[]): Promise<number> {
-  const pkgRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+  const pkgRoot = packageRootOf(import.meta.url);
   if (argv.includes("--if-missing")) return ensureGenerated(pkgRoot);
   return buildDemos({ pkgRoot, docsSrc: process.env.LAGRANGE_DOCS_SRC });
 }
