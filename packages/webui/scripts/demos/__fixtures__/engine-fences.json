@@ -1,5 +1,12 @@
 {
- "_provenance": "Frozen output of the Rust block scanner (src/markdown/parser.rs): each plain ```rust fence's exact `code` string, in document order, as lagrange 0.3.9's legacy lane carried it in its copy button's data-copy attribute. Captured 2026-12-03 against parser.rs at its last change (8237b70, 2026-11-25). The Node port (markdown-fences.ts) must reproduce every byte.",
+ "_provenance": "Frozen output of the Rust block scanner (src/markdown/parser.rs): each code fence's exact `code` string, in document order, as the engine rendered it. Regenerate with `node scripts/demos/freeze-engine-fences.ts --lagrange <binary> --write`; the Node port (scripts/demos/markdown-fences.ts) must reproduce every byte — scripts/__tests__/buildDemos.test.ts.",
+ "_binary": "lagrange 0.3.9",
+ "_captured": "2026-12-03",
+ "_inputs": {
+  "cases.md": "a492a08c4efec82c64b7c04a98b0e44f6b7aa9cd4a378bcba0e3c9180e66bf81",
+  "crlf.md": "f01cfc3b6e27eab3b5ef7e7ea493b69206365f730710eeb887755bb9d0ae5391",
+  "more.md": "d317fa73b4da83f5246b993b9360b694b0fbb8e6d418240522156cd131e1f4b7"
+ },
  "cases.md": [
   "// case-01 top-level\nfn a() {}\n",
   "// case-03 trailing blanks\nfn b() {}\n\n\n   \n\t\n",
