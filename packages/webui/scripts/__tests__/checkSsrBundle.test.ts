@@ -52,7 +52,14 @@ describe("the self-check manifest", () => {
     expect(manifest.pages[0]!.langs.en.demos).toEqual([UNKNOWN_KEY]);
     expect(manifest.pages[0]!.langs["zh-Hans"]!.demos).toEqual([UNKNOWN_KEY]);
     expect(manifest.pages[0]!.langs.en.html.split(liveAnchor(UNKNOWN_KEY))).toHaveLength(2);
-    expect(Object.keys(manifest.demos!)).toEqual([rustKey('rsx! { Button { variant: ButtonVariant::Primary, "Primary" } }')]);
+    // The table's key and its row are the same body — the SPEC's multi-line
+    // source — so the row's demo id is the engine's V3 (R14', 2026-12-03:
+    // keying the table off a single-line lookalike left it exercising
+    // nothing).
+    const SPEC_RUST = 'rsx! {\n    Button { variant: ButtonVariant::Primary, "Primary" }\n}';
+    expect(Object.keys(manifest.demos!)).toEqual([rustKey(SPEC_RUST)]);
+    expect(manifest.demos![rustKey(SPEC_RUST)]!.rust).toBe(SPEC_RUST);
+    expect(manifest.demos![rustKey(SPEC_RUST)]!.tsx).not.toBeNull();
     expect(manifest.redirects).toEqual([
       { from: "components/layer1/button.html", to: "components/button.html" },
       { from: "guides/moved.html", to: "https://example.com/moved" },

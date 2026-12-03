@@ -45,6 +45,10 @@ export const SCRATCH = ["dist-docs", "selfcheck"] as const;
 /** A key no registry can hold: 2^64 − 1 in hex, not a hash anyone made. */
 export const UNKNOWN_KEY = "ffffffffffffffff";
 const RUST_SOURCE = 'rsx! { Button { variant: ButtonVariant::Primary, "Primary" } }';
+/** The SPEC §6 bodies verbatim — the fixture's ids then match the engine's
+ *  (V1/V2/V3), which the single-line lookalike above does not. */
+const SPEC_TSX_SOURCE = "export default () => <p>hi</p>;";
+const SPEC_RUST_SOURCE = 'rsx! {\n    Button { variant: ButtonVariant::Primary, "Primary" }\n}';
 
 /** The first example this build's registry can load, or null when the
  *  registry is empty (no `LAGRANGE_DOCS_SRC` at build time). Read off the
@@ -146,7 +150,19 @@ export function selfCheckManifest(key: string): Manifest {
         { title: "指南", href: "", icon: "book-open", children: [{ title: "简介", href: "guides/intro.html" }] },
       ],
     },
-    demos: { [rustKey(RUST_SOURCE)]: { tsx: null, rust: RUST_SOURCE, rustHtml: '<button class="hk-btn">Primary</button>' } },
+    // ONE real TSX source row. Without it `explainMissingDemo` can only say
+    // "no example sources to compare against" — the empty-table branch is
+    // what let the advice WIRING survive a whole-branch mutation (R14',
+    // 2026-12-03). This row never matches the fixture's key, so it exercises
+    // the "no source hashes to this key" branch, which still proves the call
+    // site ran. It is also the row the rust-only card's id derives from.
+    demos: {
+      [rustKey(SPEC_RUST_SOURCE)]: {
+        tsx: SPEC_TSX_SOURCE,
+        rust: SPEC_RUST_SOURCE,
+        rustHtml: '<button class="hk-btn">Primary</button>',
+      },
+    },
     redirects: [
       { from: "components/layer1/button.html", to: "components/button.html" },
       { from: "guides/moved.html", to: "https://example.com/moved" },
@@ -328,6 +344,18 @@ export function checkSsrBundle(opts: CheckOptions = {}): number {
   const unknownStrict = key === null ? strict : run("unknown-strict", selfCheckManifest(UNKNOWN_KEY), false);
   const unknownNamed = unknownStrict.run.log.includes(`live example ${UNKNOWN_KEY} on en/components/button.html is not in the demo registry`);
   report("unknown key: strict run fails, naming lang/path/tsxKey", unknownStrict.run.status !== 0 && unknownNamed ? [] : [`exit ${unknownStrict.run.status}`, unknownStrict.run.log.trim()]);
+  // MUT:explain-wiring — the advice gate lives in `explainLiveDemoError`,
+  // and a whole-branch mutation of its CALL SITE (`ssr-docs.ts`'s catch)
+  // survived every other check (R14'): the strict log is the one place the
+  // operator reads that advice, so assert it here. A manifest carrying no
+  // comparable example source yields the "no source to compare" branch; a
+  // manifest that DOES carry sources yields the docs-tree sentence — both
+  // are advice, and either proves the call site is wired.
+  const adviceRe = /ssr-docs: (the manifest carries this example's source|no example source in the manifest hashes|the manifest carries no example sources)/;
+  report(
+    "unknown key: strict run names the advice its kind routes to",
+    adviceRe.test(unknownStrict.run.log) ? [] : ["the docs-tree advice is missing from the strict error", unknownStrict.run.log.trim()],
+  );
   const unknownLenient = lenient ?? run("unknown-lenient", selfCheckManifest(UNKNOWN_KEY), true);
   report(
     "unknown key: lenient run keeps the fallback and still writes the site",

@@ -97,7 +97,10 @@ export function explainMissingDemo(key: string, manifest: Manifest): string {
  */
 export function explainLiveDemoError(err: LiveDemoSsrError, manifest: Manifest, explainMissing: (key: string, manifest: Manifest) => string): string {
   if (err.kind === "missing" || err.kind === "load") {
-    return `\n  ${explainMissing(err.tsxKey, manifest)}`;
+    // `ssr-docs: ` prefix kept from the pre-R10 message: operators grep it,
+    // and dropping it silently changed the emitted text (found by the
+    // wiring pin added in R14', 2026-12-03).
+    return `\n  ssr-docs: ${explainMissing(err.tsxKey, manifest)}`;
   }
   return "";
 }
