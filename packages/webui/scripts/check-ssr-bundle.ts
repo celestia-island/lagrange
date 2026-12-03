@@ -77,6 +77,16 @@ export function buttonPageHtml(key: string): string {
 export function selfCheckManifest(key: string): Manifest {
   const button = { title: "Button", html: buttonPageHtml(key), math: false, demos: [key] };
   const intro = { title: "Intro", html: "<h1>Intro</h1><p>Guide.</p>", math: false };
+  // WHAT THIS FIXTURE IS, AND IS NOT. The manifest below hand-builds the
+  // engine's shape so `verifySite` can be exercised in isolation — it is a
+  // unit input for the CHECKER's logic, not a statement about the engine.
+  // The engine contract lives across the boundary and is pinned there:
+  // `src/webui_lane.rs`'s serialization test pins the Rust field names and
+  // shapes (this fixture must be updated in the same commit when a field
+  // changes), the review rounds' seam tables compare the two sides field by
+  // field against real code, and the full-chain e2e (engine build →
+  // ssr-docs over the REAL manifest) exercises the fields for real. A
+  // manifest the engine cannot produce would pass THIS suite by design.
   return {
     site: {
       title: "Lagrange",
