@@ -44,7 +44,6 @@ export const SCRATCH = ["dist-docs", "selfcheck"] as const;
 
 /** A key no registry can hold: 2^64 − 1 in hex, not a hash anyone made. */
 export const UNKNOWN_KEY = "ffffffffffffffff";
-const RUST_SOURCE = 'rsx! { Button { variant: ButtonVariant::Primary, "Primary" } }';
 /** The SPEC §6 bodies verbatim — the fixture's ids then match the engine's
  *  (V1/V2/V3), which the single-line lookalike above does not. */
 const SPEC_TSX_SOURCE = "export default () => <p>hi</p>;";
@@ -348,15 +347,18 @@ export function checkSsrBundle(opts: CheckOptions = {}): number {
   // and a whole-branch mutation of its CALL SITE (`ssr-docs.ts`'s catch)
   // survived every other check (R14'): the strict log is the one place the
   // operator reads that advice, so assert it here. A manifest carrying no
-  // comparable example source yields the "no source to compare" branch; a
-  // manifest that DOES carry sources yields the docs-tree sentence — both
-  // are advice, and either proves the call site is wired.
-  // TWO branches only: the fixture carries a real TSX source row, so a real
-  // build must reach "no source hashes to this key" (or the positive
-  // "carries this example's source") — the empty-table wording means the row
-  // vanished and the diagnostic degraded, which is not the advice this kind
-  // routes to (R15, 2026-12-03: the alternation used to accept it, so its
-  // assertion name overclaimed).
+  // TWO branches only, and the fixture's row is what selects which one runs:
+  // the demos table carries ONE row with a non-null `tsx`, so the comparator
+  // has a source to walk and lands on "no example source in the manifest
+  // hashes to this key"; null that row and it lands on the empty-table
+  // wording instead. Only the first proves the call site ran with real
+  // sources, so the alternation accepts the first two sentences and rejects
+  // the empty-table one (R15, 2026-12-03: the old three-way alternation
+  // accepted it, so the assertion's name overclaimed by one notch — nulling
+  // the row now turns this red, which is the discriminating mutation).
+  // The positive "carries this example's source" arm is unreachable here by
+  // construction: it needs a source whose hash EQUALS the missing key, and
+  // `ffffffffffffffff` is not any hash.
   const adviceRe = /ssr-docs: (the manifest carries this example's source|no example source in the manifest hashes)/;
   report(
     "unknown key: strict run names the advice its kind routes to",

@@ -164,6 +164,23 @@ describe("verifySite", () => {
 describe("the real SSR bundle", () => {
   const pkgRoot = pkgRootOfBundleCheck;
   const built = existsSync(join(pkgRoot, ...SSR_BUNDLE)) && existsSync(join(pkgRoot, ...CLIENT_DIR, ".vite", "manifest.json"));
+  // MUT:skipif-silent — a skipped gate that reads as a passing one is the
+  // exact "silent success" this whole review chain keeps finding (R15/R16).
+  // This case always runs and says out loud whether the bundle was
+  // exercised, so a fresh checkout can never mistake the skip for a pass.
+  it("reports whether the real bundle was exercised", () => {
+    if (built) {
+      expect(built).toBe(true);
+      return;
+    }
+    // eslint-disable-next-line no-console
+    console.warn(
+      "SKIPPED the real SSR bundle check: no dist-docs bundle present — "
+        + "run the three build steps (build:demos → docs-client → docs-ssr) before trusting a green suite",
+    );
+    expect(built).toBe(false);
+  });
+
   it.skipIf(!built)("passes the whole self-check", { timeout: 120_000 }, () => {
     const lines: string[] = [];
     expect(checkSsrBundle({ pkgRoot, log: (line) => lines.push(line) })).toBe(0);
