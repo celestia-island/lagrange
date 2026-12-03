@@ -10,9 +10,9 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createApp, defineComponent, h, nextTick } from "vue";
 import { mount } from "../testUtils";
-import { buildLocaleOptions, LagrangeDocsShell, navToMenuItems } from "../LagrangeDocsShell";
+import { buildLocaleOptions, fallbackLanguageTag, LagrangeDocsShell, navToMenuItems } from "../LagrangeDocsShell";
 import { DocsPage } from "../DocsPage";
-import type { DocsPageData } from "../types";
+import type { DocsNavNode, DocsPageData } from "../types";
 
 function makePage(overrides: Partial<DocsPageData> = {}): DocsPageData {
   return {
@@ -59,6 +59,208 @@ describe("navToMenuItems", () => {
     expect(items[0].children?.[0]?.key).toBe("guides/quickstart.html");
     expect(items[1].key).toBe("guides/architecture.html");
     expect(items[1].children).toBeUndefined();
+  });
+
+  it("keeps a three-level tree (layer → group → page) with an icon on every level", () => {
+    const items = navToMenuItems([
+      {
+        title: "Basic Components",
+        href: "",
+        icon: "component",
+        children: [
+          {
+            title: "Buttons & Actions",
+            href: "",
+            icon: "pointer",
+            children: [{ title: "Button", href: "components/button.html", icon: "rectangle-horizontal" }],
+          },
+        ],
+      },
+    ]);
+    const layer = items[0]!;
+    const group = layer.children![0]!;
+    const page = group.children![0]!;
+    expect(layer.children).toHaveLength(1);
+    expect(group.children).toHaveLength(1);
+    expect(page.key).toBe("components/button.html");
+    expect(page.children).toBeUndefined();
+    // An icon on every level: no dot fallback anywhere in the chain.
+    for (const item of [layer, group, page]) {
+      expect(item.iconNoScale, `${item.label} opts out of the density tween`).not.toBe(true);
+    }
+  });
+
+  // MUT: M-red-fallback-tag — a page this language has not translated
+  // links to the default language's copy, and the row says so at its END.
+  // The tag is read from the href AFTER the site's own sub-path prefix is
+  // removed: on a sub-path site (`base = "/docs"`) the bare first segment is
+  // the base, not the language — the first cut returned "" for every
+  // fallback row of every non-domain-root site (R2' 2026-12-03). And it is
+  // never truncated: `ZH-Hans` clipped to `ZH-HA` is not a language.
+  it("tags an untranslated page with the language its href leads to", () => {
+    const [fallback, section, plain] = navToMenuItems(
+      [
+        { title: "Architecture", href: "/en/guides/architecture.html", fallback: true },
+        { title: "Guides", href: "", children: [] },
+        { title: "Quick start", href: "guides/quickstart.html" },
+      ],
+      { base: "" },
+    );
+    expect(fallback!.badge).toBe("EN");
+    // The badge slot is the row-end one; the leading flag slot stays free.
+    expect(fallback!.flag).toBeUndefined();
+    // Only a fallback entry carries a tag.
+    expect(section!.badge).toBeUndefined();
+    expect(plain!.badge).toBeUndefined();
+  });
+
+  it("reads the fallback language behind the site's sub-path prefix, whole or not at all", () => {
+    // Domain root.
+    expect(fallbackLanguageTag("/en/guides/x.html", "")).toBe("EN");
+    expect(fallbackLanguageTag("en/guides/x.html", "")).toBe("EN");
+    // Sub-path site: the prefix is the base, the next segment the language.
+    expect(fallbackLanguageTag("/docs/en/guides/x.html", "/docs")).toBe("EN");
+    expect(fallbackLanguageTag("/repo/zh-Hans/a.html", "/repo")).toBe("ZH-Hans");
+    expect(fallbackLanguageTag("/repo/zh-Hant-TW/a.html", "/repo/")).toBe("ZH-Hant-TW");
+    // A base that does not prefix the href is ignored, not subtracted.
+    expect(fallbackLanguageTag("/en/x.html", "/repo")).toBe("EN");
+    // MUT: M-red-fallback-no-truncate — the full script subtag survives.
+    expect(fallbackLanguageTag("/zh-Hans/a.html", "")).toBe("ZH-Hans");
+  });
+
+  it("shows no tag when what remains is not a language code", () => {
+    for (const [href, base] of [
+      ["/not-a-language-code/x.html", ""],
+      ["/repo/x.html", "/repo"],
+      ["/a/x.html", ""],
+      ["", ""],
+      // The prefix alone: nothing follows it once it is stripped.
+      ["/repo", "/repo"],
+      ["/docs/", "/docs"],
+    ] as const) {
+      expect(fallbackLanguageTag(href, base), `${href} @ ${base || "/"}`).toBe("");
+    }
+  });
+
+  it("passes the site base down to every level of the tree", () => {
+    const items = navToMenuItems(
+      [{ title: "Guides", href: "", children: [{ title: "Only in English", href: "/docs/en/guides/x.html", fallback: true }] }],
+      { base: "/docs" },
+    );
+    expect(items[0]!.children?.[0]?.badge).toBe("EN");
+  });
+});
+
+// The component index's shape (SPEC §2.4 / §4.1): layer → group → page,
+//  with a section icon on both group levels, one untranslated page.
+// The phone drawer — the third form — lives in sidebarDrawer.test.tsx: the
+// face shell decides desktop or compact from a media query that is created
+// once per test WORKER, so a file can only be one viewport.
+const COMPONENTS_NAV: DocsNavNode[] = [
+  {
+    title: "Basic Components",
+    href: "",
+    icon: "component",
+    children: [
+      {
+        title: "Buttons & Actions",
+        href: "",
+        icon: "pointer",
+        children: [
+          { title: "Button", href: "components/button.html", icon: "rectangle-horizontal" },
+          // Untranslated: the engine points it at the default language.
+          { title: "Icon", href: "/en/components/icon.html", fallback: true },
+        ],
+      },
+      { title: "Layout", href: "", icon: "layout", children: [{ title: "Card", href: "components/card.html" }] },
+    ],
+  },
+  { title: "Data Display", href: "", icon: "table", children: [{ title: "Table", href: "components/table.html" }] },
+];
+
+/** group label → open? for every group inside `scope`. */
+const foldState = (scope: ParentNode): Record<string, boolean> =>
+  Object.fromEntries(
+    [...scope.querySelectorAll<HTMLElement>(".hk-menu-sidebar-group")].map((group) => [
+      group.querySelector(".hk-menu-label")?.textContent ?? "?",
+      group.hasAttribute("data-open"),
+    ]),
+  );
+
+describe("the component sidebar, expanded and as a rail", () => {
+  const autoPage = (path = "components/button.html"): DocsPageData =>
+    makePage({
+      path,
+      url: `/en/${path}`,
+      nav: COMPONENTS_NAV,
+      site: { ...makePage().site, sidebarExpand: "auto" },
+    });
+
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
+  it("expanded sidebar: the whole chain is open, depth and icons are right, the tag sits at the row's end", async () => {
+    const { root, unmount } = await mount(LagrangeDocsShell, { page: autoPage() });
+    try {
+    // MUT:sidebar-expand-auto — only the chain holding the active page opens;
+    // hard-coding `defaultExpandGroups` back to true opens the other two.
+    expect(foldState(root)).toEqual({
+      "Basic Components": true,
+      "Buttons & Actions": true,
+      Layout: false,
+      "Data Display": false,
+    });
+    const rows = [...root.querySelectorAll<HTMLElement>(".hk-menu-sidebar-row")];
+    const depthOf = (label: string) => rows.find((row) => row.textContent?.trim() === label)?.getAttribute("data-depth");
+    expect(depthOf("Button")).toBe("2");
+    // Section glyphs come from the manifest on both group levels; the page
+    // keeps its own frontmatter icon.
+    await vi.waitFor(() => {
+      expect(root.querySelector(".hk-menu-sidebar-group-toggle svg.lucide-pointer")).toBeTruthy();
+    });
+    expect(root.querySelector(".hk-menu-sidebar-group-toggle svg.lucide-component")).toBeTruthy();
+    expect(root.querySelector("svg.lucide-rectangle-horizontal")).toBeTruthy();
+    // The untranslated row: the library's badge slot, last in the row, and
+    // no leading flag.
+    const tag = root.querySelector(".lagrange-docs-nav .hk-menu-sidebar-badge")!;
+    expect(tag.textContent).toBe("EN");
+    expect(tag.classList.contains("hk-menu-sidebar-badge--dot")).toBe(false);
+    expect(tag.parentElement?.classList.contains("hk-menu-sidebar-row")).toBe(true);
+    expect(tag).toBe(tag.parentElement!.lastElementChild);
+    expect(root.querySelector(".hk-menu-flag")).toBeNull();
+    // The one tagged row on the page: nothing else borrowed the badge slot.
+    expect(document.querySelectorAll(".hk-menu-sidebar-badge:not(.hk-menu-sidebar-badge--dot)")).toHaveLength(1);
+    } finally {
+      unmount();
+    }
+  });
+
+  it("collapsed rail: chain rows are icon stops, the tag rides into the tooltip", async () => {
+    window.localStorage.setItem("lagrange.docs.sidebar", "rail");
+    const { root, unmount } = await mount(LagrangeDocsShell, { page: autoPage() });
+    try {
+      const rail = root.querySelector("nav.hk-menu-sidebar[data-collapsed]")!;
+      expect(rail, "the persisted rail state is honoured").toBeTruthy();
+      // Rail rows carry no label text; a group toggle keeps it as its name.
+      const railState = Object.fromEntries(
+        [...rail.querySelectorAll<HTMLElement>(".hk-menu-sidebar-group")].map((group) => [
+          group.querySelector(".hk-menu-sidebar-group-toggle")?.getAttribute("aria-label") ?? "?",
+          group.hasAttribute("data-open"),
+        ]),
+      );
+      expect(railState).toEqual({ "Basic Components": true, "Buttons & Actions": true, Layout: false, "Data Display": false });
+      // The active page and its untranslated sibling are one click away.
+      const byName = (name: string) =>
+        [...rail.querySelectorAll<HTMLElement>("[data-rail]")].find((row) => row.getAttribute("aria-label") === name);
+      expect(byName("Button")).toBeTruthy();
+      // MUT: M-red-fallback-tag-rail — the library folds a badge into the
+      // rail row's accessible name; a `flag` simply vanished here.
+      expect(byName("Icon (EN)")).toBeTruthy();
+      expect(rail.querySelector(".hk-menu-sidebar-badge:not(.hk-menu-sidebar-badge--dot)")).toBeNull();
+    } finally {
+      unmount();
+    }
   });
 });
 

@@ -8,8 +8,13 @@
 // emitted <script> carries the same bytes hikari's drift contract pins.
 // eslint-disable-next-line import/no-unresolved -- exports map serves it
 import themeBootJs from "@celestia-island/hikari/styles/theme-boot.js?raw";
-import { escapeAttr, redirectStub } from "./redirect";
+import { defaultRedirectUrl, escapeAttr, redirectStub } from "./redirect";
 import type { DocsPageData } from "./types";
+/** How the sidebar's groups start out (SPEC §2.4, `lagrange.toml`
+ *  `[layout] sidebar_expand`): "all" = every group expanded (the default and
+ *  the behaviour before the field existed); "auto" = only the chain of
+ *  groups holding the current page opens, the rest start folded. */
+export type SidebarExpand = "all" | "auto";
 
 /** The subset of the Rust-emitted docs-manifest.json this lane reads.
  * Field names are camelCase — pinned on the Rust side by
@@ -24,9 +29,16 @@ export interface Manifest {
     langs: { code: string; label: string }[];
     buildStamp: string;
     favicon: string | null;
+    /** Absent on an older manifest = "all". */
+    sidebarExpand?: SidebarExpand;
   };
   pages: { path: string; langs: Record<string, ManifestPageLang> }[];
   navs: Record<string, ManifestNavNode[]>;
+  /** Site-wide example sources keyed by `rustKey` (SPEC §2.3). Read only
+   *  for diagnostics — the registry `build:demos` made is what renders. */
+  demos?: Record<string, ManifestDemo>;
+  /** Configured redirects (SPEC §2.5), language-relative paths. */
+  redirects?: ManifestRedirect[];
 }
 
 export interface ManifestNavNode {
@@ -34,8 +46,12 @@ export interface ManifestNavNode {
   href: string;
   /** Sidebar glyph: a lucide icon name (`book-open`) or any URL. Absent →
    *  the shell's fallback (hollow dot for pages, caret + group dot for
-   *  sections). */
+   *  sections). A SECTION's icon is the SUMMARY's `{icon=…}` suffix. */
   icon?: string;
+  /** True only for an item this language has no page for: its `href` is a
+   *  root-absolute URL into the default language's copy. The shell loads it
+   *  as a full page and marks the row with the source language. */
+  fallback?: boolean;
   children?: ManifestNavNode[];
 }
 
@@ -44,6 +60,22 @@ export interface ManifestPageLang {
   html: string;
   /** KaTeX vendor needed (mermaid is hikari-side now). */
   math: boolean;
+  /** `tsxKey`s of the TSX examples on this page, de-duplicated in order of
+   *  appearance. Absent on a page without examples (or an older manifest). */
+  demos?: string[];
+}
+
+/** One example's sources, as the engine collected them (SPEC §2.3). */
+export interface ManifestDemo {
+  tsx: string | null;
+  rust: string | null;
+  rustHtml: string | null;
+}
+
+export interface ManifestRedirect {
+  /** Language-relative path without the language segment. */
+  from: string;
+  to: string;
 }
 
 export interface ClientAssets {
@@ -266,7 +298,13 @@ export function buildPageData(
 ): DocsPageData {
   const base = manifest.site.base;
   return {
-    site: manifest.site,
+    site: {
+      ...manifest.site,
+      // Resolved here, once: the shell reads a settled value (and treats
+      // an absent one — a page cached from before the field existed — as
+      // "all").
+      sidebarExpand: manifest.site.sidebarExpand === "auto" ? "auto" : "all",
+    },
     lang,
     path: pagePath,
     url: `${base}/${lang}/${pagePath}`,
@@ -279,6 +317,90 @@ export function buildPageData(
     markdown: "",
     html: variant.html,
   };
+}
+
+/** A language-relative site path as the redirect table spells it: no
+ *  leading slash, no `..` hop, not a URL. Returns null for anything else. */
+function redirectPath(value: string): string | null {
+  const path = value.trim().replace(/^\/+/, "");
+  if (path === "" || /^[a-z][a-z0-9+.-]*:/i.test(path) || /[\\?#]/.test(path)) return null;
+  const segments = path.split("/");
+  if (segments.some((segment) => segment === "" || segment === "." || segment === "..")) return null;
+  return segments.join("/");
+}
+
+/** The language-negotiated stubs for the CONFIGURED redirects (SPEC §2.5).
+ *
+ * Each `from` becomes the same stub a legacy flat page gets: it negotiates
+ * the browser's language over the languages the TARGET page exists in, and
+ * lands on the default language otherwise.
+ *
+ * MUT: M-red-page-wins — a `from` that is also a real page must be SKIPPED:
+ * the page loop already wrote that path (as a stub over the legacy flat
+ * page, or the authored page itself), and a redirect stub written over it
+ * would send the reader round in circles.
+ *
+ * MUT: M-red-target-langs — the stub must negotiate over the TARGET's
+ * languages, not the site's: a language without that page must not be
+ * offered a URL that 404s. A target the manifest does not know is still
+ * written (over every language) and reported — never silently dropped. */
+export function redirectStubs(manifest: Manifest): {
+  /** Stubs to write, one per redirect. */
+  stubs: { path: string; html: string }[];
+  /** Redirects that wrote nothing, and why. */
+  skipped: { from: string; to: string; reason: string }[];
+  /** Redirects that wrote a stub on a assumption worth a look. */
+  warnings: { from: string; to: string; reason: string }[];
+} {
+  const base = manifest.site.base;
+  const stubs: { path: string; html: string }[] = [];
+  const skipped: { from: string; to: string; reason: string }[] = [];
+  const warnings: { from: string; to: string; reason: string }[] = [];
+  const pagePaths = new Set(manifest.pages.map((p) => p.path));
+  for (const redirect of manifest.redirects ?? []) {
+    const from = redirectPath(redirect.from);
+    const target = redirect.to.trim();
+    const to = redirectPath(target);
+    if (!from) {
+      skipped.push({ from: redirect.from, to: redirect.to, reason: "from is not a language-relative path" });
+      continue;
+    }
+    if (pagePaths.has(from)) {
+      skipped.push({ from: redirect.from, to: redirect.to, reason: "a real page has this path" });
+      continue;
+    }
+    // Off-site targets: one URL, no negotiation (an empty map makes the
+    // stub land on its default for every visitor). Protocol-relative
+    // (`//host/x`) counts — the ENGINE declares it external too
+    // (`normalize_redirect_target`), and treating it as a site path here
+    // rewrote it into `/en/cdn.example.org/x` (R6, 2026-12-03).
+    if (/^(https?:)?\/\//i.test(target)) {
+      stubs.push({ path: from, html: redirectStub({ defaultUrl: target, langUrls: [] }) });
+      continue;
+    }
+    if (!to) {
+      skipped.push({ from: redirect.from, to: redirect.to, reason: "to is not a language-relative path or a URL" });
+      continue;
+    }
+    let langUrls = buildRedirectTargets(manifest, to);
+    if (langUrls.length === 0) {
+      // Unknown target: offer every language rather than nothing, and say so.
+      langUrls = manifest.site.langs.map((l) => ({ code: l.code, url: `${base}/${l.code}/${to}` }));
+      warnings.push({
+        from: redirect.from,
+        to: redirect.to,
+        reason: `target ${to} is not a page of this build — the stub negotiates over every language`,
+      });
+    }
+    stubs.push({
+      path: from,
+      html: redirectStub({
+        defaultUrl: defaultRedirectUrl(langUrls, manifest.site.defaultLang),
+        langUrls,
+      }),
+    });
+  }
+  return { stubs, skipped, warnings };
 }
 /** The redirect targets a flat page negotiates over: one URL per
  * language the page exists in (round 9 of PR #119: this assembly lived

@@ -439,6 +439,31 @@ body {
   gap: 4px;
 }
 
+// ── sidebar: untranslated pages ───────────────────────────────────────────
+// A row this language has no page for links to the DEFAULT language's copy
+// (SPEC §2.4), and the whole shell switches language on click. The row
+// carries that language as a tag at its END, through the menu item's badge
+// slot — the one right-aligned, rail-aware position a menu item offers (in
+// the collapsed rail a badge degrades to the corner dot and joins the
+// tooltip's text). The stock badge is a red count pill, far too loud for a
+// language note: this tag is small, muted and unboxed, so it informs
+// without competing with the label. Scoped to the docs menu's own class —
+// the library's count badges look the same as ever for every other host.
+// `display` is deliberately NOT set: the rail's own rule hides the pill
+// form there and must keep winning.
+.lagrange-docs-nav .hk-menu-sidebar-badge:not(.hk-menu-sidebar-badge--dot) {
+  min-width: 0;
+  height: auto;
+  padding: 0;
+  border-radius: 0;
+  background: none;
+  color: rgb(var(--color-muted));
+  font-size: var(--text-2xs, 10px);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  opacity: 0.75;
+}
+
 // ── mermaid sub-app host ──────────────────────────────────────────────────
 .lagrange-docs-mermaid {
   width: 100%;

@@ -1,0 +1,11 @@
+{
+  // The TSX demo type gate (scripts/build-demos.ts, SPEC §3.1): the generated
+  // example modules and the loader registry only. Extends the package config
+  // so an example resolves vue + @celestia-island/hikari exactly as the
+  // shell's own sources do.
+  "extends": "./tsconfig.json",
+  "include": [
+    "src/docsShell/demos.generated.ts",
+    "src/docsShell/__demos__/*.tsx"
+  ]
+}

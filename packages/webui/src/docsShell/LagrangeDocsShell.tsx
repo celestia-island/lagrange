@@ -27,7 +27,7 @@
 // family soft-navigation context (hikari runtime) — the page swaps in
 // place under the pipeline's fallback ladder; only redirect stubs and
 // boot recovery touch location directly.
-import { computed, defineComponent, Fragment, onMounted, ref, type PropType } from "vue";
+import { computed, defineComponent, Fragment, h, onMounted, ref, type PropType, type VNodeProps } from "vue";
 import {
   HkAdaptiveDialog,
   HkAdminHeader,
@@ -43,6 +43,7 @@ import {
   useChromeActionSize,
   useToast,
   type HkMenuItem,
+  type MenuGroupState,
 } from "@celestia-island/hikari";
 import { Languages, Moon } from "lucide-vue-next";
 import type { DocsNavNode, DocsPageData } from "./types";
@@ -53,6 +54,7 @@ import DpiSliderBlock from "./DpiSliderBlock";
 // `window.location.assign`.
 import { navigateTo } from "@celestia-island/hikari/runtime";
 import { docIconGlyph, docIconDotSolid, docIconDotHollow } from "./DocIcon";
+import { activeChainKeys, adoptNavFold, delegateFold, navItemKey } from "./navFold";
 import "./docsShell.scss";
 
 const RAIL_STORAGE_KEY = "lagrange.docs.sidebar";
@@ -80,8 +82,23 @@ interface FaceShellSidebarSlot {
  * Dots are MARKS: `iconNoScale` opts them out of the density flip's size
  * tween (hikari #1532) — a dot ballooning between densities reads as a
  * glitch, not motion. A page's own lucide/URL icon keeps the tween (an
- * illustration growing between densities is intentional motion). */
-export function navToMenuItems(nav: DocsNavNode[]): HkMenuItem[] {
+ * illustration growing between densities is intentional motion).
+ *
+ * FALLBACK ROWS (SPEC §2.4): an entry this language has no page for links
+ * to the default language's copy. The reader should know before they click
+ * that the page — and the whole shell — switches language on them, so the
+ * row carries that language as a tag at its end (`badge`: the one
+ * right-aligned, rail-aware slot a menu item offers). The href is
+ * root-absolute, so `go()` hands it to a full page load. A SECTION's glyph
+ * is the SUMMARY's `{icon=…}` suffix (the engine parses it into `icon`). */
+export interface NavMenuOptions {
+  /** The site's sub-path prefix (`""` at a domain root, `/repo` under a
+   *  subpath): stripped from a fallback entry's root-absolute href before
+   *  its language code is read. */
+  base?: string;
+}
+
+export function navToMenuItems(nav: DocsNavNode[], opts: NavMenuOptions = {}): HkMenuItem[] {
   return nav.map((node, i) => {
     const isGroup = node.children?.length;
     const icon = node.icon
@@ -90,13 +107,41 @@ export function navToMenuItems(nav: DocsNavNode[]): HkMenuItem[] {
         ? docIconDotSolid()
         : docIconDotHollow();
     return {
-      key: node.href || `section:${i}:${node.title}`,
+      key: navItemKey(node, i),
       label: node.title,
       icon,
       iconNoScale: !node.icon,
-      children: node.children?.length ? navToMenuItems(node.children) : undefined,
+      badge: node.fallback ? fallbackLanguageTag(node.href, opts.base ?? "") : undefined,
+      children: node.children?.length ? navToMenuItems(node.children, opts) : undefined,
     };
   });
+}
+
+/** A BCP 47-shaped language tag: two or three letters, an optional script
+ *  (`Hans`, `Hant`), an optional region (`TW`, `419`). Nothing longer —
+ *  a path segment that merely looks wordish is not a language. */
+const LANGUAGE_TAG = /^[A-Za-z]{2,3}(?:-[A-Za-z]{4})?(?:-[A-Za-z]{2}|-\d{3})?$/;
+
+/** The language a fallback entry leads to, as its row's tag: the first
+ *  path segment of the root-absolute href once the site's own sub-path
+ *  prefix is removed (`/en/guides/x.html` → `EN`; `/repo/zh-Hans/x.html`
+ *  with `base = "/repo"` → `ZH-Hans` — the primary subtag is upper-cased,
+ *  the script keeps its case). EMPTY when what remains is not a language
+ *  tag: a malformed href shows no tag rather than a wrong one. Never
+ *  truncated — `ZH-Hans` clipped to `ZH-HA` names a language that does
+ *  not exist. */
+export function fallbackLanguageTag(href: string, base: string): string {
+  let path = `/${href.replace(/^\/+/, "")}`;
+  const prefix = `/${base.replace(/^\/+|\/+$/g, "")}`;
+  if (prefix !== "/" && (path === prefix || path.startsWith(`${prefix}/`))) {
+    path = path.slice(prefix.length);
+  }
+  const [segment = ""] = path.slice(1).split("/");
+  if (!LANGUAGE_TAG.test(segment)) return "";
+  return segment
+    .split("-")
+    .map((part, index) => (index === 0 ? part.toUpperCase() : part))
+    .join("-");
 }
 
 /**
@@ -120,6 +165,33 @@ export function buildLocaleOptions(
   }));
 }
 
+/**
+ * The sidebar's `HkMenu`, behind a component of the shell's own.
+ *
+ * `HkMenu` injects the NEAREST provided fold store, and the nearest one to
+ * a menu written into a child's slot is the CHILD's (the face shell calls
+ * `provideMenuGroupState()` in its own setup) — a store the page component
+ * decorated never reached it (measured, hikari 0.55.525). This wrapper sits
+ * between the two: under the "auto" policy it provides a store of its own
+ * and makes that a conduit to the page's fold store (`delegateFold`); with
+ * no `fold` it provides nothing and the menu reads the face shell's store,
+ * as before. Every density the rail swap mounts gets a fresh wrapper; all
+ * of them lead to the one page-level store.
+ */
+const DocsNavMenu = defineComponent({
+  name: "LagrangeDocsNavMenu",
+  props: {
+    /** The page's fold store under "auto"; null under "all". */
+    fold: { type: Object as PropType<MenuGroupState | null>, default: null },
+    /** The `HkMenu` props, spread as they are (plus the root class). */
+    menu: { type: Object as PropType<VNodeProps & InstanceType<typeof HkMenu>["$props"]>, required: true },
+  },
+  setup(props) {
+    if (props.fold) delegateFold(provideMenuGroupState(), props.fold);
+    return () => h(HkMenu, props.menu);
+  },
+});
+
 export const LagrangeDocsShell = defineComponent({
   name: "LagrangeDocsShell",
   props: {
@@ -129,7 +201,21 @@ export const LagrangeDocsShell = defineComponent({
     // The nav GROUP FOLD store lives at this setup, above HkFaceShell's
     // rail swap (the swap remounts each density fresh; the fold must
     // outlive it) — the same one-call contract chest's AdminLayout has.
-    provideMenuGroupState();
+    // Under the "auto" expand policy the store additionally answers for the
+    // active page's whole chain and carries the reader's folds across a
+    // soft navigation (navFold.ts); in "all" mode this one call is the
+    // whole story, exactly as before.
+    const fold = provideMenuGroupState();
+    // "auto" only: the page's store answers for the active chain and
+    // continues the previous page's. In "all" mode `autoFold` stays null
+    // and the menu below injects whatever the face shell provides, exactly
+    // as it always did.
+    let autoFold: MenuGroupState | null = null;
+    if (props.page.site.sidebarExpand === "auto") {
+      const chain = computed(() => activeChainKeys(props.page.nav, props.page.path));
+      adoptNavFold(fold, chain);
+      autoFold = fold;
+    }
     const { t } = useI18n();
     const chromeSize = useChromeActionSize();
     // The header's action size is viewport-derived, and the server has no
@@ -166,7 +252,7 @@ export const LagrangeDocsShell = defineComponent({
     }
 
     // ── sidebar navigation: real page loads ───────────────────────────
-    const menuItems = computed(() => navToMenuItems(page.value.nav));
+    const menuItems = computed(() => navToMenuItems(page.value.nav, { base: site.value.base }));
     const activeKey = computed(() => page.value.path);
     function go(href: string) {
       // External, anchor and root-absolute hrefs ride the SUMMARY
@@ -328,15 +414,26 @@ export const LagrangeDocsShell = defineComponent({
             <HkSidebar width={inDrawer ? "100%" : "248px"} collapsed={collapsed}>
               {{
                 default: () => (
-                  <HkMenu
-                    variant="sidebar"
-                    open={true}
-                    items={menuItems.value}
-                    activeKey={activeKey.value}
-                    defaultExpandGroups
-                    collapsed={collapsed}
-                    title={t("lagrange::docs.navTitle", "Contents")}
-                    onSelect={onSelect}
+                  <DocsNavMenu
+                    fold={autoFold}
+                    menu={{
+                      // The docs menu's own hook: the fallback-language tag
+                      // a row may carry at its end is styled under it
+                      // (docsShell.scss), never the library's count badge.
+                      class: "lagrange-docs-nav",
+                      variant: "sidebar",
+                      open: true,
+                      items: menuItems.value,
+                      activeKey: activeKey.value,
+                      // "all" keeps the table-of-contents default every site
+                      // had; "auto" (a 200+-row component index) opens only
+                      // the chain of groups holding the active row, and the
+                      // reader's own folds stick.
+                      defaultExpandGroups: site.value.sidebarExpand !== "auto",
+                      collapsed,
+                      title: t("lagrange::docs.navTitle", "Contents"),
+                      onSelect,
+                    }}
                   />
                 ),
               }}

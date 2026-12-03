@@ -173,6 +173,16 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
+/** A promise the test resolves by hand: a stub that awaits it stays
+ *  pending for exactly as long as the test needs, whatever the load. */
+function deferred(): { promise: Promise<void>; release: () => void } {
+  let release!: () => void;
+  const promise = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { promise, release };
+}
+
 describe("DocsSearchBox", () => {
   // 2026-11-25 user direction: the modal title (and the trigger's
   // accessible name) is the NOUN "Search" — no ellipsis. The FIELD's
@@ -430,10 +440,14 @@ describe("DocsSearchBox", () => {
   // Round 6 M26: the panel opens only AFTER the answer lands — opening
   // it before the await shows an empty "no results" flash.
   it("does not open an empty panel before the first answer arrives", async () => {
+    // The answer is HELD BACK until the in-flight assertions have been read:
+    // with a timed stub a loaded runner can deliver it early, and "still in
+    // flight" turns into a flake (2026-12-03, as this suite grew).
+    const gate = deferred();
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string) => {
-        await new Promise((r) => setTimeout(r, 40));
+        await gate.promise;
         return { ok: true, json: async () => defaultBody(url) };
       }),
     );
@@ -443,22 +457,25 @@ describe("DocsSearchBox", () => {
     const input = document.querySelector<HTMLInputElement>(".lagrange-docs-search-panel .hk-search-input-field")!;
     input.value = "pipeline";
     input.dispatchEvent(new Event("input"));
-    await nextTick();
     // Still in flight: no panel, no "No results" flash.
+    await vi.waitFor(() => expect(document.querySelector(".lagrange-docs-search")?.getAttribute("data-busy")).toBe("true"));
     expect(document.querySelector(".lagrange-docs-search-results")).toBeNull();
-    await new Promise((r) => setTimeout(r, 90));
-    await nextTick();
-    expect(document.querySelector(".lagrange-docs-search-results")).toBeTruthy();
+    gate.release();
+    await vi.waitFor(() => expect(document.querySelector(".lagrange-docs-search-results")).toBeTruthy());
   });
 
   // Round 8 M35: `busy` was written and never read — dead state no test
   // could catch. It now drives the in-flight row and the data-busy flag.
   // MUT: M35 (hiding data-busy turns this test RED).
   it("shows the in-flight state while a query resolves", async () => {
+    // The query stays in flight until the test has read the busy state and
+    // released it. A timed stub closed the window early under load (the
+    // 40ms sleep elapsed before the first assertion; flake 2026-12-03).
+    const gate = deferred();
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string) => {
-        await new Promise((r) => setTimeout(r, 40));
+        await gate.promise;
         return { ok: true, json: async () => defaultBody(url) };
       }),
     );
@@ -468,8 +485,7 @@ describe("DocsSearchBox", () => {
     const input = document.querySelector<HTMLInputElement>(".lagrange-docs-search-panel .hk-search-input-field")!;
     input.value = "pipeline";
     input.dispatchEvent(new Event("input"));
-    await nextTick();
-    expect(document.querySelector(".lagrange-docs-search")?.getAttribute("data-busy")).toBe("true");
+    await vi.waitFor(() => expect(document.querySelector(".lagrange-docs-search")?.getAttribute("data-busy")).toBe("true"));
     // The in-flight state is a CENTERED SPINNER with no visible text (the
     // old "Searching…" row read as an unlabeled white block on the bottom
     // sheet — user report 2026-11-27). The announcement survives as the
@@ -480,9 +496,8 @@ describe("DocsSearchBox", () => {
     expect(busy?.querySelector(".hk-spinner")).not.toBeNull();
     expect(busy?.textContent?.trim()).toBe("");
     expect(busy?.getAttribute("aria-label")?.length ?? 0).toBeGreaterThan(0);
-    await new Promise((r) => setTimeout(r, 90));
-    await nextTick();
-    expect(document.querySelector(".lagrange-docs-search")?.getAttribute("data-busy")).toBe("false");
+    gate.release();
+    await vi.waitFor(() => expect(document.querySelector(".lagrange-docs-search")?.getAttribute("data-busy")).toBe("false"));
   });
 
   // The magnifier view (2026-11-27 user direction): a hit's snippet is the

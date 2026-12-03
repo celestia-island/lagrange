@@ -12,11 +12,14 @@ import {
   languageEntryPath,
   languageRootStubs,
   pageTemplate,
+  redirectStubs,
   resolveClientAssetsFrom,
   type ClientAssets,
   type Manifest,
+  type ManifestPageLang,
 } from "../template";
 import { escapeAttr } from "../redirect";
+import type { DocsPageData } from "../types";
 
 const assets: ClientAssets = { entryJs: "docsMain-abc.js", cssFiles: ["docsMain-abc.css"] };
 
@@ -303,6 +306,194 @@ describe("redirect target assembly (round 9 M43)", () => {
     };
     expect(languageEntryPath(m, "ja")).toBeNull();
     expect(buildRootRedirectTargets(m).map((t) => t.code)).toEqual(["en"]);
+  });
+});
+
+/** `lagrange.toml`'s `[[redirects]]` (SPEC §2.5): every `from` becomes the
+ *  same language-negotiated stub a legacy flat page gets. */
+describe("configured redirects", () => {
+  const variant: ManifestPageLang = { title: "T", html: "", math: false };
+  const manifest: Manifest = {
+    site: site({ base: "/repo", defaultLang: "en" }),
+    pages: [
+      {
+        path: "components/button.html",
+        langs: {
+          en: { title: "Button", html: "<p>x</p>", math: false },
+          "zh-Hans": { title: "按钮", html: "<p>甲</p>", math: false },
+        },
+      },
+      { path: "old/real.html", langs: { en: { title: "R", html: "", math: false } } },
+    ],
+    navs: {},
+  };
+  const only = (redirects: Manifest["redirects"] | undefined) =>
+    redirectStubs(redirects ? { ...manifest, redirects } : manifest);
+
+  it("writes one stub per `from`, negotiating over the TARGET's languages", () => {
+    const { stubs, skipped, warnings } = only([
+      { from: "components/layer1/button.html", to: "components/button.html" },
+    ]);
+    expect(stubs.map((s) => s.path)).toEqual(["components/layer1/button.html"]);
+    // The default language's URL is the meta-refresh + canonical target…
+    expect(stubs[0]!.html).toContain('content="0;url=/repo/en/components/button.html"');
+    // …and both languages the target exists in are negotiable.
+    expect(stubs[0]!.html).toContain('"/repo/en/components/button.html"');
+    expect(stubs[0]!.html).toContain('"/repo/zh-Hans/components/button.html"');
+    expect(skipped).toEqual([]);
+    expect(warnings).toEqual([]);
+  });
+
+  // MUT: M-red-page-wins — writing a stub over a real page's path would
+  // replace that page with a redirect (possibly to itself).
+  it("skips a `from` that is a real page's path — the page wins", () => {
+    const { stubs, skipped } = only([{ from: "old/real.html", to: "components/button.html" }]);
+    expect(stubs).toEqual([]);
+    expect(skipped).toEqual([
+      { from: "old/real.html", to: "components/button.html", reason: "a real page has this path" },
+    ]);
+  });
+
+  // MUT: M-red-target-langs — a language WITHOUT the target page must not
+  // be offered: its URL would 404 on arrival.
+  it("offers only the languages the TARGET page exists in", () => {
+    const { stubs } = only([{ from: "new.html", to: "old/real.html" }]);
+    // The negotiation map carries exactly the target's languages.
+    expect(stubs[0]!.html).toMatch(/var map = \{"en":"\/repo\/en\/old\/real\.html"\};/);
+    expect(stubs[0]!.html).not.toContain("/repo/zh-Hans/old/real.html");
+  });
+
+  // MUT: M-red-same-base — a redirect's destination must be built by the
+  // SAME formula as every ordinary page's flat→language stub. A reader of
+  // the source took `${base}/${lang}/${to}` for a doubled base on a
+  // sub-path site (R3 of the engine PR, 2026-12-03); this pins that `base`
+  // here is exactly the site's own sub-path prefix, once — the form the
+  // deployed sub-path sites already serve for every page.
+  it("builds a redirect's destination exactly like an ordinary page's stub, base included once", () => {
+    const subPath = {
+      ...manifest,
+      site: { ...manifest.site, base: "/docs" },
+      redirects: [{ from: "old/a.html", to: "components/button.html" }],
+    };
+    const page = buildRedirectTargets(subPath, "components/button.html").find((l) => l.code === "en")!.url;
+    const { stubs } = redirectStubs(subPath);
+    expect(page).toBe("/docs/en/components/button.html");
+    expect(stubs[0]!.html).toContain(`"${page}"`);
+    expect(stubs[0]!.html).not.toContain("/docs/docs/");
+  });
+
+  // MUT: M-red-protocol-relative — the engine declares `//host/x` external
+  // (`normalize_redirect_target`), so the stub must send the reader THERE,
+  // not rewrite the authority into a site path under the default language
+  // (R6, 2026-12-03: `/en/cdn.example.org/x`).
+  it("treats a protocol-relative target as off-site, like the engine does", () => {
+    const { stubs, skipped } = only([{ from: "old/cdn.html", to: "//cdn.example.org/x" }]);
+    expect(stubs.map((entry) => entry.path)).toEqual(["old/cdn.html"]);
+    expect(stubs[0]!.html).toContain("url=//cdn.example.org/x");
+    expect(stubs[0]!.html).not.toContain("/en/cdn.example.org");
+    expect(skipped).toEqual([]);
+  });
+
+  // MUT: M-red-scheme-case — the stub writer is case-insensitive on the
+  // scheme (the engine folds too), and an upper-spelled URL must travel
+  // verbatim: its authority is not a site path (R8, 2026-12-03). Dropping
+  // the `i` flag turns this case green-into-red.
+  it("treats an upper-spelled scheme as off-site and preserves its case", () => {
+    const { stubs, skipped } = only([{ from: "old/upper.html", to: "HTTPS://Elsewhere.Example/Y" }]);
+    expect(stubs.map((entry) => entry.path)).toEqual(["old/upper.html"]);
+    expect(stubs[0]!.html).toContain("url=HTTPS://Elsewhere.Example/Y");
+    expect(stubs[0]!.html).not.toContain("/en/HTTPS");
+    expect(skipped).toEqual([]);
+  });
+
+  it("accepts a leading slash and normalizes it away", () => {
+    const { stubs } = only([
+      { from: "/components/layer1/button.html", to: "/components/button.html" },
+    ]);
+    expect(stubs.map((s) => s.path)).toEqual(["components/layer1/button.html"]);
+    expect(stubs[0]!.html).toContain("url=/repo/en/components/button.html");
+  });
+
+  it("refuses paths that escape the site or are not paths", () => {
+    const { stubs, skipped } = only([
+      { from: "../elsewhere.html", to: "components/button.html" },
+      { from: "components/button.html?x=1", to: "components/button.html" },
+      { from: "", to: "components/button.html" },
+      { from: "fine.html", to: "../up.html" },
+      { from: "fine-too.html", to: "" },
+    ]);
+    expect(stubs).toEqual([]);
+    expect(skipped.map((s) => s.reason)).toEqual([
+      "from is not a language-relative path",
+      "from is not a language-relative path",
+      "from is not a language-relative path",
+      "to is not a language-relative path or a URL",
+      "to is not a language-relative path or a URL",
+    ]);
+  });
+
+  it("still writes a stub for an unknown target, over every language, and says so", () => {
+    const { stubs, skipped, warnings } = only([{ from: "a.html", to: "not-built/yet.html" }]);
+    expect(skipped).toEqual([]);
+    expect(stubs[0]!.html).toContain('"/repo/en/not-built/yet.html"');
+    expect(stubs[0]!.html).toContain('"/repo/zh-Hans/not-built/yet.html"');
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]!.reason).toContain("not a page of this build");
+  });
+
+  it("sends an off-site target straight there, without negotiation", () => {
+    const { stubs } = only([{ from: "moved.html", to: "https://example.com/new.html" }]);
+    expect(stubs[0]!.html).toContain('content="0;url=https://example.com/new.html"');
+    expect(stubs[0]!.html).toContain(
+      'location.replace(pick(map, tags) || "https://example.com/new.html")',
+    );
+  });
+
+  it("writes nothing for a manifest without redirects (an older build)", () => {
+    expect(only(undefined)).toEqual({ stubs: [], skipped: [], warnings: [] });
+  });
+
+  it("one language-negotiated stub per `from`, whatever the target resolves to", () => {
+    const { stubs } = only([
+      { from: "a.html", to: "components/button.html" },
+      { from: "b.html", to: "old/real.html" },
+      { from: "c.html", to: "https://example.com/" },
+    ]);
+    expect(new Set(stubs.map((s) => s.path)).size).toBe(3);
+  });
+});
+
+describe("buildPageData — the sidebar expand policy (SPEC §2.4)", () => {
+  const page = (langs: Record<string, ManifestPageLang>): Manifest["pages"][number] => ({
+    path: "guides/a.html",
+    langs,
+  });
+  const withExpand = (sidebarExpand: "all" | "auto" | undefined): DocsPageData["site"] => {
+    const en: ManifestPageLang = { title: "A", html: "", math: false };
+    const m: Manifest = { site: site({ sidebarExpand }), pages: [page({ en })], navs: {} };
+    return buildPageData(m, "guides/a.html", "en", en).site;
+  };
+
+  it("passes the manifest's policy through as a settled value", () => {
+    expect(withExpand("auto").sidebarExpand).toBe("auto");
+    expect(withExpand("all").sidebarExpand).toBe("all");
+  });
+
+  // MUT: M-sidebar-expand-default — a manifest from before the field
+  // existed must land on "all", the behaviour every existing site has.
+  it("resolves an absent field to \"all\"", () => {
+    expect(withExpand(undefined).sidebarExpand).toBe("all");
+  });
+
+  it("embeds the page's demo keys alongside its html", () => {
+    const m: Manifest = {
+      site: site(),
+      pages: [page({ en: { title: "A", html: "<p>x</p>", math: false, demos: ["aaaaaaaaaaaaaaaa"] } })],
+      navs: {},
+    };
+    // The SSR step renders the examples into `html` first; the payload
+    // carries the result and nothing else changes about the page data.
+    expect(buildPageData(m, "guides/a.html", "en", m.pages[0]!.langs.en!).html).toBe("<p>x</p>");
   });
 });
 

@@ -18,12 +18,23 @@ export interface DocsNavNode {
   href: string;
   /**
    * Sidebar glyph: a lucide icon name (`book-open`) or any URL (page
-   * frontmatter `icon`). Absent → the shell's fallback — a hollow dot for
-   * pages, a solid dot riding the caret for sections.
+   * frontmatter `icon`; a SECTION's is the SUMMARY's `{icon=…}` suffix).
+   * Absent → the shell's fallback — a hollow dot for pages, a solid dot
+   * riding the caret for sections.
    */
   icon?: string;
+  /**
+   * `true` only when this language has no page of its own for the item and
+   * the engine pointed it at the DEFAULT language's copy: `href` is then a
+   * root-absolute URL (`/en/guides/x.html`), which the shell loads as a
+   * full page and marks with the source language.
+   */
+  fallback?: boolean;
   children?: DocsNavNode[];
 }
+
+/** How the sidebar's groups start out (see `DocsSiteMeta.sidebarExpand`). */
+export type DocsSidebarExpand = "all" | "auto";
 
 /** A language the current page exists in, with its ready-made URL. */
 export interface DocsPageLocale {
@@ -44,6 +55,13 @@ export interface DocsSiteMeta {
   langs: { code: string; label: string }[];
   /** Version + date stamp (shown by hosts that render one; the docs shell has no footer). */
   buildStamp: string;
+  /**
+   * Sidebar's initial fold: "all" = every group expanded; "auto" = only the
+   * groups holding the current page open, the rest folded. The build always
+   * writes it; a page cached from before the field existed carries none, and
+   * the shell reads that as "all".
+   */
+  sidebarExpand?: DocsSidebarExpand;
 }
 
 export interface DocsPageData {

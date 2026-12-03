@@ -1,0 +1,380 @@
+// Build-time self-check of the SSR bundle — the LAST step of
+// `build:docs:all`.
+//
+// WHY. `build:docs:ssr` only BUNDLES `scripts/ssr-docs.ts`; the bundle is
+// executed by the engine's webui lane (`lagrange build` →
+// `webui_lane::run`), long after this package's gates have gone green. So
+// the wiring inside the bundle — reading a manifest, rendering each page,
+// injecting the TSX examples, writing the redirect stubs — had never been
+// executed by anything in this package (lagrange R2' 2026-12-03: the unit
+// tests call `injectLiveDemos` directly, the bundle itself was untested).
+//
+// WHAT. This script runs the BUILT bundle exactly the way the engine does —
+//
+//     node dist-docs/ssr/ssr-docs.js --manifest … --out … --client-dir …
+//
+// — against a hand-built manifest (SPEC §2.3) and a copy of the freshly
+// built client directory, in a scratch directory under `dist-docs/`, and
+// checks what it wrote:
+//
+//   - every (page, language) rendered with the full shell;
+//   - the TSX example: INJECTED when this build's registry holds the
+//     fixture's example; otherwise the strict run FAILED naming
+//     lang/path/tsxKey and the lenient run kept the no-JS fallback — the
+//     injection code ran either way, through the bundle;
+//   - an unknown key fails strict and degrades under LAGRANGE_DOCS_LENIENT
+//     (the negative control, always);
+//   - flat-page, redirect, root and language-root stubs;
+//   - the client assets, flattened under `assets/docs/`.
+//
+// It needs no network, no engine and no docs tree. Exit 0 = all checks pass.
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { LIVE_TSX_FALLBACK, liveCardHtml } from "./demos/live-card-fixture.ts";
+import { rustKey } from "./demos/live-hash.ts";
+import type { Manifest } from "../src/docsShell/template";
+
+const here = dirname(fileURLToPath(import.meta.url));
+export const pkgRootOfBundleCheck = resolve(here, "..");
+export const SSR_BUNDLE = ["dist-docs", "ssr", "ssr-docs.js"] as const;
+export const CLIENT_DIR = ["dist-docs", "client"] as const;
+export const SCRATCH = ["dist-docs", "selfcheck"] as const;
+
+/** A key no registry can hold: 2^64 − 1 in hex, not a hash anyone made. */
+export const UNKNOWN_KEY = "ffffffffffffffff";
+/** The SPEC §6 bodies verbatim — the fixture's ids then match the engine's
+ *  (V1/V2/V3), which the single-line lookalike above does not. */
+const SPEC_TSX_SOURCE = "export default () => <p>hi</p>;";
+const SPEC_RUST_SOURCE = 'rsx! {\n    Button { variant: ButtonVariant::Primary, "Primary" }\n}';
+
+/** The first example this build's registry can load, or null when the
+ *  registry is empty (no `LAGRANGE_DOCS_SRC` at build time). Read off the
+ *  generated module's text — it cannot be imported under plain node. */
+export function registeredKey(pkgRoot: string = pkgRootOfBundleCheck): string | null {
+  let text: string;
+  try {
+    text = readFileSync(join(pkgRoot, "src", "docsShell", "demos.generated.ts"), "utf8");
+  } catch {
+    return null;
+  }
+  return /"([0-9a-f]{16})":\s*\(\)/.exec(text)?.[1] ?? null;
+}
+
+/** The example page's body: a paired card whose TSX stage still holds the
+ *  engine's anchor + no-JS copy, then a Rust-only card. */
+export function buttonPageHtml(key: string): string {
+  return (
+    '<h1 id="button">Button</h1><p>An example page.</p>'
+    + liveCardHtml({ tsxKey: key })
+    + "<p>Between the cards.</p>"
+    + liveCardHtml({ tsxKey: null, rustHtml: '<button class="hk-btn">Primary</button>' })
+    + "<p>After the cards.</p>"
+  );
+}
+
+/** A hand-built manifest in the engine's shape: two pages (one in two
+ *  languages), three-level navs with one untranslated entry, a redirect
+ *  into the site and one off it, a source table with a Rust-only example. */
+export function selfCheckManifest(key: string): Manifest {
+  const button = { title: "Button", html: buttonPageHtml(key), math: false, demos: [key] };
+  const intro = { title: "Intro", html: "<h1>Intro</h1><p>Guide.</p>", math: false };
+  // WHAT THIS FIXTURE IS, AND IS NOT. The manifest below hand-builds the
+  // engine's shape so `verifySite` can be exercised in isolation — it is a
+  // unit input for the CHECKER's logic, not a statement about the engine.
+  // The engine contract lives across the boundary and is pinned there:
+  // `src/webui_lane.rs`'s serialization test pins the Rust field names and
+  // shapes (this fixture must be updated in the same commit when a field
+  // changes), the review rounds' seam tables compare the two sides field by
+  // field against real code, and the full-chain e2e (engine build →
+  // ssr-docs over the REAL manifest) exercises the fields for real. A
+  // manifest the engine cannot produce would pass THIS suite by design.
+  return {
+    site: {
+      title: "Lagrange",
+      description: "self-check",
+      logo: null,
+      base: "",
+      defaultLang: "en",
+      langs: [
+        { code: "en", label: "English" },
+        { code: "zh-Hans", label: "简体中文" },
+      ],
+      buildStamp: "selfcheck",
+      favicon: null,
+      sidebarExpand: "auto",
+    },
+    pages: [
+      { path: "components/button.html", langs: { en: button, "zh-Hans": { ...button, title: "按钮" } } },
+      { path: "guides/intro.html", langs: { en: intro } },
+    ],
+    navs: {
+      en: [
+        {
+          title: "Basic Components",
+          href: "",
+          icon: "component",
+          children: [
+            {
+              title: "Buttons & Actions",
+              href: "",
+              icon: "pointer",
+              children: [
+                { title: "Button", href: "components/button.html", icon: "rectangle-horizontal" },
+                { title: "Icon", href: "/en/components/icon.html", fallback: true },
+              ],
+            },
+          ],
+        },
+        { title: "Guides", href: "", icon: "book-open", children: [{ title: "Intro", href: "guides/intro.html" }] },
+      ],
+      "zh-Hans": [
+        {
+          title: "基础组件",
+          href: "",
+          icon: "component",
+          children: [
+            {
+              title: "按钮与操作",
+              href: "",
+              icon: "pointer",
+              children: [
+                { title: "按钮", href: "components/button.html", icon: "rectangle-horizontal" },
+                { title: "Icon", href: "/en/components/icon.html", fallback: true },
+              ],
+            },
+          ],
+        },
+        { title: "指南", href: "", icon: "book-open", children: [{ title: "简介", href: "guides/intro.html" }] },
+      ],
+    },
+    // ONE real TSX source row. Without it `explainMissingDemo` can only say
+    // "no example sources to compare against" — the empty-table branch is
+    // what let the advice WIRING survive a whole-branch mutation (R14',
+    // 2026-12-03). This row never matches the fixture's key, so it exercises
+    // the "no source hashes to this key" branch, which still proves the call
+    // site ran. It is also the row the rust-only card's id derives from.
+    demos: {
+      [rustKey(SPEC_RUST_SOURCE)]: {
+        tsx: SPEC_TSX_SOURCE,
+        rust: SPEC_RUST_SOURCE,
+        rustHtml: '<button class="hk-btn">Primary</button>',
+      },
+    },
+    redirects: [
+      { from: "components/layer1/button.html", to: "components/button.html" },
+      { from: "guides/moved.html", to: "https://example.com/moved" },
+    ],
+  };
+}
+
+export interface BundleRun {
+  status: number | null;
+  log: string;
+}
+
+/** The engine's own command line (`webui_lane::run`), verbatim. */
+export function runBundle(ssrBundle: string, manifestFile: string, out: string, clientDir: string, lenient: boolean): BundleRun {
+  const env: Record<string, string> = {};
+  for (const [name, value] of Object.entries(process.env)) {
+    if (value !== undefined && name !== "LAGRANGE_DOCS_LENIENT") env[name] = value;
+  }
+  if (lenient) env.LAGRANGE_DOCS_LENIENT = "1";
+  const result = spawnSync(
+    process.execPath,
+    [ssrBundle, "--manifest", manifestFile, "--out", out, "--client-dir", clientDir],
+    { encoding: "utf8", env, maxBuffer: 64 * 1024 * 1024 },
+  );
+  return { status: result.status, log: `${result.stdout ?? ""}${result.stderr ?? ""}` };
+}
+
+export type Problem = string;
+
+function read(out: string, ...parts: string[]): string | null {
+  const file = join(out, ...parts);
+  return existsSync(file) ? readFileSync(file, "utf8") : null;
+}
+
+/** Everything a complete build of the fixture site must have written. The
+ *  example's expected state is passed in: injected (this build can load
+ *  it) or kept (the registry is empty and the run was lenient). */
+export function verifySite(out: string, expected: { key: string; injected: boolean }): Problem[] {
+  const problems: Problem[] = [];
+  const need = (label: string, ok: boolean, detail?: string): void => {
+    if (!ok) problems.push(detail ? `${label}: ${detail}` : `${label}`);
+  };
+
+  // ── pages, one file per (page, language), full shell ─────────────────
+  const pages: [lang: string, path: string, title: string, chain: string, folded: string][] = [
+    ["en", "components/button.html", "Button", "Button", "Intro"],
+    ["zh-Hans", "components/button.html", "按钮", "按钮", "简介"],
+    ["en", "guides/intro.html", "Intro", "Intro", "Icon"],
+  ];
+  for (const [lang, path, title, chain, folded] of pages) {
+    const html = read(out, lang, path);
+    need(`${lang}/${path} written`, html !== null);
+    if (html === null) continue;
+    need(`${lang}/${path}: document shell`, html.startsWith("<!doctype html>") && html.includes(`<html lang="${lang}">`));
+    need(`${lang}/${path}: hydration mount + payload`, html.includes('<div id="app">') && html.includes('id="lagrange-page-data"'));
+    need(`${lang}/${path}: client entry linked`, /<script type="module" src="\/assets\/docs\/[^"]+\.js">/.test(html));
+    need(`${lang}/${path}: stylesheet linked`, /<link rel="stylesheet" href="\/assets\/docs\/[^"]+\.css">/.test(html));
+    // "auto" sidebar, server-rendered: the current page's chain is open and
+    // the other top-level group is folded (its rows are not in the markup).
+    need(`${lang}/${path}: the current page's row is in the sidebar`, html.includes(`>${title}</span>`));
+    need(`${lang}/${path}: an unrelated folded group's row is not rendered`, !html.includes(`>${folded}</span>`));
+    // The untranslated entry (a child of "Basic Components") carries its
+    // language tag wherever its group is open; on the guide page that
+    // whole group is folded, so the row — tag and all — is not rendered.
+    if (path === "components/button.html") {
+      need(`${lang}/${path}: fallback row tag`, html.includes('hk-menu-sidebar-badge">EN</span>'));
+    } else {
+      need(`${lang}/${path}: a folded fallback row shows no tag`, !html.includes("hk-menu-sidebar-badge"));
+    }
+  }
+
+  // ── the example ─────────────────────────────────────────────────────
+  for (const lang of ["en", "zh-Hans"]) {
+    const html = read(out, lang, "components/button.html");
+    if (html === null) continue;
+    const anchors = (html.match(/<!--lg-live-tsx:[0-9a-f]{16}-->/g) ?? []).length;
+    const injected = html.includes(`class="lg-live-demo" data-demo="${expected.key}"`);
+    if (expected.injected) {
+      need(`${lang}/components/button.html: the TSX example is injected`, injected && anchors === 0);
+      need(`${lang}/components/button.html: no no-JS copy beside a rendered example`, !html.includes(LIVE_TSX_FALLBACK));
+    } else {
+      need(`${lang}/components/button.html: the no-JS fallback is kept whole`, anchors === 1 && html.includes(LIVE_TSX_FALLBACK) && !injected);
+    }
+    // The Rust-only card needs no injection.
+    need(`${lang}/components/button.html: the Rust-only card`, html.includes('data-live="7f096bcfabbb70bb"') && html.includes("hk-btn"));
+  }
+
+  // ── stubs ───────────────────────────────────────────────────────────
+  const isStub = (text: string | null): boolean => text !== null && text.includes("location.replace(pick(map, tags)");
+  for (const flat of ["components/button.html", "guides/intro.html", "index.html", "en/index.html", "zh-Hans/index.html"]) {
+    need(`${flat}: language-negotiated stub`, isStub(read(out, ...flat.split("/"))));
+  }
+  const redirect = read(out, "components", "layer1", "button.html");
+  need("components/layer1/button.html: redirect stub", isStub(redirect));
+  need("redirect negotiates over the TARGET's languages", redirect?.includes('"/en/components/button.html"') === true && redirect?.includes('"/zh-Hans/components/button.html"') === true);
+  // A `from` that is a real page is skipped: that path is the flat stub
+  // of the page, not a redirect.
+  const offSite = read(out, "guides", "moved.html");
+  need("guides/moved.html: off-site redirect", offSite?.includes('content="0;url=https://example.com/moved"') === true);
+
+  // ── assets, flattened ───────────────────────────────────────────────
+  const assets = join(out, "assets", "docs");
+  const files: string[] = existsSync(assets) ? readdirSync(assets) : [];
+  need("assets/docs/: entry script", files.some((f) => /^docsMain-[\w-]+\.js$/.test(f)), files.join(", "));
+  need("assets/docs/: merged stylesheet", files.some((f) => /\.css$/.test(f)), files.join(", "));
+  need("assets/docs/: nothing nested (flattened)", !files.some((f) => f.endsWith(".json") || f.includes("/")), files.join(", "));
+  return problems;
+}
+
+export interface CheckOptions {
+  pkgRoot?: string;
+  log?: (line: string) => void;
+}
+
+/** Run the whole check against this package's current build. */
+export function checkSsrBundle(opts: CheckOptions = {}): number {
+  const log = opts.log ?? ((line: string) => console.log(line));
+  const pkgRoot = opts.pkgRoot ?? pkgRootOfBundleCheck;
+  const bundle = join(pkgRoot, ...SSR_BUNDLE);
+  const client = join(pkgRoot, ...CLIENT_DIR);
+  if (!existsSync(bundle) || !existsSync(join(client, ".vite", "manifest.json"))) {
+    log("check-ssr-bundle: no build to check — run `pnpm build:docs` and `pnpm build:docs:ssr` first");
+    return 1;
+  }
+  const scratch = join(pkgRoot, ...SCRATCH);
+  // The scratch tree is this check's own, inside the ignored build output.
+  rmSync(scratch, { recursive: true, force: true });
+  mkdirSync(scratch, { recursive: true });
+  const clientCopy = join(scratch, "client");
+  const manifestDir = join(scratch, "manifest");
+  mkdirSync(clientCopy, { recursive: true });
+  mkdirSync(manifestDir, { recursive: true });
+  // A copy: the bundle copies `<client-dir>/assets` into its output, and the
+  // real client directory stays exactly as the build left it.
+  cpSync(client, clientCopy, { recursive: true });
+
+  const key = registeredKey(pkgRoot);
+  log(`check-ssr-bundle: ${key ? `registry holds an example (${key})` : "EMPTY registry (no docs tree at build time)"}`);
+  let failed = 0;
+  const report = (label: string, problems: Problem[]): void => {
+    if (problems.length === 0) {
+      log(`  ✓ ${label}`);
+      return;
+    }
+    failed += problems.length;
+    log(`  ✗ ${label}`);
+    for (const problem of problems) log(`      ${problem}`);
+  };
+
+  const run = (name: string, manifest: Manifest, lenient: boolean): { out: string; run: BundleRun } => {
+    const manifestFile = join(manifestDir, `${name}.json`);
+    writeFileSync(manifestFile, JSON.stringify(manifest), "utf8");
+    const out = join(scratch, name);
+    return { out, run: runBundle(bundle, manifestFile, out, clientCopy, lenient) };
+  };
+
+  // ── 1. the fixture site, with this build's registry ──────────────────
+  const strict = run("strict", selfCheckManifest(key ?? UNKNOWN_KEY), false);
+  // With an empty registry the fixture's key IS the unknown key, and the
+  // lenient run below is the negative control's other half.
+  const lenient = key === null ? run("lenient", selfCheckManifest(UNKNOWN_KEY), true) : null;
+  if (key !== null) {
+    report("strict run succeeds and injects the registered example", strict.run.status === 0 ? verifySite(strict.out, { key, injected: true }) : [`the bundle exited ${strict.run.status}`, strict.run.log.trim()]);
+  } else {
+    // Nothing to inject with: the strict run must FAIL, naming the
+    // coordinates — and the lenient run must write the whole site.
+    const named = strict.run.log.includes(`live example ${UNKNOWN_KEY} on en/components/button.html is not in the demo registry`);
+    report("empty registry: strict run fails, naming lang/path/tsxKey", strict.run.status !== 0 && named ? [] : [`exit ${strict.run.status}`, strict.run.log.trim()]);
+    report(
+      "empty registry: lenient run writes the site, example kept as no-JS fallback",
+      lenient?.run.status === 0 ? verifySite(lenient.out, { key: UNKNOWN_KEY, injected: false }) : [`the bundle exited ${lenient?.run.status}`, lenient?.run.log.trim() ?? ""],
+    );
+  }
+
+  // ── 2. the negative control, whatever the registry holds ────────────
+  // A key no registry can hold: strict fails with the three coordinates,
+  // lenient keeps the fallback and still writes every page. With an empty
+  // registry the two runs above ARE this case and are not repeated.
+  const unknownStrict = key === null ? strict : run("unknown-strict", selfCheckManifest(UNKNOWN_KEY), false);
+  const unknownNamed = unknownStrict.run.log.includes(`live example ${UNKNOWN_KEY} on en/components/button.html is not in the demo registry`);
+  report("unknown key: strict run fails, naming lang/path/tsxKey", unknownStrict.run.status !== 0 && unknownNamed ? [] : [`exit ${unknownStrict.run.status}`, unknownStrict.run.log.trim()]);
+  // MUT:explain-wiring — the advice gate lives in `explainLiveDemoError`,
+  // and a whole-branch mutation of its CALL SITE (`ssr-docs.ts`'s catch)
+  // survived every other check (R14'): the strict log is the one place the
+  // operator reads that advice, so assert it here. A manifest carrying no
+  // TWO branches only, and the fixture's row is what selects which one runs:
+  // the demos table carries ONE row with a non-null `tsx`, so the comparator
+  // has a source to walk and lands on "no example source in the manifest
+  // hashes to this key"; null that row and it lands on the empty-table
+  // wording instead. Only the first proves the call site ran with real
+  // sources, so the alternation accepts the first two sentences and rejects
+  // the empty-table one (R15, 2026-12-03: the old three-way alternation
+  // accepted it, so the assertion's name overclaimed by one notch — nulling
+  // the row now turns this red, which is the discriminating mutation).
+  // The positive "carries this example's source" arm is unreachable here by
+  // construction: it needs a source whose hash EQUALS the missing key, and
+  // `ffffffffffffffff` is not any hash.
+  const adviceRe = /ssr-docs: (the manifest carries this example's source|no example source in the manifest hashes)/;
+  report(
+    "unknown key: strict run names the advice its kind routes to",
+    adviceRe.test(unknownStrict.run.log) ? [] : ["the docs-tree advice is missing from the strict error", unknownStrict.run.log.trim()],
+  );
+  const unknownLenient = lenient ?? run("unknown-lenient", selfCheckManifest(UNKNOWN_KEY), true);
+  report(
+    "unknown key: lenient run keeps the fallback and still writes the site",
+    unknownLenient.run.status === 0 ? verifySite(unknownLenient.out, { key: UNKNOWN_KEY, injected: false }) : [`the bundle exited ${unknownLenient.run.status}`, unknownLenient.run.log.trim()],
+  );
+
+  log(failed === 0 ? "check-ssr-bundle: OK" : `check-ssr-bundle: ${failed} problem(s)`);
+  return failed === 0 ? 0 : 1;
+}
+
+// Self-execute only as a script: the test file imports the helpers.
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+  process.exitCode = checkSsrBundle();
+}

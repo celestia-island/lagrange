@@ -5,12 +5,14 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "lint": "vue-tsc --noEmit --pretty false 2>&1 | grep -v node_modules || true",
-    "test": "vitest run",
+    "lint": "node scripts/build-demos.ts --if-missing && vue-tsc --noEmit --pretty false 2>&1 | grep -v node_modules || true",
+    "test": "node scripts/build-demos.ts --if-missing && vitest run",
     "build:ssr": "vite build --ssr scripts/ssr-render.ts --outDir dist/ssr --emptyOutDir && node dist/ssr/ssr-render.js",
+    "build:demos": "node scripts/build-demos.ts",
     "build:docs": "vite build --mode docs-client",
     "build:docs:ssr": "vite build --mode docs-ssr",
-    "build:docs:all": "pnpm build:docs && pnpm build:docs:ssr"
+    "check:ssr-bundle": "node scripts/check-ssr-bundle.ts",
+    "build:docs:all": "pnpm build:demos && pnpm build:docs && pnpm build:docs:ssr && pnpm check:ssr-bundle"
   },
   "dependencies": {
     "@celestia-island/hikari": "^0.55",

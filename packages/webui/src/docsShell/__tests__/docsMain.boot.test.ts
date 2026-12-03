@@ -13,6 +13,34 @@ import { describe, expect, it, vi } from "vitest";
 import { nextTick } from "vue";
 import { boot, diagramSubAppCount } from "../docsMain";
 import type { DocsPageData } from "../types";
+import {
+  HI_TSX_KEY,
+  LIVE_TSX_FALLBACK,
+  liveCardHtml,
+} from "../../../scripts/demos/live-card-fixture.ts";
+
+// The live-card case below mounts a real example through the real boot
+// path. The generated registry is whatever the last `build:demos` left
+// (empty on a fresh checkout), so the card's example is supplied here.
+// `vi.mock` is hoisted above every import: the key it closes over must be
+// hoisted with it (it is the fixture's `HI_TSX_KEY`, checked in the test).
+const { LIVE_KEY } = vi.hoisted(() => ({ LIVE_KEY: "bd2c999f818e038e" }));
+vi.mock("../demos.generated", () => ({
+  demoLoaders: {
+    [LIVE_KEY]: async () => {
+      const { defineComponent, h, ref } = await import("vue");
+      return {
+        default: defineComponent({
+          name: "CounterDemo",
+          setup() {
+            const count = ref(0);
+            return () => h("button", { class: "counter", onClick: () => (count.value += 1) }, `count = ${count.value}`);
+          },
+        }),
+      };
+    },
+  },
+}));
 
 function fixture(): void {
   const page: DocsPageData = {
@@ -288,59 +316,77 @@ describe("docsMain boot — pane switching", () => {
   });
 });
 
-describe("docsMain boot — live component blocks", () => {
-  // MUT:live-blocks-boot — the boot upgrade list must wire the live
-  // block delegation: the webui lane renders the Rust chrome (language
-  // picker, preview/source tabs) but never shipped the legacy runtime,
-  // so without the installer every toggle was dead chrome (lagrange #211
-  // review附带). Dropping installLiveBlocks from boot turns both halves
-  // red.
-  it("boots live blocks responsive: tabs and language clicks re-filter", { timeout: 20000 }, async () => {
+describe("docsMain boot — live example cards", () => {
+  // MUT:live-boot-mount — the boot upgrade list must wire BOTH halves of a
+  // live card: the card chrome (the two live pills) and the demo mount. The
+  // first cut of this lane only imported the mount and never called it, so
+  // every example stayed server-rendered markup and no gate could see it
+  // (lagrange R2, 2026-12-03). Dropping `mountLiveDemos` from the upgrade
+  // list turns the mount half red; dropping `upgradeLiveCards` leaves the
+  // engine's static triggers in place and turns the switch half red.
+  it("boots a live card with live pills AND a mounted example, end to end", { timeout: 20000 }, async () => {
+    expect(LIVE_KEY).toBe(HI_TSX_KEY);
     fixture();
-    // Append a live block (the renderer's shape) beside the mermaid card.
+    // The engine's card for a paired demo, its TSX stage still holding the
+    // anchor + no-JS copy (the SSR lane has not run for this page).
     const payload = document.getElementById("lagrange-page-data") as HTMLScriptElement;
     const page = JSON.parse(payload.textContent as string);
-    page.html += '<div class="lg-live-block">'
-      + '<div class="lg-live-langs">'
-      + '<button class="lg-live-lang" data-lang="rust">Rust</button>'
-      + '<button class="lg-live-lang active" data-lang="tsx">TSX</button></div>'
-      + '<div class="lg-live-tabs">'
-      + '<button class="lg-live-tab active" data-tab="preview">Preview</button>'
-      + '<button class="lg-live-tab" data-tab="source">Source</button></div>'
-      + '<div class="lg-live-preview" data-lang-group="rust" style="display:none">rust preview</div>'
-      + '<div class="lg-live-preview" data-lang-group="tsx">tsx preview</div>'
-      + '<pre data-lg-source data-lang-group="rust" style="display:none">rust source</pre>' +
-      '<pre data-lg-source data-lang-group="tsx" style="display:none">tsx source</pre>'
-      + "</div>";
+    page.html += liveCardHtml();
     payload.textContent = JSON.stringify(page);
 
     vi.stubGlobal("location", { assign: vi.fn(), replace: vi.fn() });
+    const writes: string[] = [];
     vi.stubGlobal("navigator", {
-      clipboard: { writeText: async () => {} },
+      clipboard: { writeText: async (text: string) => { writes.push(text); } },
       language: "en",
       languages: ["en"],
       userAgent: "vitest",
     });
     await boot();
-    const block = document.querySelector<HTMLElement>(".lg-live-block")!;
-    const visible = (el: HTMLElement): boolean => el.style.display !== "none";
-    const click = (sel: string): void => {
-      block.querySelector<HTMLElement>(sel)!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    };
 
-    click('[data-tab="source"]');
-    // Source view: previews hidden; the ACTIVE language's source shows.
-    const previews = [...block.querySelectorAll<HTMLElement>(".lg-live-preview")];
-    const sources = [...block.querySelectorAll<HTMLElement>("[data-lg-source]")];
-    const byGroup = (els: HTMLElement[], g: string): HTMLElement[] =>
-      els.filter((el) => el.getAttribute("data-lang-group") === g);
-    expect(previews.every((p) => !visible(p)), "source hides previews").toBe(true);
-    expect(byGroup(sources, "tsx").every(visible), "active language's source shows").toBe(true);
-    expect(byGroup(sources, "rust").every((s) => !visible(s)), "inactive source hides").toBe(true);
+    const card = document.querySelector<HTMLElement>(".lg-live")!;
+    const shown = (el: HTMLElement | null): boolean => el !== null && el.style.display !== "none";
+    const radio = (label: string): HTMLElement =>
+      [...card.querySelectorAll<HTMLElement>('[role="radio"]')].find((el) => el.textContent?.trim() === label)!;
 
-    click('[data-lang="rust"]');
-    expect(byGroup(sources, "rust").every(visible), "language click re-filters the source view").toBe(true);
-    expect(byGroup(sources, "tsx").every((s) => !visible(s)), "inactive source hides").toBe(true);
+    // Chrome half: the engine's static triggers are gone, two live
+    // radiogroups sit in their seats under the engine's own names.
+    expect(card.getAttribute("data-live-hydrated")).toBe("1");
+    expect(card.querySelectorAll(".hk-tabs-trigger[data-pane], .hk-tabs-trigger[data-lang]")).toHaveLength(0);
+    await vi.waitFor(() => expect(card.querySelectorAll('[role="radiogroup"]')).toHaveLength(2));
+    expect([...card.querySelectorAll('[role="radiogroup"]')].map((g) => g.getAttribute("aria-label"))).toEqual([
+      "Example language",
+      "Preview / Source",
+    ]);
+
+    // Mount half, through the real lazy path: happy-dom defines an
+    // IntersectionObserver that never reports, so the stage mounts when the  [comment-gate-ok: 说明该用例为何存在的历史背景；行为由本文件的断言与变异锚钉住，非独立行为声称]
+    // dead-observer grace period runs out — and the server copy it held
+    // gives way to the live example.
+    await vi.waitFor(() => expect(card.querySelector("button.counter")).toBeTruthy(), { timeout: 5000 });
+    expect(card.querySelector(".lg-live-fallback")).toBeNull();
+    expect(card.querySelector(".lg-live-stage[data-live-tsx]")!.textContent).not.toContain(LIVE_TSX_FALLBACK);
+
+    // Switch half, driven through the live pills: source view, then Rust.
+    radio("Source").dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await nextTick();
+    expect(card.dataset.view).toBe("source");
+    expect(shown(card.querySelector<HTMLElement>(".lg-live-preview")), "source hides previews").toBe(false);
+    expect(shown(card.querySelector<HTMLElement>('.lg-live-src[data-lang-group="tsx"]')), "active language's source shows").toBe(true);
+    expect(shown(card.querySelector<HTMLElement>('.lg-live-src[data-lang-group="rust"]')), "inactive source hides").toBe(false);
+    radio("Rust").dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await nextTick();
+    expect(card.dataset.liveActive).toBe("rust");
+    expect(shown(card.querySelector<HTMLElement>('.lg-live-src[data-lang-group="rust"]')), "language switch re-filters the source view").toBe(true);
+
+    // The copy control: re-labelled from the locale table, and it copies
+    // the ACTIVE language's raw source through the real boot handler.
+    const copyButton = card.querySelector<HTMLElement>(".lg-live-actions .hk-icon-button")!;
+    expect(copyButton.getAttribute("title")).toBe("Copy code");
+    expect(copyButton.getAttribute("aria-label")).toBe("Copy code");
+    copyButton.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(writes).toEqual(['rsx! {\n    Button { variant: ButtonVariant::Primary, "Primary" }\n}']);
     vi.unstubAllGlobals();
   });
 });

@@ -11,7 +11,11 @@ import { defaultRedirectUrl, redirectStub } from "../redirect";
 import type { Manifest } from "../template";
 
 /** EXACT Rust-emitted shape (serde camelCase). Keep in lockstep with
- * the Rust test's structs. */
+ *  the Rust test's structs. The live-example additions — a page variant's
+ *  `demos`, the top-level `demos` source table, `redirects`, the site's
+ *  `sidebarExpand`, a nav node's `fallback` (SPEC §2.3–2.5) — are all
+ *  OPTIONAL on the TS side, so a manifest from before they existed still
+ *  parses (pinned below). */
 const RUST_MANIFEST_JSON = `{
   "site": {
     "title": "Lagrange",
@@ -24,24 +28,32 @@ const RUST_MANIFEST_JSON = `{
       { "code": "zh-Hans", "label": "简体中文" }
     ],
     "buildStamp": "0.2.12 · 2026-11-22",
-    "favicon": null
+    "favicon": null,
+    "sidebarExpand": "auto"
   },
   "pages": [
     {
       "path": "guides/architecture.html",
       "langs": {
-        "en": { "title": "Architecture", "html": "<p>x</p>", "math": false },
-        "zh-Hans": { "title": "架构", "html": "<p>正文</p>", "math": true }
+        "en": { "title": "Architecture", "html": "<p>x</p>", "math": false,
+                "demos": ["bd2c999f818e038e", "07256a06c2996d42"] },
+        "zh-Hans": { "title": "架构", "html": "<p>正文</p>", "math": true,
+                     "demos": ["bd2c999f818e038e"] }
       }
     }
   ],
+  "demos": {
+    "40c87bf3a1fd738a": { "tsx": "export default () => <p>hi</p>;", "rust": "rsx! { Button { \\"Primary\\" } }", "rustHtml": "<button>Primary</button>" }
+  },
   "navs": {
     "en": [
-      { "title": "Guides", "href": "", "children": [
-        { "title": "Architecture", "href": "guides/architecture.html" }
+      { "title": "Guides", "href": "", "icon": "book-open", "children": [
+        { "title": "Architecture", "href": "guides/architecture.html" },
+        { "title": "Only in Chinese", "href": "/en/guides/zh-only.html", "fallback": true }
       ] }
     ]
-  }
+  },
+  "redirects": [ { "from": "guides/old.html", "to": "guides/architecture.html" } ]
 }`;
 
 describe("docs-manifest Rust→TS seam", () => {
@@ -53,6 +65,42 @@ describe("docs-manifest Rust→TS seam", () => {
     expect(m.site.langs).toHaveLength(2);
     expect(m.pages[0]?.langs["zh-Hans"]?.math).toBe(true);
     expect(m.navs["en"]?.[0]?.children?.[0]?.href).toBe("guides/architecture.html");
+  });
+
+  it("parses the live-example additions under their camelCase names", () => {
+    const m = JSON.parse(RUST_MANIFEST_JSON) as Manifest;
+    // MUT: M-manifest-demo-keys — a page variant's keys are `demos`.
+    expect(m.pages[0]?.langs["en"]?.demos).toEqual(["bd2c999f818e038e", "07256a06c2996d42"]);
+    expect(m.demos?.["40c87bf3a1fd738a"]).toEqual({
+      tsx: "export default () => <p>hi</p>;",
+      rust: 'rsx! { Button { "Primary" } }',
+      rustHtml: "<button>Primary</button>",
+    });
+    expect(m.redirects).toEqual([{ from: "guides/old.html", to: "guides/architecture.html" }]);
+    expect(m.site.sidebarExpand).toBe("auto");
+    // MUT: M-manifest-nav-fields — the section icon and the fallback flag.
+    expect(m.navs["en"]?.[0]?.icon).toBe("book-open");
+    expect(m.navs["en"]?.[0]?.children?.[0]?.fallback).toBeUndefined();
+    expect(m.navs["en"]?.[0]?.children?.[1]?.fallback).toBe(true);
+    expect(m.navs["en"]?.[0]?.children?.[1]?.href).toBe("/en/guides/zh-only.html");
+  });
+
+  // MUT: M-manifest-optional-additions — a manifest from BEFORE the
+  // additions must read as "no examples, no redirects, expand all": the
+  // hydration entry also reads pages cached from a previous deploy.
+  it("reads a manifest without the additions as the pre-existing contract", () => {
+    const old = JSON.parse(RUST_MANIFEST_JSON) as Record<string, unknown>;
+    delete (old.site as Record<string, unknown>).sidebarExpand;
+    delete old.demos;
+    delete old.redirects;
+    for (const variant of Object.values((old.pages as { langs: Record<string, Record<string, unknown>> }[])[0]!.langs)) {
+      delete variant.demos;
+    }
+    const m = old as unknown as Manifest;
+    expect(m.site.sidebarExpand).toBeUndefined();
+    expect(m.pages[0]?.langs.en?.demos).toBeUndefined();
+    expect(m.demos).toBeUndefined();
+    expect(m.redirects).toBeUndefined();
   });
 
   it("redirect fallback honors defaultLang, not alphabetical order", () => {

@@ -1,0 +1,192 @@
+// The SSR bundle self-check (`scripts/check-ssr-bundle.ts`): its pure halves
+// here, and — when a build is present — the real check against the real
+// bundle. `build:docs:all` ends with the same command.
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
+import {
+  CLIENT_DIR,
+  SCRATCH,
+  SSR_BUNDLE,
+  UNKNOWN_KEY,
+  buttonPageHtml,
+  checkSsrBundle,
+  pkgRootOfBundleCheck,
+  registeredKey,
+  selfCheckManifest,
+  verifySite,
+} from "../check-ssr-bundle.ts";
+import { LIVE_TSX_FALLBACK, liveCardHtml, liveAnchor } from "../demos/live-card-fixture.ts";
+import { rustKey, tsxKey } from "../demos/live-hash.ts";
+
+const tmpDirs: string[] = [];
+const tmp = (): string => {
+  const dir = mkdtempSync(join(tmpdir(), "lagrange-selfcheck-"));
+  tmpDirs.push(dir);
+  return dir;
+};
+afterAll(() => {
+  for (const dir of tmpDirs) rmSync(dir, { recursive: true, force: true });
+});
+
+describe("registeredKey", () => {
+  it("reads the first key of a filled registry, and null from an empty or missing one", () => {
+    const root = tmp();
+    expect(registeredKey(root), "missing file").toBeNull();
+    const gen = join(root, "src", "docsShell");
+    mkdirSync(gen, { recursive: true });
+    writeFileSync(join(gen, "demos.generated.ts"), 'export const demoLoaders: Record<string, () => Promise<{ default: Component }>> = {\n};\n');
+    expect(registeredKey(root), "empty registry").toBeNull();
+    writeFileSync(
+      join(gen, "demos.generated.ts"),
+      'export const demoLoaders = {\n  "0123456789abcdef": () => import("./__demos__/0123456789abcdef.tsx"),\n  "fedcba9876543210": () => import("./__demos__/fedcba9876543210.tsx"),\n};\n',
+    );
+    expect(registeredKey(root)).toBe("0123456789abcdef");
+  });
+});
+
+describe("the self-check manifest", () => {
+  it("is the engine's shape: demo lists, a source table keyed by rustKey, redirects, a fallback entry", () => {
+    const manifest = selfCheckManifest(UNKNOWN_KEY);
+    expect(manifest.pages[0]!.langs.en.demos).toEqual([UNKNOWN_KEY]);
+    expect(manifest.pages[0]!.langs["zh-Hans"]!.demos).toEqual([UNKNOWN_KEY]);
+    expect(manifest.pages[0]!.langs.en.html.split(liveAnchor(UNKNOWN_KEY))).toHaveLength(2);
+    // The table's key and its row are the same body — the SPEC's multi-line
+    // source — so the row's demo id is the engine's V3 (R14', 2026-12-03:
+    // keying the table off a single-line lookalike left it exercising
+    // nothing).
+    const SPEC_RUST = 'rsx! {\n    Button { variant: ButtonVariant::Primary, "Primary" }\n}';
+    expect(Object.keys(manifest.demos!)).toEqual([rustKey(SPEC_RUST)]);
+    expect(manifest.demos![rustKey(SPEC_RUST)]!.rust).toBe(SPEC_RUST);
+    expect(manifest.demos![rustKey(SPEC_RUST)]!.tsx).not.toBeNull();
+    expect(manifest.redirects).toEqual([
+      { from: "components/layer1/button.html", to: "components/button.html" },
+      { from: "guides/moved.html", to: "https://example.com/moved" },
+    ]);
+    expect(manifest.navs.en![0]!.children![0]!.children![1]!.fallback).toBe(true);
+    expect(manifest.site.sidebarExpand).toBe("auto");
+    // A complete JSON document — the bundle reads it with JSON.parse.
+    expect(JSON.parse(JSON.stringify(manifest)).site.defaultLang).toBe("en");
+  });
+
+  it("gives the example page exactly one injectable stage and one Rust-only card", () => {
+    const html = buttonPageHtml(tsxKey("x"));
+    expect(html.match(/<!--lg-live-tsx:[0-9a-f]{16}-->/g)).toHaveLength(1);
+    expect(html.match(/class="lg-live"/g)).toHaveLength(2);
+    expect(html).toContain(LIVE_TSX_FALLBACK);
+  });
+});
+
+/** A sidebar row as the server renders it, with its optional language tag. */
+const row = (label: string, tag = ""): string =>
+  `<button class="hk-menu-sidebar-row"><span class="hk-menu-label">${label}</span>${tag}</button>`;
+
+/** A tree with everything `verifySite` expects for `key`. */
+function goodTree(key: string, injected: boolean): string {
+  const out = tmp();
+  const write = (path: string, text: string): void => {
+    mkdirSync(dirname(join(out, path)), { recursive: true });
+    writeFileSync(join(out, path), text);
+  };
+  const stub = (map: string): string => `<!doctype html><html><head></head><body><script>var map = ${map};location.replace(pick(map, tags) || "/x");</script></body></html>`;
+  const card =
+    (injected
+      ? liveCardHtml({ tsxKey: key, tsxStageHtml: `<div class="lg-live-demo" data-demo="${key}"><p>live</p></div>` })
+      : liveCardHtml({ tsxKey: key }))
+    // The Rust-only card that follows it on the page.
+    + liveCardHtml({ tsxKey: null, rustHtml: '<button class="hk-btn">Primary</button>' });
+  const page = (lang: string, rows: string, body: string): string =>
+    `<!doctype html><html lang="${lang}"><head><link rel="stylesheet" href="/assets/docs/style-x.css"></head><body><div id="app"><nav>${rows}</nav>${body}</div><script type="application/json" id="lagrange-page-data">{}</script><script type="module" src="/assets/docs/docsMain-x.js"></script></body></html>`;
+  const both = (lang: string, title: string): string => page(lang, `${row(title)}${row("Icon", '<span class="hk-menu-sidebar-badge">EN</span>')}`, card);
+  write("en/components/button.html", both("en", "Button"));
+  write("zh-Hans/components/button.html", both("zh-Hans", "按钮"));
+  write("en/guides/intro.html", page("en", row("Intro"), "<h1>Intro</h1>"));
+  write("components/button.html", stub('{"en":"/en/components/button.html"}'));
+  write("guides/intro.html", stub('{"en":"/en/guides/intro.html"}'));
+  write("index.html", stub("{}"));
+  write("en/index.html", stub('{"en":"/en/guides/intro.html"}'));
+  write("zh-Hans/index.html", stub('{"zh-Hans":"/zh-Hans/components/button.html"}'));
+  write("components/layer1/button.html", stub('{"en":"/en/components/button.html","zh-Hans":"/zh-Hans/components/button.html"}'));
+  write("guides/moved.html", '<meta http-equiv="refresh" content="0;url=https://example.com/moved">');
+  write("assets/docs/docsMain-abc.js", "");
+  write("assets/docs/style-abc.css", "");
+  return out;
+}
+
+describe("verifySite", () => {
+  it("accepts a complete tree, injected or kept", () => {
+    expect(verifySite(goodTree(UNKNOWN_KEY, true), { key: UNKNOWN_KEY, injected: true })).toEqual([]);
+    expect(verifySite(goodTree(UNKNOWN_KEY, false), { key: UNKNOWN_KEY, injected: false })).toEqual([]);
+  });
+
+  // MUT: M-red-selfcheck-bites — a verifier that never reports a problem
+  // would pass any bundle. Each break below must be named.
+  // MUT:ssr-anchor-residue — dropping the `anchors === 0` half of the
+  // injected-branch assertion leaves this case green: a page can carry the
+  // rendered example AND a leftover anchor (a silent half-injection) and
+  // the self-check must refuse it, not just the missing-demo case.
+  it("refuses a page that still carries an anchor beside a rendered example", () => {
+    const key = UNKNOWN_KEY;
+    const tree = goodTree(key, true);
+    const pagePath = join(tree, "en/components/button.html");
+    writeFileSync(pagePath, readFileSync(pagePath, "utf8") + `<!--lg-live-tsx:${key}-->`);
+    const problems = verifySite(tree, { key, injected: true });
+    expect(problems.some((problem) => problem.includes("the TSX example is injected"))).toBe(true);
+  });
+
+  it("names what a broken build is missing", () => {
+    const key = UNKNOWN_KEY;
+    const missingPage = goodTree(key, true);
+    rmSync(join(missingPage, "zh-Hans", "components", "button.html"));
+    expect(verifySite(missingPage, { key, injected: true })).toContain("zh-Hans/components/button.html written");
+
+    const notInjected = verifySite(goodTree(key, false), { key, injected: true });
+    expect(notInjected.join("\n")).toContain("the TSX example is injected");
+
+    const keptWrong = verifySite(goodTree(key, true), { key, injected: false });
+    expect(keptWrong.join("\n")).toContain("the no-JS fallback is kept whole");
+
+    const noRedirect = goodTree(key, true);
+    rmSync(join(noRedirect, "components", "layer1", "button.html"));
+    expect(verifySite(noRedirect, { key, injected: true })).toContain("components/layer1/button.html: redirect stub");
+
+    const openEverything = goodTree(key, true);
+    const intro = join(openEverything, "en", "guides", "intro.html");
+    writeFileSync(intro, readFileSync(intro, "utf8").replace(row("Intro"), `${row("Intro")}${row("Icon")}`));
+    expect(verifySite(openEverything, { key, injected: true }).join("\n")).toContain("an unrelated folded group's row is not rendered");
+  });
+});
+
+// The real thing. Skipped when this package has not been built — `pnpm test`
+// runs before `build:docs:all` on a fresh checkout, and after it in the
+// gate (the bundle is what `build:docs:all` leaves behind).
+describe("the real SSR bundle", () => {
+  const pkgRoot = pkgRootOfBundleCheck;
+  const built = existsSync(join(pkgRoot, ...SSR_BUNDLE)) && existsSync(join(pkgRoot, ...CLIENT_DIR, ".vite", "manifest.json"));
+  // MUT:skipif-silent — a skipped gate that reads as a passing one is the
+  // exact "silent success" this whole review chain keeps finding (R15/R16).
+  // This case always runs and says out loud whether the bundle was
+  // exercised, so a fresh checkout can never mistake the skip for a pass.
+  it("reports whether the real bundle was exercised", () => {
+    if (built) {
+      expect(built).toBe(true);
+      return;
+    }
+    // eslint-disable-next-line no-console
+    console.warn(
+      "SKIPPED the real SSR bundle check: no dist-docs bundle present — "
+        + "run the three build steps (build:demos → docs-client → docs-ssr) before trusting a green suite",
+    );
+    expect(built).toBe(false);
+  });
+
+  it.skipIf(!built)("passes the whole self-check", { timeout: 120_000 }, () => {
+    const lines: string[] = [];
+    expect(checkSsrBundle({ pkgRoot, log: (line) => lines.push(line) })).toBe(0);
+    expect(lines.join("\n")).toMatch(/\b(strict run succeeds and injects|empty registry: strict run fails)/);
+    expect(lines.at(-1)).toBe("check-ssr-bundle: OK");
+    // The scratch tree lives inside the ignored build output.
+    expect(existsSync(join(pkgRoot, ...SCRATCH))).toBe(true);
+  });
+});
