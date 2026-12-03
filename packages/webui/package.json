@@ -11,7 +11,8 @@
     "build:demos": "node scripts/build-demos.ts",
     "build:docs": "vite build --mode docs-client",
     "build:docs:ssr": "vite build --mode docs-ssr",
-    "build:docs:all": "pnpm build:demos && pnpm build:docs && pnpm build:docs:ssr"
+    "check:ssr-bundle": "node scripts/check-ssr-bundle.ts",
+    "build:docs:all": "pnpm build:demos && pnpm build:docs && pnpm build:docs:ssr && pnpm check:ssr-bundle"
   },
   "dependencies": {
     "@celestia-island/hikari": "^0.55",
