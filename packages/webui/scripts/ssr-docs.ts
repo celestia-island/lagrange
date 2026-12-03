@@ -144,8 +144,14 @@ async function main(): Promise<void> {
           warn,
         });
       } catch (err) {
+        // The docs-tree comparison is the advice a MISSING key needs; an
+        // unbounded stage or a render failure names its own defect, and
+        // pointing that at `LAGRANGE_DOCS_SRC` sends the operator rebuilding
+        // the wrong thing (R9, 2026-12-03).
         if (err instanceof LiveDemoSsrError) {
-          throw new Error(`${err.message}\n  ssr-docs: ${explainMissingDemo(err.tsxKey, manifest)}`);
+          const explain =
+            err.kind === "missing" ? `\n  ssr-docs: ${explainMissingDemo(err.tsxKey, manifest)}` : "";
+          throw new Error(`${err.message}${explain}`);
         }
         throw err;
       }

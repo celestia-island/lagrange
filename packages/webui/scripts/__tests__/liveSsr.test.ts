@@ -106,6 +106,35 @@ describe("fillLiveStages — the extent of one replacement", () => {
   it("reports null when the stage never closes", () => {
     expect(fillLiveStages(`${A}${FALLBACK}`, KEY_A, MARKUP)).toBeNull();
   });
+  // MUT:live-ssr-unbounded-branch — the strict/lenient SPLIT over an
+  // unbounded stage lives in injectLiveDemos, not in fillLiveStages; a
+  // whole-branch mutation (always throw / always keep) passes every other
+  // test here (R9, 2026-12-03).
+  it("injectLiveDemos strict: an unbounded stage is refused by name", async () => {
+    const html = `${stage(KEY_A)}<!--stray-->${A}`;
+    const err = await injectLiveDemos({ ...base, html, loaders: loaders(), warn: () => {} }).catch(
+      (e: unknown) => e,
+    );
+    expect((err as Error).name).toBe("LiveDemoSsrError");
+    expect((err as Error).message).toContain("not balanced");
+  });
+
+  it("injectLiveDemos lenient: an unbounded stage keeps the fallback whole", async () => {
+    const html = `${stage(KEY_A)}<!--stray-->${A}`;
+    const lines: string[] = [];
+    const out = await injectLiveDemos({
+      ...base,
+      html,
+      loaders: loaders(),
+      lenient: true,
+      warn: (line) => lines.push(line),
+    });
+    expect(out.rendered).toEqual([]);
+    expect(out.kept).toEqual([KEY_A]);
+    // Byte-for-byte: no half-swap, the anchor and the fallback survive.
+    expect(out.html).toBe(html);
+    expect(lines.some((line) => line.includes("not balanced"))).toBe(true);
+  });
 
   it("is a no-op without an anchor", () => {
     expect(fillLiveStages(stage(KEY_B), KEY_A, MARKUP)).toBe(stage(KEY_B));

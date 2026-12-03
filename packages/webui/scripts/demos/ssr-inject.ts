@@ -43,12 +43,19 @@ export function liveDemoAnchors(html: string): string[] {
 }
 
 /** A strict-mode failure. The message always names the three coordinates a
- *  missing example is debugged by: `lang/path/tsxKey`. */
+ *  missing example is debugged by: `lang/path/tsxKey`. The `kind` routes the
+ *  advice: only a MISSING key wants the docs-tree comparison — an unbounded
+ *  stage or a render failure names its own defect, and pointing that at
+ *  `LAGRANGE_DOCS_SRC` sends the operator rebuilding the wrong thing
+ *  (R9, 2026-12-03). */
+export type LiveDemoErrorKind = "missing" | "unbounded" | "render";
+
 export class LiveDemoSsrError extends Error {
   constructor(
     readonly lang: string,
     readonly path: string,
     readonly tsxKey: string,
+    readonly kind: LiveDemoErrorKind,
     detail: string,
   ) {
     super(`ssr-docs: live example ${tsxKey} on ${lang}/${path} ${detail}`);
@@ -204,6 +211,7 @@ export async function injectLiveDemos(opts: InjectLiveDemosOptions): Promise<Inj
           lang,
           path,
           key,
+          "missing",
           "is not in the demo registry — `build:demos` scanned a different docs tree "
             + "(set LAGRANGE_DOCS_SRC to the site's docs when running build:docs:all), "
             + "or the fence body differs from what the engine hashed "
@@ -232,7 +240,7 @@ export async function injectLiveDemos(opts: InjectLiveDemosOptions): Promise<Inj
       demo = (await loader()).default;
     } catch (err) {
       const detail = `failed to render (${describe(err)})`;
-      if (!lenient) throw new LiveDemoSsrError(lang, path, key, detail);
+      if (!lenient) throw new LiveDemoSsrError(lang, path, key, "render", detail);
       kept.push(key);
       warn(`ssr-docs: ${where}: demo ${key} failed to render — keeping its no-JS fallback (${detail})`);
       continue;
@@ -242,6 +250,7 @@ export async function injectLiveDemos(opts: InjectLiveDemosOptions): Promise<Inj
         lang,
         path,
         key,
+        "render",
         "has no default-exported Vue component (the fence must `export default` a component)",
       );
     }
@@ -268,7 +277,7 @@ export async function injectLiveDemos(opts: InjectLiveDemosOptions): Promise<Inj
     if (errors.length > 0) {
       const detail = errors.join("; ");
       if (!lenient) {
-        throw new LiveDemoSsrError(lang, path, key, `failed to render (${detail})`);
+        throw new LiveDemoSsrError(lang, path, key, "render", `failed to render (${detail})`);
       }
       kept.push(key);
       warn(`ssr-docs: ${where}: demo ${key} failed to render — keeping its no-JS fallback (${detail})`);
@@ -279,7 +288,7 @@ export async function injectLiveDemos(opts: InjectLiveDemosOptions): Promise<Inj
     const filled = fillLiveStages(html, key, markup);
     if (filled === null) {
       const detail = "the engine's stage markup is not balanced — the replacement cannot be bounded";
-      if (!lenient) throw new LiveDemoSsrError(lang, path, key, detail);
+      if (!lenient) throw new LiveDemoSsrError(lang, path, key, "unbounded", detail);
       kept.push(key);
       warn(`ssr-docs: ${where}: demo ${key}: ${detail} — keeping its no-JS fallback`);
       continue;
