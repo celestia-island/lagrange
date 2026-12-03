@@ -4,17 +4,13 @@
 //! markdown AST node maps to one or more hikari components, producing
 //! consistent styled output across the entire documentation site.
 
-use std::fs;
-use std::path::Path;
-
 use crate::highlight;
 use hikari_components::basic::{
-    Card, CardProps, IconButton, IconButtonProps, IconButtonSize, IconButtonVariant, Image,
-    ImageProps, Link, LinkProps,
+    IconButton, IconButtonProps, IconButtonSize, IconButtonVariant, Image, ImageProps, Link,
+    LinkProps,
 };
 use hikari_components::display::{
-    EmptyState, EmptyStateProps, Skeleton, SkeletonProps, Tag, TagProps, TagVariant, Timeline,
-    TimelineProps,
+    Skeleton, SkeletonProps, Tag, TagProps, TagVariant, Timeline, TimelineProps,
 };
 use hikari_components::feedback::{Spinner, SpinnerProps, SpinnerSize};
 use hikari_components::layout::divider::{DividerOrientation, DividerVariant};
@@ -25,118 +21,76 @@ use hikari_components::navigation::{
 use hikari_components::production::{CodeHighlight, CodeHighlightProps};
 use tairitsu_vdom::{el, txt, VNode};
 
+use crate::live::{self, LiveHtml, LiveLang};
 use crate::markdown::{Block, DiagramKind, Inline, SpannedBlock};
 
 // ── public API ────────────────────────────────────────────────────────────
 
+/// Render bare blocks with no compiled live demos behind them: a Rust card
+/// says its preview is unavailable, a TSX card carries its no-JS fallback.
+/// The test / direct-library-use entry; the site build goes through
+/// [`render_to_html_with_live`].
 pub fn render_to_html(blocks: &[Block]) -> String {
-    // Test/direct-use entry: wrap bare blocks into spanned nodes (identity
-    // ids, empty heading paths) and run the same spanned renderer the site
-    // build uses.
-    let wrapped = wrap_unspanned(blocks);
-    render_blocks(&wrapped).render_to_html()
+    let live_html = LiveHtml::new();
+    render_seq(blocks.iter().map(|block| (block, None)), &live_html).render_to_html()
 }
 
-pub fn render_to_html_with_live(
-    blocks: &[SpannedBlock],
-    live_html: &std::collections::HashMap<String, String>,
-    live_config: &crate::config::LiveConfig,
-    out_dir: &Path,
-) -> String {
+/// Render a page's blocks with the snapshots [`live::compile`] produced, keyed
+/// by Rust fence body.
+pub fn render_to_html_with_live(blocks: &[SpannedBlock], live_html: &LiveHtml) -> String {
     // Render blocks directly — NO hikari layout wrapping. The document body
     // is a plain content flow; lagrange's own .content CSS controls width,
     // margins, and padding. Hikari layout components (Container/Grid/Row/Col/
     // Card) impose grid-column and max-width constraints that squeeze the
     // content into a narrow column — they're for app UI, not documentation.
-    let inner = render_blocks_with_live(blocks, live_html, live_config, out_dir);
-    inner.render_to_html()
-}
-
-/// Wrap bare blocks (tests, direct library use) into spanned nodes with
-/// sequential ids and no heading context. Rendering only reads `.block`.
-/// Container children already carry the [`SpannedBlock`] wrapper by type,
-/// so no recursion is needed.
-fn wrap_unspanned(blocks: &[Block]) -> Vec<SpannedBlock> {
-    blocks
-        .iter()
-        .enumerate()
-        .map(|(i, b)| SpannedBlock {
-            block: b.clone(),
-            span: Default::default(),
-            id: format!("wrap-{}", i + 1),
-            heading_path: Vec::new(),
-        })
-        .collect()
-}
-
-pub fn render_blocks(blocks: &[SpannedBlock]) -> VNode {
-    VNode::Fragment(blocks.iter().map(render_block).collect())
+    render_spanned(blocks, live_html).render_to_html()
 }
 
 // ── block rendering ───────────────────────────────────────────────────────
 
-fn render_blocks_with_live(
-    blocks: &[SpannedBlock],
-    live_html: &std::collections::HashMap<String, String>,
-    live_config: &crate::config::LiveConfig,
-    out_dir: &Path,
+/// Render one list of sibling blocks, each with the line it starts on when the
+/// parser kept it.
+///
+/// This is where two adjacent hikari fences become one demo card. The walk
+/// runs the same pairing cursor the manifest does ([`live::collect_demos`]),
+/// so a card in the body and an entry in `docs-manifest.json` cannot disagree
+/// about what a demo is or which TSX bodies a page uses.
+fn render_seq<'a>(
+    blocks: impl Iterator<Item = (&'a Block, Option<usize>)>,
+    live_html: &LiveHtml,
 ) -> VNode {
     let mut out: Vec<VNode> = Vec::new();
-    let mut i = 0;
-    while i < blocks.len() {
-        let Block::LiveComponent { source, lang } = &blocks[i].block else {
-            out.push(render_block_with_live(&blocks[i], live_html));
-            i += 1;
-            continue;
-        };
-        // Check if next block is also a LiveComponent with a different lang
-        let mut rust_src: Option<&str> = None;
-        let mut tsx_src: Option<&str> = None;
-        if lang.as_deref() == Some("rust") {
-            rust_src = Some(source.as_str());
-        } else if lang.as_deref() == Some("tsx") {
-            tsx_src = Some(source.as_str());
-        } else {
-            // Legacy: treat unlabeled as rust
-            rust_src = Some(source.as_str());
-        }
-        // Peek at next block
-        if i + 1 < blocks.len() {
-            if let Block::LiveComponent {
-                source: next_src,
-                lang: next_lang,
-            } = &blocks[i + 1].block
-            {
-                if next_lang.as_deref() == Some("tsx") && tsx_src.is_none() {
-                    tsx_src = Some(next_src.as_str());
-                    i += 1;
-                } else if next_lang.as_deref() == Some("rust") && rust_src.is_none() {
-                    rust_src = Some(next_src.as_str());
-                    i += 1;
-                }
+    let mut pairing = live::Pairing::default();
+    for (block, line) in blocks {
+        if let Some(fence) = live::fence_of(block, line) {
+            if let Some(done) = pairing.feed(fence) {
+                out.push(render_live_card(done, live_html));
             }
+            continue;
         }
-        out.push(render_live_pair(
-            rust_src,
-            tsx_src,
-            live_html,
-            live_config,
-            out_dir,
-        ));
-        i += 1;
+        // Anything that is not a fence ends the run of adjacent fences.
+        if let Some(done) = pairing.flush() {
+            out.push(render_live_card(done, live_html));
+        }
+        out.push(render_block(block, live_html));
+    }
+    if let Some(done) = pairing.flush() {
+        out.push(render_live_card(done, live_html));
     }
     VNode::Fragment(out)
 }
 
-fn render_block(sb: &SpannedBlock) -> VNode {
-    render_block_with_live(sb, &std::collections::HashMap::new())
+/// [`render_seq`] over parser output (every block with its file line).
+fn render_spanned(blocks: &[SpannedBlock], live_html: &LiveHtml) -> VNode {
+    render_seq(
+        blocks
+            .iter()
+            .map(|sb| (&sb.block, Some(sb.span.start_line))),
+        live_html,
+    )
 }
 
-fn render_block_with_live(
-    sb: &SpannedBlock,
-    live_html: &std::collections::HashMap<String, String>,
-) -> VNode {
-    let b = &sb.block;
+fn render_block(b: &Block, live_html: &LiveHtml) -> VNode {
     match b {
         Block::Heading { level, text } => {
             // Use plain heading tags (h1-h6) — hikari Typography renders
@@ -151,7 +105,13 @@ fn render_block_with_live(
             let lang_class = format!("language-{}", lang.as_deref().unwrap_or(""));
             el_pre_code(&lang_class, code)
         }
-        Block::LiveComponent { source, .. } => render_live_block(source, live_html.get(source)),
+        // Reached only when a caller hands this function a lone fence: the
+        // sibling walk in `render_seq` pairs adjacent fences before they get
+        // here, and a card is never assembled twice.
+        Block::LiveComponent { .. } => {
+            let fence = live::fence_of(b, None).expect("a live component is a hikari fence");
+            render_live_card(live::Demo::single(fence), live_html)
+        }
         Block::Diagram { kind, source } => render_diagram_block(*kind, source),
         Block::List {
             ordered,
@@ -170,15 +130,13 @@ fn render_block_with_live(
                 .map(|item| {
                     let mut children = vec![VNode::Fragment(render_inlines(&item.inlines))];
                     if !item.children.is_empty() {
-                        // Children go through the live-aware renderer so a
+                        // Children go through the live-aware walk so a
                         // ```` ```hikari ```` fence nested under an item still
-                        // gets its compiled preview instead of the
-                        // "live preview unavailable" placeholder.
-                        let kids = wrap_unspanned(&item.children);
-                        children.push(VNode::Fragment(
-                            kids.iter()
-                                .map(|sb| render_block_with_live(sb, live_html))
-                                .collect(),
+                        // gets its compiled preview, and two of them still
+                        // pair into one card.
+                        children.push(render_seq(
+                            item.children.iter().map(|child| (child, None)),
+                            live_html,
                         ));
                     }
                     el_node("li", children)
@@ -193,7 +151,7 @@ fn render_block_with_live(
         Block::Blockquote(inner) => {
             // Don't use hikari Alert — it escapes inner HTML as description text.
             // Use plain <blockquote> with inner content rendered normally.
-            el_node("blockquote", vec![render_blocks(inner)])
+            el_node("blockquote", vec![render_spanned(inner, live_html)])
         }
         Block::Table { headers, rows } => {
             let ths: Vec<VNode> = headers
@@ -236,7 +194,7 @@ fn render_block_with_live(
         Block::Center(inner) => VNode::Element(Box::new(
             el("div")
                 .attr("style", "text-align:center")
-                .children(vec![render_blocks(inner)]),
+                .children(vec![render_spanned(inner, live_html)]),
         )),
         Block::Div { attrs, children } => {
             let style = extract_style_attr(attrs);
@@ -244,7 +202,9 @@ fn render_block_with_live(
             if let Some(s) = style {
                 d = d.attr("style", &s);
             }
-            VNode::Element(Box::new(d.children(vec![render_blocks(children)])))
+            VNode::Element(Box::new(
+                d.children(vec![render_spanned(children, live_html)]),
+            ))
         }
         Block::Html(raw) => VNode::Element(Box::new(el("div").dangerous_inner_html(raw))),
     }
@@ -358,192 +318,276 @@ fn split_image_theme_fragment(url: &str) -> (&str, Option<ImageScheme>) {
     (url, None)
 }
 
-// ── live block rendering ──────────────────────────────────────────────────
+// ── demo card chrome (shared by the live and the diagram cards) ───────────
 
-/// One live-block SOURCE pane: the library's code-highlight card (chrome +
-/// gutter + copy), with lagrange's own syntect markup handed over via
-/// `code_html`. The pane wrapper keeps the live runtime's contract
-/// (`display:none`, `data-lg-source`, `data-lang-group`) — the tab switcher
-/// and the webui hydration read those, and the card props cannot carry them.
-fn live_source_pane(lang: &str, src: &str, group: &str) -> VNode {
-    let highlighted = highlight::highlight(src, lang);
+/// The copy control of a demo card: the family's IconButton (ghost, 32px,
+/// ContentCopy) — the size the page chrome's own top-right actions render on
+/// desktop (`useChromeActionSize`), which is the control this button sits next
+/// to in the reader's eye; at 28px it read as a different, tighter control
+/// beside the 36px pill (measured on the docs sites, 2026-11-29: pill 36.1 /
+/// header buttons 32 / this 28).
+///
+/// The component's own clipboard handler is wasm-only and this lane is SSR,
+/// so the button is inert in the static HTML; the page's delegated handler
+/// copies the card's raw source. No `data-copy` payload: `IconButtonProps` has
+/// no pass-through attribute, and the source lives in the card itself.
+fn copy_button() -> VNode {
+    IconButton(IconButtonProps {
+        icon: Some(hikari_components::prelude::MdiIcon::ContentCopy),
+        variant: IconButtonVariant::Ghost,
+        size: IconButtonSize::S32,
+        // ENGLISH on purpose — see `render_diagram_block`. Both lanes
+        // re-label the `.hk-icon-button` inside a card's actions on the client.
+        aria_label: Some("Copy code".to_string()),
+        title: Some("Copy code".to_string()),
+        ..Default::default()
+    })
+}
+
+/// The Preview | Source switch of a demo card: the family's segmented control
+/// (the Rust SSR form of Vue `HkTabs variant="segmented"` — same sheet, same
+/// pre-measurement DOM, no second hand-written pill for the boot pass to swap
+/// away). Each trigger carries its `data-pane` hook: the webui hydration
+/// re-parents the panes and keys off it, and the legacy lane's delegated
+/// runtime clicks it.
+fn pane_switch() -> VNode {
+    SegmentedTabs(SegmentedTabsProps {
+        items: vec![
+            SegmentedTabOption {
+                key: "preview".to_string(),
+                label: "Preview".to_string(),
+                attrs: vec![("data-pane".to_string(), "preview".to_string())],
+                ..Default::default()
+            },
+            SegmentedTabOption {
+                key: "source".to_string(),
+                label: "Source".to_string(),
+                attrs: vec![("data-pane".to_string(), "source".to_string())],
+                ..Default::default()
+            },
+        ],
+        active_key: "preview".to_string(),
+        aria_label: "Preview / Source".to_string(),
+        ..Default::default()
+    })
+}
+
+// ── live demo cards ───────────────────────────────────────────────────────
+
+/// What a TSX stage holds before the docs shell mounts the component.
+const LIVE_TSX_FALLBACK: &str = "This example is rendered in the browser and needs JavaScript.";
+/// What a Rust stage holds when its snapshot could not be compiled (and the
+/// build was not strict about it).
+const LIVE_UNAVAILABLE: &str = "Live preview unavailable for this example.";
+
+/// Inline `style` that hides a pane. Hidden panes are hidden INLINE — a
+/// stylesheet rule could be overridden, and a reader without JavaScript must
+/// see exactly one preview.
+const HIDDEN: &str = "display:none";
+
+/// Render one demo card — the preview ↔ source toggle of the diagram card,
+/// with a second segmented control to switch between the two implementations
+/// when the example has both.
+///
+/// ```html
+/// <div class="lg-live" data-live="…" data-live-langs="tsx rust"
+///      data-live-active="tsx" data-view="preview">
+///   <div class="lg-live-header">…language… <div class="lg-live-actions">…</div></div>
+///   <div class="lg-live-preview" data-pane="preview">
+///     <div class="lg-live-stage" data-lang-group="tsx" data-live-tsx="…">
+///       <!--lg-live-tsx:…--><no-JS fallback></div>
+///     <div class="lg-live-stage" data-lang-group="rust" style="display:none">…snapshot…</div>
+///   </div>
+///   <div class="lg-live-source" data-pane="source" style="display:none">…</div>
+///   <pre class="lg-live-raw" data-lang-group="…" style="display:none">…</pre>
+/// </div>
+/// ```
+///
+/// The card's state IS its attributes: `data-live-active` names the language
+/// on show, `data-view` the pane. Every pane's inline `style` agrees with them
+/// as shipped, so the page is correct before any script runs, and the legacy
+/// lane's runtime / the webui shell only has to keep them in step.
+///
+/// `<!--lg-live-tsx:<key>-->` is the anchor the docs shell's SSR step
+/// replaces with the rendered component; `pre.lg-live-raw` carries each
+/// body verbatim for the copy control (text nodes are escaped at
+/// serialization, so a script reads the exact source back via `textContent`).
+///
+/// The captions (`Preview` / `Source` / `Copy code`) and the two notes are
+/// ENGLISH on purpose: the build has no locale and they are the no-JS
+/// fallback. Both lanes re-label the chrome on the client from their own i18n
+/// table (see `render_diagram_block`); the language names `TSX` / `Rust` are
+/// never translated.
+fn render_live_card(demo: live::Demo, live_html: &LiveHtml) -> VNode {
+    let active = demo.active();
+    let tsx_key = demo.tsx.map(|fence| live::tsx_key(fence.text));
+    // Panes come in a fixed order — TSX first — whatever order the fences
+    // were written in, so the two spellings of one demo are one DOM.
+    let stages: Vec<VNode> = [
+        demo.tsx
+            .map(|fence| live_tsx_stage(fence.text, tsx_key.as_deref(), active)),
+        demo.rust
+            .map(|fence| live_rust_stage(fence.text, live_html, active)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let sources: Vec<VNode> = [demo.tsx, demo.rust]
+        .into_iter()
+        .flatten()
+        .map(|fence| live_source_pane(fence.lang, fence.text))
+        .collect();
+    let raw: Vec<VNode> = [demo.tsx, demo.rust]
+        .into_iter()
+        .flatten()
+        .map(|fence| live_raw_pane(fence.lang, fence.text))
+        .collect();
+
+    // Left of the header: the language switch when the example has both
+    // implementations, a plain caption when it has one.
+    let language = match (demo.tsx, demo.rust) {
+        (Some(_), Some(_)) => SegmentedTabs(SegmentedTabsProps {
+            items: vec![
+                SegmentedTabOption {
+                    key: "tsx".to_string(),
+                    label: LiveLang::Tsx.label().to_string(),
+                    attrs: vec![("data-lang".to_string(), "tsx".to_string())],
+                    ..Default::default()
+                },
+                SegmentedTabOption {
+                    key: "rust".to_string(),
+                    label: LiveLang::Rust.label().to_string(),
+                    attrs: vec![("data-lang".to_string(), "rust".to_string())],
+                    ..Default::default()
+                },
+            ],
+            active_key: active.as_str().to_string(),
+            aria_label: "Example language".to_string(),
+            ..Default::default()
+        }),
+        _ => VNode::Element(Box::new(
+            el("span")
+                .attr("class", "lg-live-lang")
+                .child(txt(active.label())),
+        )),
+    };
+
     VNode::Element(Box::new(
         el("div")
-            .attr("class", "lg-live-source")
-            .attr("style", "display:none")
-            .attr("data-lg-source", "")
-            .attr("data-lang-group", group)
+            .attr("class", "lg-live")
+            .attr("data-live", demo.demo_id())
+            .attr("data-live-langs", demo.langs())
+            .attr("data-live-active", active.as_str())
+            .attr("data-view", "preview")
+            .children(vec![
+                VNode::Element(Box::new(
+                    el("div").attr("class", "lg-live-header").children(vec![
+                        language,
+                        VNode::Element(Box::new(
+                            el("div")
+                                .attr("class", "lg-live-actions")
+                                .children(vec![pane_switch(), copy_button()]),
+                        )),
+                    ]),
+                )),
+                VNode::Element(Box::new(
+                    el("div")
+                        .attr("class", "lg-live-preview")
+                        .attr("data-pane", "preview")
+                        .children(stages),
+                )),
+                // The source view is one toggle away: its panes all ship
+                // hidden, and a language switch inside it is the runtime's
+                // to show.
+                VNode::Element(Box::new(
+                    el("div")
+                        .attr("class", "lg-live-source")
+                        .attr("data-pane", "source")
+                        .attr("style", HIDDEN)
+                        .children(sources),
+                )),
+                VNode::Fragment(raw),
+            ]),
+    ))
+}
+
+/// The TSX stage: the injection anchor, the no-JS fallback, and — on it alone
+/// — the `data-live-tsx` hook the docs shell mounts the component by.
+fn live_tsx_stage(source: &str, tsx_key: Option<&str>, active: LiveLang) -> VNode {
+    let key = tsx_key
+        .map(str::to_string)
+        .unwrap_or_else(|| live::tsx_key(source));
+    let mut stage = el("div")
+        .attr("class", "lg-live-stage")
+        .attr("data-lang-group", LiveLang::Tsx.as_str())
+        .attr("data-live-tsx", &key);
+    if active != LiveLang::Tsx {
+        stage = stage.attr("style", HIDDEN);
+    }
+    // Both strings are lagrange's own constants: nothing here needs escaping.
+    VNode::Element(Box::new(stage.dangerous_inner_html(format!(
+        "<!--lg-live-tsx:{key}--><div class=\"lg-live-fallback\">{LIVE_TSX_FALLBACK}</div>"
+    ))))
+}
+
+/// The Rust stage: the build-time snapshot, or the note that there is none.
+fn live_rust_stage(source: &str, live_html: &LiveHtml, active: LiveLang) -> VNode {
+    let mut stage = el("div")
+        .attr("class", "lg-live-stage")
+        .attr("data-lang-group", LiveLang::Rust.as_str());
+    if active != LiveLang::Rust {
+        stage = stage.attr("style", HIDDEN);
+    }
+    // Both branches are trusted HTML: the snapshot is lagrange's own
+    // program's output, the note is lagrange's own constant.
+    let inner = match live_html.get(source) {
+        Some(snapshot) => snapshot.clone(),
+        None => format!("<div class=\"lg-live-unavailable\">{LIVE_UNAVAILABLE}</div>"),
+    };
+    VNode::Element(Box::new(stage.dangerous_inner_html(inner)))
+}
+
+/// One SOURCE pane: the library's unframed code body with lagrange's syntect
+/// markup handed over via `code_html`. The card around it owns the only
+/// header, so the pane carries no chrome of its own.
+fn live_source_pane(lang: LiveLang, source: &str) -> VNode {
+    VNode::Element(Box::new(
+        el("div")
+            .attr("class", "lg-live-src")
+            .attr("data-lang-group", lang.as_str())
+            .attr("style", HIDDEN)
             .child(CodeHighlight(CodeHighlightProps {
-                language: lang.to_string(),
-                code: src.to_string(),
-                code_html: Some(highlighted),
+                language: lang.as_str().to_string(),
+                code: source.to_string(),
+                code_html: Some(highlight::highlight(source, lang.as_str())),
+                show_header: false,
+                framed: false,
+                copyable: false,
                 ..Default::default()
             })),
     ))
 }
 
-fn render_live_block(source: &str, rendered_html: Option<&String>) -> VNode {
-    let live_html = rendered_html
-        .map(|html| std::collections::HashMap::from([(source.to_string(), html.clone())]))
-        .unwrap_or_default();
-    render_live_pair(
-        Some(source),
-        None,
-        &live_html,
-        &crate::config::LiveConfig::default(),
-        Path::new(""),
-    )
-}
-
-fn render_live_pair(
-    rust_src: Option<&str>,
-    tsx_src: Option<&str>,
-    live_html: &std::collections::HashMap<String, String>,
-    _live_config: &crate::config::LiveConfig,
-    out_dir: &Path,
-) -> VNode {
-    let has_rust = rust_src.is_some();
-    let has_tsx = tsx_src.is_some();
-
-    let mut children = Vec::new();
-
-    // Language toggle row: Rust | TSX
-    children.push(VNode::Element(Box::new(
-        el("div").attr("class", "lg-live-langs").children(vec![
-            VNode::Element(Box::new(
-                el("button")
-                    .attr(
-                        "class",
-                        if has_tsx {
-                            "lg-live-lang"
-                        } else {
-                            "lg-live-lang active"
-                        },
-                    )
-                    .attr("data-lang", "rust")
-                    .child(txt("Rust")),
-            )),
-            VNode::Element(Box::new(
-                el("button")
-                    .attr(
-                        "class",
-                        if has_tsx {
-                            "lg-live-lang active"
-                        } else {
-                            "lg-live-lang"
-                        },
-                    )
-                    .attr("data-lang", "tsx")
-                    .child(txt("TSX")),
-            )),
-        ]),
-    )));
-
-    // State toggle row: Preview | Source
-    children.push(VNode::Element(Box::new(
-        el("div").attr("class", "lg-live-tabs").children(vec![
-            VNode::Element(Box::new(
-                el("button")
-                    .attr("class", "lg-live-tab active")
-                    .attr("data-tab", "preview")
-                    .child(txt("Preview")),
-            )),
-            VNode::Element(Box::new(
-                el("button")
-                    .attr("class", "lg-live-tab")
-                    .attr("data-tab", "source")
-                    .child(txt("Source")),
-            )),
-        ]),
-    )));
-
-    // Rust preview pane
-    let rust_html = rust_src.and_then(|s| live_html.get(s));
-    let rust_preview = if let Some(html) = rust_html {
-        Card(CardProps {
-            children: VNode::Element(Box::new(
-                el("div")
-                    .attr("class", "lg-live-preview-inner")
-                    .dangerous_inner_html(html),
-            )),
-            ..Default::default()
-        })
-    } else if has_rust {
-        EmptyState(EmptyStateProps {
-            description: Some("(live preview unavailable)".to_string()),
-            ..Default::default()
-        })
-    } else {
-        Card(CardProps { children: VNode::Element(Box::new(el("div").attr("class", "lg-live-preview-inner").attr("style","display:flex;align-items:center;justify-content:center;min-height:80px;color:var(--fg-sec)").child(txt("No Rust source provided")))), ..Default::default() })
-    };
-    children.push(VNode::Element(Box::new(
-        el("div")
-            .attr("class", "lg-live-preview")
-            .attr("data-lang-group", "rust")
-            .attr("style", if has_tsx { "display:none" } else { "" })
-            .child(rust_preview),
-    )));
-
-    // TSX preview pane
-    let tsx_content = if let Some(src) = tsx_src {
-        let hash = crate::live::short_hash(src);
-        let demo_dir = out_dir.join("static").join("demo").join(&hash);
-        let _ = fs::create_dir_all(&demo_dir);
-        let doc = format!(
-            "<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\"><style>body{{margin:0;padding:1rem;font-family:system-ui;background:#0b1220;color:#cfe3ff}}{lcss}</style></head><body>{body}</body></html>",
-            lcss = crate::theme::build_css(&crate::config::ThemeConfig::default()),
-            body = src,
-        );
-        let _ = fs::write(demo_dir.join("index.html"), &doc);
-        let url = format!("/static/demo/{hash}/");
-        VNode::Element(Box::new(
-            el("iframe")
-                .attr("src", &url)
-                .attr(
-                    "style",
-                    "width:100%;height:300px;border:none;border-radius:4px",
-                )
-                .attr("sandbox", "allow-scripts"),
-        ))
-    } else if has_tsx {
-        VNode::Element(Box::new(
-            el("div")
-                .attr("class", "lg-live-preview-inner")
-                .attr("style", "display:flex;align-items:center;justify-content:center;min-height:80px;color:var(--fg-sec)")
-                .child(txt("TSX preview — set [live] preview_url in lagrange.toml to enable")),
-        ))
-    } else {
-        VNode::Element(Box::new(
-            el("div")
-                .attr("class", "lg-live-preview-inner")
-                .attr("style", "display:flex;align-items:center;justify-content:center;min-height:80px;color:var(--fg-sec)")
-                .child(txt("Add a ```hikari:tsx block after ```hikari:rust to enable TSX preview")),
-        ))
-    };
-    children.push(VNode::Element(Box::new(
-        el("div")
-            .attr("class", "lg-live-preview")
-            .attr("data-lang-group", "tsx")
-            .attr("style", if has_tsx { "" } else { "display:none" })
-            .child(Card(CardProps {
-                children: tsx_content,
-                ..Default::default()
-            })),
-    )));
-
-    // Source pane for Rust
-    if let Some(src) = rust_src {
-        children.push(live_source_pane("rust", src, "rust"));
-    }
-
-    // Source pane for TSX
-    if let Some(src) = tsx_src {
-        children.push(live_source_pane("tsx", src, "tsx"));
-    }
-
+/// The verbatim body a script copies — never shown.
+fn live_raw_pane(lang: LiveLang, source: &str) -> VNode {
     VNode::Element(Box::new(
-        el("div").attr("class", "lg-live-block").children(children),
+        el("pre")
+            .attr("class", "lg-live-raw")
+            .attr("data-lang-group", lang.as_str())
+            .attr("style", HIDDEN)
+            .child(txt(&pre_text(source))),
     ))
+}
+
+/// A `<pre>` body that survives the HTML parser byte for byte: the parser
+/// drops ONE newline right after the start tag, so a source that begins with
+/// one needs a sacrificial newline to keep its own.
+fn pre_text(source: &str) -> String {
+    if source.starts_with('\n') {
+        format!("\n{source}")
+    } else {
+        source.to_string()
+    }
 }
 
 // ── diagram block rendering (mermaid / math) ──────────────────────────────
@@ -569,50 +613,8 @@ fn render_diagram_block(kind: DiagramKind, source: &str) -> VNode {
     let lang = kind.source_lang();
     let highlighted = highlight::highlight(source, lang);
 
-    // The copy control IS the family's IconButton component (ghost, 32px,
-    // ContentCopy) — the size the page chrome's own top-right actions
-    // render on desktop (`useChromeActionSize`), which is the control this
-    // button sits next to in the reader's eye; at 28px it read as a
-    // different, tighter control beside the 36px pill (measured on the
-    // docs sites, 2026-11-29: pill 36.1 / header buttons 32 / this 28).
-    // The component's own clipboard handler is wasm-only and this
-    // lane is SSR, so the button is inert here; the docs shell's delegated
-    // handler copies the card's raw source (see `installCodeCopy`). No
-    // `data-copy` payload: `IconButtonProps` has no pass-through attribute,
-    // and the source lives in the card's own `.lg-diagram-raw`.
-    let copy_btn = IconButton(IconButtonProps {
-        icon: Some(hikari_components::prelude::MdiIcon::ContentCopy),
-        variant: IconButtonVariant::Ghost,
-        size: IconButtonSize::S32,
-        aria_label: Some("Copy code".to_string()),
-        title: Some("Copy code".to_string()),
-        ..Default::default()
-    });
-
-    // The pane switch IS the family's segmented control (the Rust SSR form of
-    // Vue `HkTabs variant="segmented"` — same sheet, same pre-measurement DOM,
-    // no second hand-written pill for the boot pass to swap away). Each
-    // trigger keeps its `data-pane` hook: the webui hydration re-parents the
-    // panes and keys off it, and the legacy lane's delegated runtime clicks it.
-    let toggle = SegmentedTabs(SegmentedTabsProps {
-        items: vec![
-            SegmentedTabOption {
-                key: "preview".to_string(),
-                label: "Preview".to_string(),
-                attrs: vec![("data-pane".to_string(), "preview".to_string())],
-                ..Default::default()
-            },
-            SegmentedTabOption {
-                key: "source".to_string(),
-                label: "Source".to_string(),
-                attrs: vec![("data-pane".to_string(), "source".to_string())],
-                ..Default::default()
-            },
-        ],
-        active_key: "preview".to_string(),
-        aria_label: "Preview / Source".to_string(),
-        ..Default::default()
-    });
+    let copy_btn = copy_button();
+    let toggle = pane_switch();
 
     VNode::Element(Box::new(
         el("div")
@@ -1041,6 +1043,384 @@ mod tests {
             real.contains("lg-diagram-loading"),
             "a real mermaid fence keeps the placeholder: {real}"
         );
+    }
+
+    // ── live demo cards ──────────────────────────────────────────────────
+
+    /// The SPEC §6 vectors, verbatim — every ID below is a known answer.
+    const TSX: &str = "export default () => <p>hi</p>;";
+    const RUST: &str = "rsx! {\n    Button { variant: ButtonVariant::Primary, \"Primary\" }\n}";
+
+    /// The snapshots map with one entry: `RUST` → `snapshot`.
+    fn snapshots(snapshot: Option<&str>) -> LiveHtml {
+        snapshot
+            .map(|html| (RUST.to_string(), html.to_string()))
+            .into_iter()
+            .collect()
+    }
+
+    /// Render `markdown` with that one snapshot behind it.
+    fn live_page(markdown: &str, snapshot: Option<&str>) -> String {
+        let blocks = parse(markdown);
+        render_seq(
+            blocks.iter().map(|block| (block, None)),
+            &snapshots(snapshot),
+        )
+        .render_to_html()
+    }
+
+    /// The start tags of the card's segmented-control triggers.
+    fn radio_triggers(html: &str) -> Vec<&str> {
+        html.split("<button")
+            .skip(1)
+            .filter(|rest| rest.starts_with(|c: char| c.is_whitespace()))
+            .map(|rest| &rest[..rest.find('>').unwrap()])
+            .filter(|tag| tag.contains("role=\"radio\""))
+            .collect()
+    }
+
+    /// The paired card: TSX first, then Rust.
+    fn paired() -> String {
+        live_page(
+            &format!("```hikari tsx\n{TSX}\n```\n\n```hikari rust\n{RUST}\n```\n"),
+            Some("<button>Primary</button>"),
+        )
+    }
+
+    /// The card's whole markup, as the SPEC §2.2 structure pins it. Presence
+    /// and exact start tags — the SSR emitter sorts attributes, so a start tag
+    /// is deterministic, but the ORDER of siblings is asserted separately.
+    ///
+    /// MUT:live-card-shape — dropping any attribute, class or anchor from
+    /// `render_live_card` turns its needle red; emitting the retired
+    /// `.lg-live-block` markup turns the last assertions red.
+    #[test]
+    fn a_paired_demo_is_one_card_in_the_spec_shape() {
+        let html = paired();
+        // ONE card for the two fences, carrying the SPEC's demo ID (V1).
+        assert_eq!(html.matches("<div class=\"lg-live\"").count(), 1, "{html}");
+        assert_eq!(
+            live::demo_id(Some(TSX), Some(RUST)),
+            "3c385dc6dcf16ae2",
+            "the card ID must be the SPEC vector"
+        );
+        assert!(
+            html.contains(
+                "<div class=\"lg-live\" data-live=\"3c385dc6dcf16ae2\" data-live-active=\"tsx\" data-live-langs=\"tsx rust\" data-view=\"preview\">"
+            ),
+            "root: {html}"
+        );
+
+        // Header: the language switch (data-lang triggers) on the left, the
+        // view switch (data-pane) and the family copy IconButton on the right.
+        assert!(
+            html.contains("<div class=\"lg-live-header\"><div data-tauri-drag-region=\"false\" data-variant=\"segmented\" class=\"hk-tabs\">"),
+            "header must open with the language control: {html}"
+        );
+        assert!(html.contains("<div class=\"lg-live-actions\">"), "{html}");
+        let triggers = radio_triggers(&html);
+        assert_eq!(
+            triggers.len(),
+            4,
+            "two controls of two options: {triggers:?}"
+        );
+        let trigger = |needle: &str| {
+            triggers
+                .iter()
+                .find(|tag| tag.contains(needle))
+                .unwrap_or_else(|| panic!("no trigger with {needle:?}: {triggers:?}"))
+        };
+        // TSX is the active language: checked, tabbable, data-active.
+        let tsx = trigger("data-lang=\"tsx\"");
+        assert!(
+            tsx.contains("aria-checked=\"true\"") && tsx.contains("data-active=\"true\""),
+            "{tsx}"
+        );
+        assert!(!tsx.contains("tabindex=\"-1\""), "{tsx}");
+        // Rust is one click away, arrow-reachable like the family control.
+        let rust = trigger("data-lang=\"rust\"");
+        assert!(
+            rust.contains("aria-checked=\"false\"") && rust.contains("tabindex=\"-1\""),
+            "{rust}"
+        );
+        assert!(!rust.contains("data-active"), "{rust}");
+        // The view opens on Preview.
+        let preview = trigger("data-pane=\"preview\"");
+        assert!(preview.contains("aria-checked=\"true\""), "{preview}");
+        let source = trigger("data-pane=\"source\"");
+        assert!(
+            source.contains("aria-checked=\"false\"") && source.contains("tabindex=\"-1\""),
+            "{source}"
+        );
+        // Language names are literal and never translated.
+        assert!(
+            html.contains(">TSX</button>") && html.contains(">Rust</button>"),
+            "{html}"
+        );
+        // The copy control is the family IconButton (ghost, 32px).
+        for needle in [
+            "hk-icon-button-ghost",
+            "hk-icon-button-32",
+            "aria-label=\"Copy code\"",
+        ] {
+            assert!(html.contains(needle), "missing {needle}: {html}");
+        }
+        assert!(html.contains("lg-live-actions\"><div data-tauri-drag-region=\"false\" data-variant=\"segmented\" class=\"hk-tabs\">"), "{html}");
+
+        // Preview: the TSX stage carries the injection anchor the docs
+        // shell's SSR step replaces (SPEC §2.1 key, V1) and its no-JS
+        // fallback; the Rust stage carries the snapshot and is hidden inline.
+        let key = live::tsx_key(TSX);
+        assert_eq!(
+            key, "bd2c999f818e038e",
+            "the tsx key must be the SPEC vector"
+        );
+        assert!(
+            html.contains(&format!(
+                "<div class=\"lg-live-preview\" data-pane=\"preview\"><div class=\"lg-live-stage\" data-lang-group=\"tsx\" data-live-tsx=\"{key}\"><!--lg-live-tsx:{key}--><div class=\"lg-live-fallback\">"
+            )),
+            "tsx stage: {html}"
+        );
+        // The active stage has NO inline style: it is what a reader without
+        // JavaScript sees.
+        assert!(
+            html.contains("</div></div><div class=\"lg-live-stage\" data-lang-group=\"rust\" style=\"display:none\"><button>Primary</button></div></div>"),
+            "rust stage: {html}"
+        );
+        // The snapshot is HTML, not escaped text.
+        assert!(!html.contains("&lt;button&gt;"), "{html}");
+
+        // Source view: hidden as a whole, each pane hidden too, and each an
+        // unframed code body.
+        assert!(
+            html.contains("<div class=\"lg-live-source\" data-pane=\"source\" style=\"display:none\"><div class=\"lg-live-src\" data-lang-group=\"tsx\" style=\"display:none\">"),
+            "source pane: {html}"
+        );
+        assert!(
+            html.contains(
+                "<div class=\"lg-live-src\" data-lang-group=\"rust\" style=\"display:none\">"
+            ),
+            "{html}"
+        );
+        assert!(html.contains("data-framed=\"false\""), "{html}");
+        assert!(
+            html.contains("source rust"),
+            "rust highlighting dropped: {html}"
+        );
+        assert_eq!(
+            html.matches("lg-live-header").count(),
+            1,
+            "one header: {html}"
+        );
+
+        // Raw bodies: verbatim, escaped, never shown.
+        assert!(
+            html.contains("<pre class=\"lg-live-raw\" data-lang-group=\"tsx\" style=\"display:none\">export default () =&gt; &lt;p&gt;hi&lt;/p&gt;;</pre>"),
+            "tsx raw: {html}"
+        );
+        // A multi-line body keeps its newlines and indentation.
+        assert!(
+            html.contains(&format!(
+                "<pre class=\"lg-live-raw\" data-lang-group=\"rust\" style=\"display:none\">{RUST}</pre>"
+            )),
+            "rust raw: {html}"
+        );
+
+        // The retired card — the iframe that showed TSX source as if it were
+        // HTML, the hand-written tabs — never comes back.
+        for retired in [
+            "lg-live-block",
+            "<iframe",
+            "/static/demo/",
+            "lg-live-tab",
+            "data-lg-source",
+        ] {
+            assert!(!html.contains(retired), "{retired} resurfaced: {html}");
+        }
+    }
+
+    /// The order of the fences is the author's business: either way it is the
+    /// same card, byte for byte.
+    #[test]
+    fn the_fence_order_does_not_change_the_card() {
+        let rust_first = live_page(
+            &format!("```hikari rust\n{RUST}\n```\n\n```hikari tsx\n{TSX}\n```\n"),
+            Some("<button>Primary</button>"),
+        );
+        assert_eq!(paired(), rust_first);
+    }
+
+    /// A lone fence is a card of one language: a caption instead of a switch,
+    /// and — for Rust with no TSX twin — no injection anchor at all.
+    #[test]
+    fn a_lone_rust_fence_is_a_single_language_card() {
+        for info in ["hikari", "hikari rust", "hikari:rust"] {
+            let html = live_page(
+                &format!("```{info}\n{RUST}\n```\n"),
+                Some("<button>x</button>"),
+            );
+            let id = live::demo_id(None, Some(RUST));
+            assert_eq!(id, "7f096bcfabbb70bb", "SPEC vector V3");
+            assert!(
+                html.contains(&format!(
+                    "<div class=\"lg-live\" data-live=\"{id}\" data-live-active=\"rust\" data-live-langs=\"rust\" data-view=\"preview\">"
+                )),
+                "{info}: {html}"
+            );
+            assert!(
+                html.contains("<span class=\"lg-live-lang\">Rust</span>"),
+                "{info}: {html}"
+            );
+            assert!(
+                !html.contains("data-lang="),
+                "{info}: a lone fence has no switch: {html}"
+            );
+            assert!(
+                !html.contains("data-live-tsx") && !html.contains("<!--lg-live-tsx:"),
+                "{info}: {html}"
+            );
+            // The one stage is on show, with its snapshot.
+            assert!(
+                html.contains("<div class=\"lg-live-stage\" data-lang-group=\"rust\"><button>x</button></div>"),
+                "{info}: {html}"
+            );
+            assert!(!html.contains("lg-live-unavailable"), "{info}: {html}");
+            assert_eq!(html.matches("lg-live-raw").count(), 1, "{info}: {html}");
+        }
+    }
+
+    #[test]
+    fn a_lone_tsx_fence_opens_on_its_fallback() {
+        let html = live_page(&format!("```hikari tsx\n{TSX}\n```\n"), None);
+        assert!(
+            html.contains("<div class=\"lg-live\" data-live=\"07256a06c2996d42\" data-live-active=\"tsx\" data-live-langs=\"tsx\" data-view=\"preview\">"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<span class=\"lg-live-lang\">TSX</span>"),
+            "{html}"
+        );
+        // No Rust stage — so nothing to call unavailable.
+        assert!(!html.contains("data-lang-group=\"rust\""), "{html}");
+        assert!(!html.contains("lg-live-unavailable"), "{html}");
+        assert!(
+            html.contains("<!--lg-live-tsx:bd2c999f818e038e-->"),
+            "{html}"
+        );
+    }
+
+    /// A snapshot and the "unavailable" note are mutually exclusive: exactly
+    /// one of them is in the stage.
+    #[test]
+    fn a_missing_snapshot_shows_the_note_and_a_present_one_does_not() {
+        let missing = live_page("```hikari rust\nR\n```\n", None);
+        assert!(
+            missing.contains("<div class=\"lg-live-stage\" data-lang-group=\"rust\"><div class=\"lg-live-unavailable\">Live preview unavailable for this example.</div></div>"),
+            "{missing}"
+        );
+        // A different body than the one that has a snapshot is unavailable too.
+        let other = live_page(
+            "```hikari rust\nrsx! { Other {} }\n```\n",
+            Some("<button>x</button>"),
+        );
+        assert!(other.contains("lg-live-unavailable"), "{other}");
+        assert_eq!(paired().matches("lg-live-unavailable").count(), 0);
+    }
+
+    /// Anything but blank lines between two fences keeps them two cards.
+    #[test]
+    fn a_paragraph_between_the_fences_makes_two_cards() {
+        let html = live_page(
+            &format!("```hikari tsx\n{TSX}\n```\n\nbetween\n\n```hikari rust\n{RUST}\n```\n"),
+            Some("<button>x</button>"),
+        );
+        assert_eq!(html.matches("<div class=\"lg-live\"").count(), 2, "{html}");
+        let split = html.find("<p>between</p>").unwrap();
+        let (tsx_card, rust_card) = (&html[..split], &html[split..]);
+        assert!(
+            tsx_card.contains("data-live-langs=\"tsx\"")
+                && tsx_card.contains("data-live=\"07256a06c2996d42\""),
+            "{tsx_card}"
+        );
+        assert!(
+            rust_card.contains("data-live-langs=\"rust\"")
+                && rust_card.contains("data-live=\"7f096bcfabbb70bb\""),
+            "{rust_card}"
+        );
+        // The paragraph is still between them, each card closed.
+        assert!(
+            html.contains("</div><p>between</p><div class=\"lg-live\""),
+            "{html}"
+        );
+    }
+
+    /// A fence nested in a container gets its snapshot too — the first card
+    /// renderer only looked at top-level blocks, so a quoted or listed demo
+    /// always said "unavailable".
+    #[test]
+    fn fences_inside_containers_get_their_snapshots() {
+        let quote = live_page(
+            &format!("> ```hikari rust\n> {RUST}\n> ```\n"),
+            Some("<button>x</button>"),
+        );
+        assert!(
+            quote.contains("<blockquote><div class=\"lg-live\""),
+            "{quote}"
+        );
+        assert!(
+            quote.contains("<button>x</button>") && !quote.contains("lg-live-unavailable"),
+            "{quote}"
+        );
+        let indented = |body: &str| {
+            body.lines()
+                .map(|line| format!("  {line}\n"))
+                .collect::<String>()
+        };
+        let list = live_page(
+            &format!(
+                "- demo:\n\n  ```hikari tsx\n{}  ```\n\n  ```hikari rust\n{}  ```\n",
+                indented(TSX),
+                indented(RUST)
+            ),
+            Some("<button>x</button>"),
+        );
+        assert!(
+            list.contains("<li>demo:<div class=\"lg-live\" data-live=\"3c385dc6dcf16ae2\""),
+            "{list}"
+        );
+        assert!(list.contains("<button>x</button>"), "{list}");
+    }
+
+    /// A body that begins with a newline keeps it: the HTML parser drops ONE
+    /// newline after a `<pre>` start tag, so the pane ships a sacrificial one.
+    #[test]
+    fn a_raw_body_survives_the_pre_newline_rule() {
+        let html = live_page("```hikari rust\n\n    rsx! { p {} }\n```\n", None);
+        assert!(
+            html.contains("style=\"display:none\">\n\n    rsx! { p {} }</pre>"),
+            "{html}"
+        );
+        // …and one that does not, gets none.
+        assert!(
+            paired().contains("style=\"display:none\">rsx! {\n    Button"),
+            "{}",
+            paired()
+        );
+    }
+
+    /// Both source panes are really highlighted: Rust and TSX both carry
+    /// syntect token classes, so the Source view is not escaped plain text.
+    #[test]
+    fn both_source_panes_are_highlighted() {
+        let html = paired();
+        assert!(html.contains("<span class=\"source rust\""), "{html}");
+        // TSX has no grammar of its own in syntect's default set; it is
+        // highlighted as JavaScript (see `highlight::highlight`).
+        assert!(
+            html.contains("<span class=\"source js\""),
+            "tsx is not highlighted: {html}"
+        );
+        assert!(html.contains("storage type function arrow js"), "{html}");
     }
 
     #[test]

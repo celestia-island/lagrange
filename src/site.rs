@@ -53,6 +53,17 @@ pub struct LangPage {
     /// these flags before deciding which vendor tags to inject. Build-time
     /// only — never serialized into lg-data.
     pub diagrams: crate::diagram::DiagramNeeds,
+    /// `tsxKey` of every TSX demo the body mounts, deduplicated in order of
+    /// appearance — the docs shell's SSR step resolves each to its component.
+    pub demos: Vec<String>,
+}
+
+/// A markdown file as the build read it: the source and its parsed blocks.
+/// Parsed once per build and shared by the live-demo collection and the page
+/// loop.
+struct ParsedDoc {
+    source: String,
+    blocks: Vec<markdown::SpannedBlock>,
 }
 
 /// All language variants of one logical page.
@@ -66,6 +77,9 @@ pub struct MultiPage {
 struct NavNode {
     title: String,
     href: String,
+    /// A `#` / `##` heading's `{icon=…}` suffix: a lucide name or a URL.
+    /// Page entries carry none here — their icon is the page's frontmatter.
+    icon: Option<String>,
     children: Vec<NavNode>,
 }
 
@@ -178,31 +192,71 @@ pub fn build(opts: &BuildOptions) -> Result<()> {
         ));
     }
 
-    // Live component blocks: scan all markdown for ```hikari blocks, compile
-    // them at build time, and collect the pre-rendered HTML. The render layer
-    // gracefully falls back to source-only for any blocks that fail to compile.
-    let mut all_live_sources: Vec<String> = Vec::new();
+    // Live demos. Every markdown file is parsed exactly once, here; the page
+    // loop below takes the AST from this cache. From those ASTs the unique
+    // Rust bodies are collected — each with every file and line it is
+    // written at, for the failure reports — and compiled for their
+    // snapshots. A body that does not compile leaves the card with a
+    // "preview unavailable" note, or fails the build under strict mode.
+    let live_settings = crate::live::LiveSettings::from_env();
+    let mut parsed: BTreeMap<PathBuf, ParsedDoc> = BTreeMap::new();
+    let mut rust_locations: Vec<(crate::live::DemoLocation, String)> = Vec::new();
+    // rustKey → (TSX body, Rust body): the manifest's site-wide demo table.
+    let mut rust_demos: BTreeMap<String, (Option<String>, String)> = BTreeMap::new();
     for lang in &langs {
         let lang_dir = opts.src.join(lang);
-        for md_path in walk_md(&lang_dir).unwrap_or_default() {
-            let source = std::fs::read_to_string(&md_path).unwrap_or_default();
+        for md_path in walk_md(&lang_dir)? {
+            if md_path.file_name().is_some_and(|f| f == "SUMMARY.md") {
+                continue;
+            }
+            let source = read_md_or_follow(&md_path)
+                .with_context(|| format!("read {}", md_path.display()))?;
             let blocks = markdown::parse_doc(&source);
-            all_live_sources.extend(crate::live::collect_sources(&blocks));
+            for demo in crate::live::collect_demos(&blocks) {
+                let Some(rust) = demo.rust else { continue };
+                rust_locations.push((
+                    crate::live::DemoLocation {
+                        file: md_path.clone(),
+                        line: rust.line,
+                    },
+                    rust.text.to_string(),
+                ));
+                // The first card a body appears in decides its TSX twin: a
+                // Rust body repeated with a different TSX body is one entry.
+                rust_demos
+                    .entry(crate::live::rust_key(rust.text))
+                    .or_insert_with(|| {
+                        (
+                            demo.tsx.map(|fence| fence.text.to_string()),
+                            rust.text.to_string(),
+                        )
+                    });
+            }
+            parsed.insert(md_path, ParsedDoc { source, blocks });
         }
     }
-    // Deduplicate across all languages — the same snippet appears in every
-    // language variant of the same page, but only needs to be compiled once.
-    all_live_sources.sort();
-    all_live_sources.dedup();
-    let live_html = if all_live_sources.is_empty() || std::env::var("LAGRANGE_SKIP_LIVE").is_ok() {
-        std::collections::HashMap::new()
-    } else {
-        info!(
-            "compiling {} live component block(s)…",
-            all_live_sources.len()
-        );
-        crate::live::compile_all(&all_live_sources, &opts.out)
-    };
+    let rust_examples = crate::live::rust_examples(rust_locations);
+    let live_html: crate::live::LiveHtml =
+        if rust_examples.is_empty() || std::env::var("LAGRANGE_SKIP_LIVE").is_ok() {
+            crate::live::LiveHtml::new()
+        } else {
+            info!("compiling {} live demo example(s)…", rust_examples.len());
+            crate::live::compile(&rust_examples, &live_settings)?.html
+        };
+    let demos: BTreeMap<String, crate::webui_lane::ManifestDemo> = rust_demos
+        .into_iter()
+        .map(|(key, (tsx, rust))| {
+            let rust_html = live_html.get(&rust).cloned();
+            (
+                key,
+                crate::webui_lane::ManifestDemo {
+                    tsx,
+                    rust,
+                    rust_html,
+                },
+            )
+        })
+        .collect();
 
     let base = site_base(&opts.site_url);
     // ── 1. For each language, parse its SUMMARY and render every markdown
@@ -279,18 +333,22 @@ pub fn build(opts: &BuildOptions) -> Result<()> {
                 continue;
             }
             let rel = md_path.strip_prefix(&lang_dir).unwrap_or(&md_path);
-            let source = read_md_or_follow(&md_path)
-                .with_context(|| format!("read {}", md_path.display()))?;
-
-            // Peel frontmatter off before parsing — the grammar never sees
-            // it. Blocks carry full-file source spans (frontmatter offset
-            // compensated), which knowledge.json and the search index
-            // reference.
+            // The AST comes from the cache the live-demo collection filled;
+            // frontmatter was never part of it (the grammar does not see
+            // it), while blocks carry full-file source spans with the
+            // frontmatter offset compensated — which knowledge.json and the
+            // search index reference.
+            let Some(ParsedDoc { source, blocks }) = parsed.remove(&md_path) else {
+                anyhow::bail!(
+                    "{} was parsed at the start of the build and is gone",
+                    md_path.display()
+                );
+            };
             let (_fm_kind, fm, _body_src) = frontmatter::strip(&source);
-            let blocks = markdown::parse_doc(&source);
-            // Render with live component HTML if any were pre-compiled.
-            let body_raw =
-                render::render_to_html_with_live(&blocks, &live_html, &config.live, &opts.out);
+            // Render with the snapshots of the demos that compiled.
+            let body_raw = render::render_to_html_with_live(&blocks, &live_html);
+            // The TSX bodies this page mounts, for the docs shell's build.
+            let page_demos = page_tsx_keys(&blocks);
             // Title: explicit frontmatter wins, else first heading, else default.
             let title = fm
                 .title
@@ -342,6 +400,9 @@ pub fn build(opts: &BuildOptions) -> Result<()> {
                         let is_section = node.href.is_empty();
 
                         let title = html_escape_text(&node.title);
+                        // A `#` / `##` heading's `{icon=…}`, when it is
+                        // something this lane can draw.
+                        let icon = nav_group_icon(node.icon.as_deref());
                         if has_kids {
                             let (wrapper, header, children) = if is_section {
                                 (
@@ -363,7 +424,7 @@ pub fn build(opts: &BuildOptions) -> Result<()> {
                             };
                             let head_inner = if is_section {
                                 format!(
-                                    "<div class=\"hk-sidebar-section-title-group\"><span class=\"hk-sidebar-section-title-primary\">{title}</span></div>"
+                                    "<div class=\"hk-sidebar-section-title-group\"><span class=\"hk-sidebar-section-title-primary\">{icon}{title}</span></div>"
                                 )
                             } else {
                                 // A parent entry is BOTH a link and a collapse
@@ -384,7 +445,7 @@ pub fn build(opts: &BuildOptions) -> Result<()> {
                             html.push_str("</div></div>");
                         } else if is_section {
                             html.push_str(&format!(
-                                "<div class=\"hk-sidebar-section-title\"><span>{title}</span></div>"
+                                "<div class=\"hk-sidebar-section-title\"><span>{icon}{title}</span></div>"
                             ));
                         } else {
                             html.push_str(&format!(
@@ -447,6 +508,7 @@ pub fn build(opts: &BuildOptions) -> Result<()> {
                     frontmatter: fm,
                     comments_mount,
                     diagrams,
+                    demos: page_demos,
                 },
             );
         }
@@ -479,14 +541,47 @@ pub fn build(opts: &BuildOptions) -> Result<()> {
         page_count += 1;
     }
 
+    // 2a. Redirects (`[[redirects]]`): the legacy lane serves each `from`
+    //     with a jump page; the manifest carries the normalized pairs for
+    //     the webui lane. A `from` that is a real page loses to the page.
+    let redirects = write_redirects(&opts.out, &config.redirects, &multi, &base)?;
+
     // 2a+. Manifest navs: now that page icons are collected, convert the
-    //      per-language SUMMARY trees.
+    //      per-language SUMMARY trees. Each language is converted against
+    //      its own pages and the default language's: an entry with no page
+    //      in this language falls back to the default language's page.
+    let empty_icons: BTreeMap<String, String> = BTreeMap::new();
+    let default_icons = page_icons.get(&default_lang).unwrap_or(&empty_icons);
+    let pages_by_lang: BTreeMap<&str, Vec<&str>> = langs
+        .iter()
+        .map(|lang| {
+            let paths = multi
+                .values()
+                .filter(|mp| mp.pages.contains_key(lang))
+                .map(|mp| mp.page_path.as_str())
+                .collect();
+            (lang.as_str(), paths)
+        })
+        .collect();
+    let default_pages = pages_by_lang
+        .get(default_lang.as_str())
+        .cloned()
+        .unwrap_or_default();
     let webui_navs: BTreeMap<String, Vec<crate::webui_lane::ManifestNavNode>> = webui_nav_trees
         .into_iter()
         .map(|(lang, nav)| {
-            let empty = BTreeMap::new();
-            let icons = page_icons.get(&lang).unwrap_or(&empty);
-            (lang.clone(), to_manifest_nav(&nav, icons))
+            let ctx = NavContext {
+                icons: page_icons.get(&lang).unwrap_or(&empty_icons),
+                default_icons,
+                pages: pages_by_lang
+                    .get(lang.as_str())
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]),
+                default_pages: default_pages.as_slice(),
+                default_lang: &default_lang,
+                base: &base,
+            };
+            (lang.clone(), to_manifest_nav(&nav, &ctx))
         })
         .collect();
 
@@ -566,6 +661,7 @@ pub fn build(opts: &BuildOptions) -> Result<()> {
                 timestamp_now().split('T').next().unwrap_or("")
             ),
             favicon: favicon_url,
+            sidebar_expand: config.layout.sidebar_policy().to_string(),
         },
         pages: multi
             .values()
@@ -581,13 +677,16 @@ pub fn build(opts: &BuildOptions) -> Result<()> {
                                 title: p.title.clone(),
                                 html: format!("{}\n{}", p.body, p.comments_mount),
                                 math: p.diagrams.math,
+                                demos: p.demos.clone(),
                             },
                         )
                     })
                     .collect(),
             })
             .collect(),
+        demos,
         navs: webui_navs,
+        redirects,
     };
     // The hikari webui lane's pages need the `hi-*` COMPONENT styles (code
     // highlight, tags) but never the legacy whole-page sheet — see
@@ -1088,7 +1187,8 @@ fn write_multi_page(
 
 // ── inline JavaScript ─────────────────────────────────────────────────────
 
-/// Minimal JS for live block tab toggling + code copy buttons.
+/// The page-side modules the legacy lane always ships (scrollbar, modal,
+/// clipboard) plus the live demo card's toggles.
 fn live_block_js() -> String {
     // Embed shared JS modules (vanilla, no framework):
     // - scrollbar.js: hikari overlay scrollbar port
@@ -1106,35 +1206,62 @@ fn live_block_js() -> String {
     );
     let suffix = r##"<script>
 (function(){
- /* ── live block tab toggling (language + preview/source) — delegated so
-    tabs keep working after the language switcher replaces #lg-body ── */
- document.addEventListener('click',function(e){
-  /* Language toggle: Rust vs TSX */
-  var lang=e.target&&e.target.closest?e.target.closest('.lg-live-lang'):null;
-  if(lang){
-   var block=lang.closest('.lg-live-block');if(!block)return;
-   var sel=lang.getAttribute('data-lang');
-   var langs=block.querySelectorAll('.lg-live-lang');
-   for(var i=0;i<langs.length;i++)langs[i].classList.remove('active');
-   lang.classList.add('active');
-   var previews=block.querySelectorAll('.lg-live-preview');
-   for(var i=0;i<previews.length;i++)previews[i].style.display=previews[i].getAttribute('data-lang-group')===sel?'':'none';
-   return;
+  /* ── live demo cards (.lg-live) ──
+     A card's state IS two attributes: data-live-active (tsx | rust) and
+     data-view (preview | source). apply() derives every pane's visibility
+     and both segmented controls' checked state from them, so the shipped
+     HTML — whose inline styles already agree with the attributes — needs no
+     init pass, and neither does a body the language switcher swaps in.
+     Delegated, so the toggles keep working across that swap. */
+  function apply(card){
+   var lang=card.getAttribute('data-live-active');
+   var view=card.getAttribute('data-view');
+   var panes=card.querySelectorAll('[data-lang-group]');
+   for(var i=0;i<panes.length;i++){
+    var p=panes[i],on=p.getAttribute('data-lang-group')===lang;
+    /* the raw bodies feed the copy control only — never shown */
+    if(p.classList.contains('lg-live-stage'))on=on&&view!=='source';
+    else if(p.classList.contains('lg-live-src'))on=on&&view==='source';
+    else on=false;
+    p.style.display=on?'':'none';
+   }
+   var ts=card.querySelectorAll('.hk-tabs-trigger');
+   for(var j=0;j<ts.length;j++){
+    var t=ts[j];
+    var sel=t.hasAttribute('data-lang')?t.getAttribute('data-lang')===lang:t.getAttribute('data-pane')===view;
+    t.setAttribute('aria-checked',sel?'true':'false');
+    if(sel){t.setAttribute('data-active','true');t.removeAttribute('tabindex')}
+    else{t.removeAttribute('data-active');t.setAttribute('tabindex','-1')}
+   }
   }
-  /* State toggle: Preview vs Source */
-  var tab=e.target&&e.target.closest?e.target.closest('.lg-live-tab'):null;
-  if(!tab)return;
-  var block=tab.closest('.lg-live-block');if(!block)return;
-  var tabs=block.querySelectorAll('.lg-live-tab');
-  for(var i=0;i<tabs.length;i++)tabs[i].classList.remove('active');
-  tab.classList.add('active');
-  var isSource=tab.getAttribute('data-tab')==='source';
-  var sel=(block.querySelector('.lg-live-lang.active')||{}).getAttribute('data-lang')||'tsx';
-  var previews=block.querySelectorAll('.lg-live-preview');
-  for(var i=0;i<previews.length;i++)previews[i].style.display=isSource?'none':previews[i].getAttribute('data-lang-group')===sel?'':'none';
-  var sources=block.querySelectorAll('[data-lg-source]');
-  for(var i=0;i<sources.length;i++)sources[i].style.display=isSource&&sources[i].getAttribute('data-lang-group')===sel?'':'none';
- });
+  function pick(t){
+   var card=t.closest('.lg-live');if(!card)return;
+   if(t.hasAttribute('data-lang'))card.setAttribute('data-live-active',t.getAttribute('data-lang'));
+   else if(t.hasAttribute('data-pane'))card.setAttribute('data-view',t.getAttribute('data-pane'));
+   else return;
+   apply(card);
+  }
+  document.addEventListener('click',function(e){
+   var t=e.target&&e.target.closest?e.target.closest('.lg-live .hk-tabs-trigger'):null;
+   if(t)pick(t);
+  });
+  /* The segmented control is a radiogroup with a roving tabindex: only the
+     selected option is a tab stop, so arrow keys are how a keyboard reaches
+     the other one. */
+  document.addEventListener('keydown',function(e){
+   var k=e.key;
+   if(k!=='ArrowLeft'&&k!=='ArrowRight'&&k!=='ArrowUp'&&k!=='ArrowDown')return;
+   var t=e.target&&e.target.closest?e.target.closest('.lg-live .hk-tabs-trigger'):null;
+   if(!t)return;
+   var group=t.parentNode.querySelectorAll('.hk-tabs-trigger');
+   if(group.length<2)return;
+   e.preventDefault();
+   var i=Array.prototype.indexOf.call(group,t);
+   var step=(k==='ArrowLeft'||k==='ArrowUp')?-1:1;
+   var next=group[(i+step+group.length)%group.length];
+   next.focus();
+   pick(next);
+  });
 })();
 </script>"##;
     prefix + suffix
@@ -1196,7 +1323,9 @@ const LAGRANGE_JS_TEMPLATE: &str = r##"<script>
   /* chrome i18n — re-apply UI strings after every render (body is swapped) */
   var si=document.getElementById('lg-search-input');if(si)si.placeholder=lgUI.t('search');
   var sc=document.getElementById('lg-search-clear');if(sc){sc.title=lgUI.t('clearSearch');sc.setAttribute('aria-label',lgUI.t('clearSearch'))}
-  var cp=document.querySelectorAll('.hk-code-highlight-copy,.hi-code-highlight-copy,.lg-diagram-actions .hk-icon-button');for(var i=0;i<cp.length;i++){cp[i].title=lgUI.t('copyCode');cp[i].setAttribute('aria-label',lgUI.t('copyCode'))}
+  var cp=document.querySelectorAll('.hk-code-highlight-copy,.hi-code-highlight-copy,.lg-diagram-actions .hk-icon-button,.lg-live-actions .hk-icon-button');for(var i=0;i<cp.length;i++){cp[i].title=lgUI.t('copyCode');cp[i].setAttribute('aria-label',lgUI.t('copyCode'))}
+   /* live demo cards: the Preview | Source captions (TSX / Rust are not translated) */
+   var lt=document.querySelectorAll('.lg-live .hk-tabs-trigger[data-pane]');for(var i=0;i<lt.length;i++)lt[i].textContent=lgUI.t(lt[i].getAttribute('data-pane'));
   var nt=document.querySelector('.lg-nav-toggle');if(nt){nt.title=lgUI.t('nav');nt.setAttribute('aria-label',lgUI.t('nav'))}
   /* diagrams — render mermaid/KaTeX previews in the freshly swapped body */
   if(window.lgDiagram)window.lgDiagram.init();
@@ -1286,6 +1415,14 @@ const LAGRANGE_JS_TEMPLATE: &str = r##"<script>
   if(ar)ar.classList.toggle('rotated',!ex);
  });
 
+ /* The body a live demo card copies: the ACTIVE language's raw source —
+    the card's state is its data-live-active attribute. */
+ function activeLiveRaw(card){
+  var lang=card.getAttribute('data-live-active');
+  var raws=card.querySelectorAll('.lg-live-raw');
+  for(var i=0;i<raws.length;i++)if(raws[i].getAttribute('data-lang-group')===lang)return raws[i].textContent;
+  return '';
+ }
  /* ── code copy — delegated so buttons keep working after rL body swaps ── */
  document.addEventListener('click',function(e){
   if(!e.target||!e.target.closest)return;
@@ -1293,10 +1430,13 @@ const LAGRANGE_JS_TEMPLATE: &str = r##"<script>
      library card: no `data-copy` (its props do not pass attributes through),
      so its payload is the card's own hidden raw source. The fenced blocks'
      card button has no payload either — their code sits in the card. */
-  var dia=e.target.closest('.lg-diagram .lg-diagram-actions .hk-icon-button');
-  var btn=dia;
+  var lv=e.target.closest('.lg-live .lg-live-actions .hk-icon-button');
+  var dia=lv?null:e.target.closest('.lg-diagram .lg-diagram-actions .hk-icon-button');
+  var btn=dia||lv;
   var payload='';
-  if(dia){
+  if(lv){
+   payload=activeLiveRaw(lv.closest('.lg-live'));
+  }else if(dia){
    var raw=dia.closest('.lg-diagram').querySelector('.lg-diagram-raw');
    payload=raw?raw.textContent:'';
   }else{
@@ -1489,6 +1629,22 @@ fn build_comments_mount(
     comments::mount_html(&input)
 }
 
+/// The `tsxKey`s of a page's TSX demos: deduplicated, in order of
+/// appearance. The same walk the renderer runs, so a key is listed exactly
+/// when the body carries a `[data-live-tsx]` stage for it.
+fn page_tsx_keys(blocks: &[markdown::SpannedBlock]) -> Vec<String> {
+    let mut keys: Vec<String> = Vec::new();
+    for key in crate::live::collect_demos(blocks)
+        .iter()
+        .filter_map(crate::live::Demo::tsx_key)
+    {
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+    keys
+}
+
 fn first_heading(blocks: &[markdown::SpannedBlock]) -> Option<String> {
     for b in blocks {
         if let markdown::Block::Heading { text, .. } = &b.block {
@@ -1534,10 +1690,11 @@ fn parse_summary(path: &Path) -> Result<Vec<NavNode>> {
             if let Some(section) = current_section.take() {
                 roots.push(section);
             }
-            let title = trimmed.trim_start_matches('#').trim().to_string();
+            let (title, icon) = split_summary_heading(trimmed);
             current_section = Some(NavNode {
                 title,
                 href: String::new(),
+                icon,
                 children: Vec::new(),
             });
             section_depth = 0;
@@ -1545,10 +1702,11 @@ fn parse_summary(path: &Path) -> Result<Vec<NavNode>> {
         }
         // ## Sub-section within a section
         if trimmed.starts_with("##") {
-            let title = trimmed.trim_start_matches('#').trim().to_string();
+            let (title, icon) = split_summary_heading(trimmed);
             let sub = NavNode {
                 title,
                 href: String::new(),
+                icon,
                 children: Vec::new(),
             };
             if let Some(ref mut sec) = current_section {
@@ -1579,6 +1737,7 @@ fn parse_summary(path: &Path) -> Result<Vec<NavNode>> {
         let node = NavNode {
             title: title.to_string(),
             href: rewrite_nav_link(url),
+            icon: None,
             children: Vec::new(),
         };
 
@@ -1602,6 +1761,31 @@ fn parse_summary(path: &Path) -> Result<Vec<NavNode>> {
         roots.push(section);
     }
     Ok(roots)
+}
+
+/// Split a SUMMARY heading line into its title and its group icon.
+///
+/// `## Buttons & actions {icon=pointer}` is the title `Buttons & actions`
+/// with the lucide icon `pointer`; a URL in the braces is an image instead.
+/// The suffix counts only at the very end of the heading, so a title that
+/// merely contains braces keeps them. An empty value (`{icon=}`) strips the
+/// suffix and declares no icon.
+fn split_summary_heading(line: &str) -> (String, Option<String>) {
+    let text = line.trim_start_matches('#').trim();
+    let (head, value) = match text.rfind("{icon=") {
+        Some(open) => match text[open + "{icon=".len()..].strip_suffix('}') {
+            Some(value) => (&text[..open], Some(value.trim())),
+            None => (text, None),
+        },
+        None => (text, None),
+    };
+    let title = head.trim().to_string();
+    // An explicit "no icon" on a group beats inheriting a default.
+    let icon = match value {
+        Some(value) if !value.is_empty() => Some(value.to_string()),
+        _ => None,
+    };
+    (title, icon)
 }
 
 fn rewrite_nav_link(url: &str) -> String {
@@ -1638,36 +1822,129 @@ fn rewrite_nav_link(url: &str) -> String {
     }
 }
 
+/// What converting one language's SUMMARY tree needs to know about the site.
+struct NavContext<'a> {
+    /// This language's page icons, by page path.
+    icons: &'a BTreeMap<String, String>,
+    /// The default language's — a translation that declares no `icon`
+    /// inherits the default language's for the same page.
+    default_icons: &'a BTreeMap<String, String>,
+    /// Page paths this language has a translation of.
+    pages: &'a [&'a str],
+    /// Page paths the default language has.
+    default_pages: &'a [&'a str],
+    default_lang: &'a str,
+    /// The site's base path (`""` at the domain root).
+    base: &'a str,
+}
+
+/// The flat page path a SUMMARY link resolves to, or `None` when the link
+/// does not point at a page of this site (an external URL, a bare fragment, an
+/// asset, or a root-absolute path written against the deployed host).
+///
+/// A directory link (`guide/`, written without an extension) lands on that
+/// directory's `index.html`.
+fn nav_page_path(href: &str) -> Option<String> {
+    let lower = href.to_ascii_lowercase();
+    if lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || href.starts_with("//")
+        || lower.starts_with("mailto:")
+    {
+        return None;
+    }
+    let bare = href.split('#').next().unwrap_or("");
+    if bare.is_empty() || bare.starts_with('/') {
+        return None;
+    }
+    let lower = bare.to_ascii_lowercase();
+    let lookup = if lower.ends_with(".html") || lower.ends_with(".md") {
+        bare.to_string()
+    } else if lower.contains('.') {
+        // An asset, or any file the build never emits as a page.
+        return None;
+    } else {
+        format!("{}/index.html", bare.trim_end_matches('/'))
+    };
+    Some(page_path_of(&lookup))
+}
+
 /// SUMMARY tree → the webui lane's manifest nav (lang-relative hrefs —
 /// the shell prefixes the language segment itself).
+///
+/// Two things are resolved here rather than in the shell, because only the
+/// build knows them:
+///
+/// - **icons** — a heading's `{icon=…}` wins; a page entry takes its page's
+///   frontmatter `icon`, this language's or, when the translation declares
+///   none, the default language's;
+/// - **fallback** — an entry whose page has no translation in this language
+///   but has one in the default language links to that page with a
+///   root-absolute URL (`/en/guides/x.html`), which the shell loads as a
+///   whole page, and says so with `fallback: true`. Without it the entry
+///   would be a 404 under the per-language URL scheme.
 fn to_manifest_nav(
     nodes: &[NavNode],
-    icons: &BTreeMap<String, String>,
+    ctx: &NavContext<'_>,
 ) -> Vec<crate::webui_lane::ManifestNavNode> {
     nodes
         .iter()
         .map(|n| {
-            // Section headers carry no href and therefore no icon — the
-            // shell renders group dots for them.
-            // Anchored links (`page.md#frag`) resolve to their page's icon
-            // (fragment stripped). Directory links (`guide/`, written without
-            // an extension in the SUMMARY) resolve to that directory's
-            // `index.html` — the same landing page the link serves.
             let href = rewrite_nav_link(&n.href);
-            let bare = href.split('#').next().unwrap_or("");
-            let lookup = if !bare.is_empty() && !bare.ends_with(".html") && !bare.contains('.') {
-                format!("{bare}index.html")
-            } else {
-                bare.to_string()
+            let page = nav_page_path(&href);
+            let fallback = page
+                .as_deref()
+                .filter(|path| !ctx.pages.contains(path) && ctx.default_pages.contains(path));
+            let href = match fallback {
+                Some(path) => {
+                    let fragment = href
+                        .rsplit_once('#')
+                        .map(|(_, fragment)| format!("#{fragment}"))
+                        .unwrap_or_default();
+                    format!(
+                        "{base}/{lang}/{path}{fragment}",
+                        base = ctx.base,
+                        lang = ctx.default_lang,
+                        path = path,
+                        fragment = fragment
+                    )
+                }
+                None => href,
             };
+            let icon = n.icon.clone().or_else(|| {
+                page.as_deref().and_then(|path| {
+                    ctx.icons
+                        .get(path)
+                        .or_else(|| ctx.default_icons.get(path))
+                        .cloned()
+                })
+            });
             crate::webui_lane::ManifestNavNode {
                 title: n.title.clone(),
                 href,
-                icon: icons.get(&lookup).cloned(),
-                children: to_manifest_nav(&n.children, icons),
+                icon,
+                fallback: fallback.is_some(),
+                children: to_manifest_nav(&n.children, ctx),
             }
         })
         .collect()
+}
+
+/// A group heading's icon for the LEGACY sidebar. The split is the webui
+/// lane's own (`DocIcon`): a URL is an image; anything else is a lucide
+/// name, which needs the shell's icon set and has no glyph on this lane.
+fn nav_group_icon(icon: Option<&str>) -> String {
+    match icon {
+        Some(value)
+            if value.starts_with("//") || value.starts_with('/') || value.contains("://") =>
+        {
+            format!(
+                "<img class=\"lg-nav-icon\" src=\"{}\" alt=\"\" width=\"16\" height=\"16\">",
+                html_escape_text(value)
+            )
+        }
+        _ => String::new(),
+    }
 }
 
 fn walk_md(dir: &Path) -> Result<Vec<PathBuf>> {
@@ -1726,6 +2003,99 @@ fn walk_md_inner(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
         }
     }
     Ok(())
+}
+
+// ── redirects ────────────────────────────────────────────────────────────
+
+/// Serve `[[redirects]]` on the legacy lane and return the pairs for the
+/// manifest.
+///
+/// Every `from` gets a jump page — meta refresh plus a canonical link, and a
+/// plain link for a reader whose browser ignores the refresh. A `from` that is
+/// a real page is NOT written: the page wins, and the collision is said aloud
+/// (it is almost always a redirect left in place after the page came back).
+fn write_redirects(
+    out: &Path,
+    redirects: &[crate::config::RedirectConfig],
+    pages: &BTreeMap<String, MultiPage>,
+    base: &str,
+) -> Result<Vec<crate::webui_lane::ManifestRedirect>> {
+    let mut manifest = Vec::new();
+    for redirect in redirects {
+        let from = normalize_redirect_path(&redirect.from);
+        if from.is_empty() {
+            warn!("[[redirects]] has an empty `from` — skipped");
+            continue;
+        }
+        if pages.contains_key(&from) {
+            warn!(
+                "[[redirects]] `{}` is a real page — the page is served and the redirect is skipped",
+                from
+            );
+            continue;
+        }
+        let (to, target) = normalize_redirect_target(&redirect.to, base);
+        let page = out.join(&from);
+        if let Some(parent) = page.parent() {
+            fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
+        }
+        fs::write(&page, redirect_page(&target))
+            .with_context(|| format!("write redirect {}", page.display()))?;
+        manifest.push(crate::webui_lane::ManifestRedirect { from, to });
+    }
+    Ok(manifest)
+}
+
+/// The page path a redirect end names: `./a/b.md`, `/a/b.html` and `a/b`
+/// all read as the flat-site page they resolve to.
+fn normalize_redirect_path(path: &str) -> String {
+    let path = path.trim().trim_start_matches('/');
+    let path = path.strip_prefix("./").unwrap_or(path);
+    if path.is_empty() {
+        // Nothing named — never the site's index.
+        return String::new();
+    }
+    let lower = path.to_ascii_lowercase();
+    if lower.ends_with(".md") || lower.ends_with(".html") {
+        normalize_page_ref(path, "").unwrap_or_else(|| page_path_of(path))
+    } else {
+        page_path_of(path)
+    }
+}
+
+/// Where a redirect leads: `to` as a language-relative page path when it is
+/// one (for the manifest), and the URL the legacy jump page sends a reader
+/// to. An absolute URL passes through untouched.
+fn normalize_redirect_target(to: &str, base: &str) -> (String, String) {
+    let to = to.trim();
+    if to.starts_with("https://") || to.starts_with("http://") || to.starts_with("//") {
+        return (to.to_string(), to.to_string());
+    }
+    let (path, fragment) = match to.split_once('#') {
+        Some((path, fragment)) => (path, Some(fragment)),
+        None => (to, None),
+    };
+    let page = normalize_redirect_path(path);
+    let mut target = absolute_href(&page, base);
+    if let Some(fragment) = fragment {
+        target.push('#');
+        target.push_str(fragment);
+    }
+    (page, target)
+}
+
+/// The legacy lane's jump page for a moved URL.
+fn redirect_page(target: &str) -> String {
+    let target = html_escape_text(target);
+    format!(
+        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
+         <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n\
+         <title>Page moved</title>\n\
+         <link rel=\"canonical\" href=\"{target}\">\n\
+         <meta http-equiv=\"refresh\" content=\"0; url={target}\">\n\
+         </head>\n<body>\n<p>This page has moved to <a href=\"{target}\">{target}</a>.</p>\n\
+         </body>\n</html>\n"
+    )
 }
 
 // ── assets ────────────────────────────────────────────────────────────────
@@ -2372,7 +2742,7 @@ mod tests {
         );
         // The localize pass re-labels both shapes too.
         assert!(
-            js.contains("'.hk-code-highlight-copy,.hi-code-highlight-copy,.lg-diagram-actions .hk-icon-button'"),
+            js.contains("'.hk-code-highlight-copy,.hi-code-highlight-copy,.lg-diagram-actions .hk-icon-button,.lg-live-actions .hk-icon-button'"),
             "copy-code re-label misses the current fenced card"
         );
     }
@@ -2385,6 +2755,418 @@ mod tests {
             normalize_page_ref("../../escape.md", ""),
             Some("escape.html".to_string())
         );
+    }
+
+    // ── live demo manifest ──────────────────────────────────────────────
+
+    fn write(path: &Path, contents: &str) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(path, contents).unwrap();
+    }
+
+    fn fixture(config: &str) -> (tempfile::TempDir, BuildOptions) {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("docs");
+        write(&src.join("lagrange.toml"), config);
+        std::fs::create_dir_all(src.join("en")).unwrap();
+        let options = BuildOptions {
+            src: src.clone(),
+            out: dir.path().join("out"),
+            site_url: None,
+            default_lang: None,
+        };
+        (dir, options)
+    }
+
+    fn manifest(out: &Path) -> serde_json::Value {
+        let raw = std::fs::read_to_string(out.join("docs-manifest.json")).expect("manifest");
+        serde_json::from_str(&raw).expect("manifest JSON")
+    }
+
+    /// A page lists the `tsxKey` of every TSX demo its body mounts — the
+    /// SPEC §2.1 hash, deduplicated, in order of appearance — and a demo with
+    /// no Rust body stays out of the site-wide table.
+    #[test]
+    fn manifest_lists_a_pages_tsx_demos_in_order() {
+        let (_dir, options) =
+            fixture("[site]\ntitle = \"T\"\n[languages]\ndefault = \"en\"\norder = [\"en\"]\n");
+        let a = "bd2c999f818e038e"; // tsxKey("export default () => <p>hi</p>;")
+        let second = crate::live::tsx_key("export default () => <p>two</p>;");
+        write(
+            &options.src.join("en/demos.md"),
+            "# Demos\n\n```hikari tsx\nexport default () => <p>hi</p>;\n```\n\ntext\n\n```hikari tsx\nexport default () => <p>two</p>;\n```\n\n```hikari:tsx\nexport default () => <p>hi</p>;\n```\n",
+        );
+        build(&options).expect("build");
+
+        let json = manifest(&options.out);
+        let page = &json["pages"][0]["langs"]["en"];
+        assert_eq!(
+            page["demos"],
+            serde_json::json!([a, second]),
+            "deduplicated, first-seen order, every spelling: {page}"
+        );
+        // A card's anchor names the same key the list does.
+        let html = page["html"].as_str().unwrap();
+        assert_eq!(
+            html.matches(&format!("<!--lg-live-tsx:{a}-->")).count(),
+            2,
+            "{html}"
+        );
+        assert_eq!(
+            html.matches(&format!("data-live-tsx=\"{a}\"")).count(),
+            2,
+            "{html}"
+        );
+        assert_eq!(
+            html.matches(&format!("<!--lg-live-tsx:{second}-->"))
+                .count(),
+            1,
+            "{html}"
+        );
+        // The legacy page carries the same cards.
+        let legacy = std::fs::read_to_string(options.out.join("demos.html")).unwrap();
+        assert!(
+            legacy.contains(&format!("<!--lg-live-tsx:{a}-->")),
+            "{legacy}"
+        );
+        // No Rust body anywhere: nothing to compile, the table is empty.
+        assert_eq!(json["demos"], serde_json::json!({}), "{}", json["demos"]);
+        assert!(
+            !options.out.join("live-blocks").exists(),
+            "no scratch in the site output"
+        );
+    }
+
+    // ── SUMMARY group icons and fallback nav items ──────────────────────
+
+    #[test]
+    fn summary_headings_split_their_icon_suffix() {
+        assert_eq!(
+            split_summary_heading("## Buttons & actions {icon=pointer}"),
+            ("Buttons & actions".to_string(), Some("pointer".to_string()))
+        );
+        assert_eq!(
+            split_summary_heading("# Layer 1 {icon=https://example.com/a.png}"),
+            (
+                "Layer 1".to_string(),
+                Some("https://example.com/a.png".to_string())
+            )
+        );
+        assert_eq!(
+            split_summary_heading("### Deep {icon= spaced-name  }"),
+            ("Deep".to_string(), Some("spaced-name".to_string()))
+        );
+        // No suffix: the title is the whole heading.
+        assert_eq!(
+            split_summary_heading("## Plain"),
+            ("Plain".to_string(), None)
+        );
+        // An empty value strips the suffix and declares no icon.
+        assert_eq!(
+            split_summary_heading("## None {icon=}"),
+            ("None".to_string(), None)
+        );
+        // Braces that do not END the heading are title text.
+        assert_eq!(
+            split_summary_heading("## The {icon=} escape"),
+            ("The {icon=} escape".to_string(), None)
+        );
+    }
+
+    #[test]
+    fn nav_page_path_resolves_page_links_only() {
+        assert_eq!(nav_page_path("a.html"), Some("a.html".to_string()));
+        assert_eq!(nav_page_path("a.html#sec"), Some("a.html".to_string()));
+        assert_eq!(
+            nav_page_path("guide/"),
+            Some("guide/index.html".to_string())
+        );
+        assert_eq!(nav_page_path("guide"), Some("guide/index.html".to_string()));
+        assert_eq!(nav_page_path("README.html"), Some("index.html".to_string()));
+        for not_a_page in [
+            "https://x.com/a.html",
+            "//cdn/x.html",
+            "mailto:a@b.c",
+            "#frag",
+            "/root-absolute.html",
+            "file.pdf",
+        ] {
+            assert_eq!(nav_page_path(not_a_page), None, "{not_a_page}");
+        }
+    }
+
+    /// A group heading's `{icon=…}` reaches the manifest and the legacy
+    /// sidebar; a translation without a page falls back to the default
+    /// language's page and is not a broken link; a translation without an
+    /// `icon` inherits the default language's.
+    #[test]
+    fn nav_icons_and_fallbacks_reach_the_manifest() {
+        let (_dir, mut options) = fixture(
+            "[site]\ntitle = \"T\"\n[languages]\ndefault = \"en\"\norder = [\"en\", \"ja\"]\n",
+        );
+        write(
+            &options.src.join("en/SUMMARY.md"),
+            "# Guides {icon=book-open}\n- [Only English](./only-en.md)\n- [Shared](./both.md)\n## Advanced {icon=https://example.com/a.png}\n- [Shared Too](./both.md#top)\n",
+        );
+        write(
+            &options.src.join("ja/SUMMARY.md"),
+            "# ガイド {icon=book-open}\n- [英語のみ](./only-en.md)\n- [共通](./both.md)\n",
+        );
+        write(
+            &options.src.join("en/only-en.md"),
+            "---\ntitle: Only English\nicon: star\n---\nbody\n",
+        );
+        write(
+            &options.src.join("en/both.md"),
+            "---\ntitle: Both\nicon: layers\n---\nbody\n",
+        );
+        // The translation declares no `icon`.
+        write(
+            &options.src.join("ja/both.md"),
+            "---\ntitle: 共通\n---\n本文\n",
+        );
+        options.site_url = Some("https://x.example/docs".to_string());
+        build(&options).expect("build");
+
+        let json = manifest(&options.out);
+        let en = &json["navs"]["en"][0];
+        assert_eq!(en["title"], "Guides");
+        assert_eq!(
+            en["icon"], "book-open",
+            "a heading icon is the group's: {en}"
+        );
+        assert!(en.get("fallback").is_none(), "{en}");
+        let only_en = &en["children"][0];
+        assert_eq!(
+            only_en["icon"], "star",
+            "a page's icon is its frontmatter's"
+        );
+        assert_eq!(only_en["href"], "only-en.html");
+        assert!(only_en.get("fallback").is_none(), "{only_en}");
+        let advanced = &en["children"][2];
+        assert_eq!(advanced["icon"], "https://example.com/a.png", "{advanced}");
+        assert_eq!(advanced["children"][0]["href"], "both.html#top");
+        assert_eq!(
+            advanced["children"][0]["icon"], "layers",
+            "an anchored link takes its page's icon"
+        );
+
+        let ja = &json["navs"]["ja"][0];
+        assert_eq!(ja["title"], "ガイド", "the icon suffix is stripped: {ja}");
+        assert_eq!(ja["icon"], "book-open");
+        // No page in Japanese, one in the default language: a root-absolute
+        // link to it, with the site base, and the flag.
+        let fallback = &ja["children"][0];
+        assert_eq!(fallback["href"], "/docs/en/only-en.html", "{fallback}");
+        assert_eq!(fallback["fallback"], true, "{fallback}");
+        assert_eq!(fallback["icon"], "star", "the default language page's icon");
+        // A translated page keeps its language-relative href, and inherits
+        // the default language's icon when its frontmatter has none.
+        let shared = &ja["children"][1];
+        assert_eq!(shared["href"], "both.html", "{shared}");
+        assert!(shared.get("fallback").is_none(), "{shared}");
+        assert_eq!(shared["icon"], "layers", "{shared}");
+
+        // The fallback entry is NOT a broken link.
+        let status: BuildStatus = serde_json::from_str(
+            &std::fs::read_to_string(options.out.join("build_status.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(status.broken_links.is_empty(), "{:?}", status.broken_links);
+
+        // The legacy sidebar: the group icon that is a URL renders; a lucide
+        // name has no glyph on this lane; the suffix never leaks into a title.
+        let legacy = std::fs::read_to_string(options.out.join("both.html")).unwrap();
+        let nav =
+            &legacy[legacy.find("id=\"lg-sidebar\"").unwrap()..legacy.find("</nav>").unwrap()];
+        assert!(
+            nav.contains("<img class=\"lg-nav-icon\" src=\"https://example.com/a.png\" alt=\"\" width=\"16\" height=\"16\">Advanced"),
+            "{nav}"
+        );
+        assert!(
+            nav.contains("hk-sidebar-section-title-primary\">Guides</span>"),
+            "{nav}"
+        );
+        assert!(!nav.contains("{icon="), "{nav}");
+        // A translated sidebar travels in the page's language data.
+        let start = legacy
+            .find("<script type=\"application/json\" id=\"lg-data\">")
+            .unwrap()
+            + "<script type=\"application/json\" id=\"lg-data\">".len();
+        let end = start + legacy[start..].find("</script>").unwrap();
+        let data: serde_json::Value = serde_json::from_str(&legacy[start..end]).unwrap();
+        let ja_sidebar = data["ja"]["sidebar_html"].as_str().unwrap();
+        assert!(
+            ja_sidebar.contains("hk-sidebar-section-title-primary\">ガイド</span>"),
+            "{ja_sidebar}"
+        );
+        assert!(!ja_sidebar.contains("{icon="), "{ja_sidebar}");
+    }
+
+    /// Without the key the sidebar policy is `all`; `auto` is passed through.
+    #[test]
+    fn the_sidebar_expand_policy_reaches_the_manifest() {
+        let (_dir, options) =
+            fixture("[site]\ntitle = \"T\"\n[languages]\ndefault = \"en\"\norder = [\"en\"]\n");
+        write(&options.src.join("en/index.md"), "# Home\nbody\n");
+        build(&options).expect("build");
+        assert_eq!(manifest(&options.out)["site"]["sidebarExpand"], "all");
+
+        let (dir, options) = fixture("[site]\ntitle = \"T\"\n[languages]\ndefault = \"en\"\norder = [\"en\"]\n[layout]\nsidebar_expand = \"auto\"\n");
+        write(&options.src.join("en/index.md"), "# Home\nbody\n");
+        build(&options).expect("build");
+        assert_eq!(manifest(&options.out)["site"]["sidebarExpand"], "auto");
+        drop(dir);
+    }
+
+    // ── redirects ────────────────────────────────────────────────────────
+
+    #[test]
+    fn redirects_write_jump_pages_and_reach_the_manifest() {
+        let (_dir, mut options) = fixture("[site]\ntitle = \"T\"\n[languages]\ndefault = \"en\"\norder = [\"en\"]\n[[redirects]]\nfrom = \"old/a.html\"\nto = \"guides/b.html\"\n\n[[redirects]]\nfrom = \"legacy/c.md\"\nto = \"guides/b.html#sec\"\n");
+        write(&options.src.join("en/guides/b.md"), "# B\nbody\n");
+        options.site_url = Some("https://x.example/docs".to_string());
+        build(&options).expect("build");
+
+        let jump = std::fs::read_to_string(options.out.join("old/a.html")).expect("jump page");
+        assert!(
+            jump.contains("<meta http-equiv=\"refresh\" content=\"0; url=/docs/guides/b.html\">"),
+            "{jump}"
+        );
+        assert!(
+            jump.contains("<link rel=\"canonical\" href=\"/docs/guides/b.html\">"),
+            "{jump}"
+        );
+        assert!(jump.contains("<a href=\"/docs/guides/b.html\">"), "{jump}");
+        // A `.md` `from` folds like a page; a fragment on `to` survives.
+        let anchored =
+            std::fs::read_to_string(options.out.join("legacy/c.html")).expect("jump page");
+        assert!(
+            anchored.contains("url=/docs/guides/b.html#sec"),
+            "{anchored}"
+        );
+
+        let json = manifest(&options.out);
+        assert_eq!(
+            json["redirects"],
+            serde_json::json!([
+                {"from": "old/a.html", "to": "guides/b.html"},
+                {"from": "legacy/c.html", "to": "guides/b.html"},
+            ]),
+            "{}",
+            json["redirects"]
+        );
+    }
+
+    /// A `from` that is a real page loses: the page is served, the redirect
+    /// is dropped from the manifest, and the build says so.
+    #[test]
+    fn a_redirect_that_shadows_a_real_page_is_dropped() {
+        let (_dir, options) = fixture("[site]\ntitle = \"T\"\n[languages]\ndefault = \"en\"\norder = [\"en\"]\n[[redirects]]\nfrom = \"guides/b.html\"\nto = \"other.html\"\n[[redirects]]\nfrom = \"gone.html\"\nto = \"guides/b.html\"\n");
+        write(
+            &options.src.join("en/guides/b.md"),
+            "---\ntitle: The real page\n---\nreal body\n",
+        );
+        build(&options).expect("build");
+        let page = std::fs::read_to_string(options.out.join("guides/b.html")).unwrap();
+        assert!(
+            page.contains("real body") && !page.contains("Page moved"),
+            "{page}"
+        );
+        let json = manifest(&options.out);
+        assert_eq!(
+            json["redirects"],
+            serde_json::json!([{"from": "gone.html", "to": "guides/b.html"}]),
+            "{}",
+            json["redirects"]
+        );
+    }
+
+    #[test]
+    fn redirect_paths_normalize_like_pages() {
+        assert_eq!(normalize_redirect_path("./a/b.md"), "a/b.html");
+        assert_eq!(normalize_redirect_path("/a/b.html"), "a/b.html");
+        assert_eq!(normalize_redirect_path("README.md"), "index.html");
+        assert_eq!(normalize_redirect_path("  "), "");
+        assert_eq!(
+            normalize_redirect_target("b.html#x", "/base"),
+            ("b.html".to_string(), "/base/b.html#x".to_string())
+        );
+        assert_eq!(
+            normalize_redirect_target("https://x.com/moved", "/base").1,
+            "https://x.com/moved"
+        );
+    }
+
+    // ── the legacy lane's runtime for the new card ──────────────────────
+
+    /// The copy handler reaches the live card's button and copies the ACTIVE
+    /// language's body; the re-label pass reaches it too.
+    ///
+    /// MUT:live-copy-active-lang — dropping the live branch leaves the copy
+    /// inert and turns these red.
+    #[test]
+    fn the_legacy_copy_handler_copies_the_active_live_language() {
+        let js = lagrange_js("");
+        assert!(
+            js.contains("var lv=e.target.closest('.lg-live .lg-live-actions .hk-icon-button');"),
+            "{js}"
+        );
+        assert!(
+            js.contains("payload=activeLiveRaw(lv.closest('.lg-live'));"),
+            "{js}"
+        );
+        assert!(
+            js.contains(
+                "if(raws[i].getAttribute('data-lang-group')===lang)return raws[i].textContent;"
+            ),
+            "{js}"
+        );
+        // The diagram card keeps its own payload.
+        assert!(js.contains("var dia=lv?null:e.target.closest('.lg-diagram .lg-diagram-actions .hk-icon-button');"), "{js}");
+        // Re-labelling: the copy button and the view captions.
+        assert!(js.contains(".lg-live-actions .hk-icon-button'"), "{js}");
+        assert!(
+            js.contains(
+                "var lt=document.querySelectorAll('.lg-live .hk-tabs-trigger[data-pane]');"
+            ),
+            "{js}"
+        );
+    }
+
+    /// The card's runtime derives every pane from the card's two state
+    /// attributes, and nothing of the retired tab markup survives.
+    #[test]
+    fn the_legacy_live_runtime_follows_the_card_state() {
+        let js = live_block_js();
+        for needle in [
+            ".lg-live .hk-tabs-trigger",
+            "card.setAttribute('data-live-active'",
+            "card.setAttribute('data-view'",
+            "card.getAttribute('data-live-active')",
+            "card.getAttribute('data-view')",
+            "p.classList.contains('lg-live-stage')",
+            "p.classList.contains('lg-live-src')",
+            "t.hasAttribute('data-lang')",
+        ] {
+            assert!(js.contains(needle), "runtime missing {needle:?}");
+        }
+        for retired in [
+            ".lg-live-block",
+            "lg-live-tab",
+            "lg-live-langs",
+            "data-lg-source",
+            "data-tab",
+        ] {
+            assert!(
+                !js.contains(retired),
+                "{retired} resurfaced in the legacy runtime"
+            );
+        }
+        // Still shipped on every page: the shared modules the copy control needs.
+        assert!(js.contains(include_str!("comments/clipboard.js")), "{js}");
     }
 
     // ── build record round trip ─────────────────────────────────────────

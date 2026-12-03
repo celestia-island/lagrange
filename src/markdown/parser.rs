@@ -302,22 +302,18 @@ fn parse_fenced_code(lines: &[&str], i: usize) -> Option<(Block, usize)> {
 }
 
 /// Route fences whose info string marks them as something other than plain
-/// code: ```` ```hikari ```` (live component compiled at build time) and
-/// ```` ```mermaid ```` / ```` ```math ```` (client-side rendered diagrams).
+/// code: a hikari live-demo fence (compiled at build time — see
+/// [`hikari_fence_lang`]) and ```` ```mermaid ```` / ```` ```math ````
+/// (client-side rendered diagrams).
 fn route_special_fence(info: &str, code: &str) -> Option<Block> {
     let source = || code.trim_end().to_string();
-    match info {
-        "hikari" => Some(Block::LiveComponent {
+    if let Some(lang) = hikari_fence_lang(info) {
+        return Some(Block::LiveComponent {
             source: source(),
-            lang: None,
-        }),
-        s if s.starts_with("hikari:") => {
-            let lang = s.strip_prefix("hikari:").unwrap().to_string();
-            Some(Block::LiveComponent {
-                source: source(),
-                lang: Some(lang),
-            })
-        }
+            lang,
+        });
+    }
+    match info {
         "mermaid" => Some(Block::Diagram {
             kind: crate::markdown::ast::DiagramKind::Mermaid,
             source: source(),
@@ -326,6 +322,38 @@ fn route_special_fence(info: &str, code: &str) -> Option<Block> {
             kind: crate::markdown::ast::DiagramKind::Math,
             source: source(),
         }),
+        _ => None,
+    }
+}
+
+/// The `lang` recorded on a hikari live-demo fence, or `None` when the info
+/// string is not one.
+///
+/// Exactly five info strings route to a live component, and they all mean one
+/// of two implementations:
+///
+/// | info string    | `lang`       | note                        |
+/// |----------------|--------------|-----------------------------|
+/// | `hikari tsx`   | `Some("tsx")`| canonical                  |
+/// | `hikari rust`  | `Some("rust")`| canonical                 |
+/// | `hikari`       | `None`       | legacy — an unlabeled body is Rust |
+/// | `hikari:tsx`   | `Some("tsx")`| legacy colon form          |
+/// | `hikari:rust`  | `Some("rust")`| legacy colon form         |
+///
+/// The match is EXACT, on the info string as the fence parser trims it. The
+/// bare and colon forms predate the two-language card and stay routable so no
+/// existing site's fence turns back into a plain code block; anything else —
+/// a second space (`hikari  tsx`), a tab, an unknown word or an unknown colon
+/// label (`hikari vue`, `hikari:foo`) — is NOT a live fence and renders as an
+/// ordinary code block. The docs shell scans the sources for the same five
+/// spellings to build the TSX modules: a looser match here would put a demo
+/// in the manifest that the shell never builds. A typo is visible as a
+/// missing card rather than silently compiled.
+pub(crate) fn hikari_fence_lang(info: &str) -> Option<Option<String>> {
+    match info {
+        "hikari tsx" | "hikari:tsx" => Some(Some("tsx".to_string())),
+        "hikari rust" | "hikari:rust" => Some(Some("rust".to_string())),
+        "hikari" => Some(None),
         _ => None,
     }
 }
@@ -1628,6 +1656,211 @@ mod list_tests {
                 Some(Block::CodeBlock { lang, .. }) if lang.as_deref() == Some("rust")
             ),
             "fence lost: {items:?}"
+        );
+    }
+}
+
+/// The hikari fence routing: which info strings open a live demo, and with
+/// which language label. Every spelling here is a contract another site
+/// already writes (or a typo that must stay a plain code block), so each one
+/// is pinned on its own.
+#[cfg(test)]
+mod hikari_fence_tests {
+    use super::*;
+
+    /// The `(source, lang)` of the single live component `src` parses to.
+    fn live(src: &str) -> (String, Option<String>) {
+        let blocks = parse(src);
+        let [block] = blocks.as_slice() else {
+            panic!("expected exactly one live component, got {blocks:?}");
+        };
+        let Block::LiveComponent { source, lang } = block else {
+            panic!("expected a live component, got {block:?}");
+        };
+        (source.clone(), lang.clone())
+    }
+
+    #[test]
+    fn the_canonical_spaced_form_labels_its_language() {
+        assert_eq!(
+            live("```hikari tsx\nexport default () => <p>hi</p>;\n```\n"),
+            (
+                "export default () => <p>hi</p>;".to_string(),
+                Some("tsx".to_string())
+            )
+        );
+        assert_eq!(
+            live("```hikari rust\nrsx! { p { \"x\" } }\n```\n"),
+            ("rsx! { p { \"x\" } }".to_string(), Some("rust".to_string()))
+        );
+    }
+
+    #[test]
+    fn the_legacy_spellings_still_route() {
+        // Bare `hikari` is Rust without a label.
+        assert_eq!(
+            live("```hikari\nrsx! { b { \"x\" } }\n```\n"),
+            ("rsx! { b { \"x\" } }".to_string(), None)
+        );
+        for (info, lang) in [("hikari:tsx", "tsx"), ("hikari:rust", "rust")] {
+            let fence = format!("```{info}\nbody\n```\n");
+            assert_eq!(
+                live(&fence),
+                ("body".to_string(), Some(lang.to_string())),
+                "{info}"
+            );
+        }
+    }
+
+    /// The match on the info string is EXACT. The docs shell scans the
+    /// sources for the same five spellings to build the TSX modules, so a
+    /// looser match here would list a demo the shell never builds.
+    #[test]
+    fn anything_but_the_five_spellings_is_a_plain_code_block() {
+        for info in [
+            "hikari  tsx", // two spaces
+            "hikari\ttsx", // a tab
+            "hikari tsx title=\"x\"",
+            "hikari vue",
+            "hikari TSX",
+            "hikari rustx",
+            "hikari:",
+            "hikari:foo",
+            "hikari:TSX",
+            "hikari tsx:rust",
+            "hikaris",
+        ] {
+            let blocks = parse(&format!("```{info}\nbody\n```\n"));
+            assert!(
+                matches!(
+                    &blocks[..],
+                    [Block::CodeBlock { lang, .. }] if lang.as_deref() == Some(info)
+                ),
+                "`{info:?}` must stay a plain code block, got {blocks:?}"
+            );
+        }
+        // Blank space AROUND the info string is the fence parser's own doing,
+        // the same for every fence: the trimmed string is what is matched.
+        assert_eq!(
+            live("```  hikari tsx \nbody\n```\n"),
+            ("body".to_string(), Some("tsx".to_string()))
+        );
+        assert!(matches!(
+            parse("```  hikari  tsx \nbody\n```\n")[..],
+            [Block::CodeBlock { .. }]
+        ));
+    }
+
+    /// The first fenced body anywhere below `blocks` — top level, inside a
+    /// quote or a div, or under a list item.
+    fn first_code(blocks: &[Block]) -> String {
+        fn find(blocks: &[Block]) -> Option<String> {
+            for block in blocks {
+                match block {
+                    Block::CodeBlock { code, .. } => return Some(code.clone()),
+                    Block::Blockquote(inner) | Block::Center(inner) => {
+                        let inner: Vec<Block> = inner.iter().map(|sb| sb.block.clone()).collect();
+                        if let Some(code) = find(&inner) {
+                            return Some(code);
+                        }
+                    }
+                    Block::Div { children, .. } => {
+                        let inner: Vec<Block> =
+                            children.iter().map(|sb| sb.block.clone()).collect();
+                        if let Some(code) = find(&inner) {
+                            return Some(code);
+                        }
+                    }
+                    Block::List { items, .. } => {
+                        for item in items {
+                            if let Some(code) = find(&item.children) {
+                                return Some(code);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            None
+        }
+        find(blocks).expect("a fenced body")
+    }
+
+    /// A demo body is the fence body and nothing else: byte for byte what the
+    /// fence parser reads, `trim_end()`ed, for every spelling and in every
+    /// container. The docs shell recomputes the demo keys from the sources
+    /// with a line-by-line port of this block syntax — an extra dedent, trim
+    /// or re-indent here would give one example two IDs.
+    ///
+    /// MUT:live-body-rewritten — touching `source` in `route_special_fence`
+    /// (a `trim()`, a dedent, a `lines()` rebuild) turns every case red.
+    #[test]
+    fn a_demo_body_is_the_fence_body_unchanged() {
+        // Leading blank line, irregular indentation, a tab, an inner blank
+        // line, trailing spaces and trailing blank lines, non-ASCII text.
+        let body = "\n  line one\n\ttabbed \n\n   中文 \u{1F600}   \n\n\n";
+        let as_text = format!("```text\n{body}```\n");
+        for info in [
+            "hikari tsx",
+            "hikari rust",
+            "hikari:tsx",
+            "hikari:rust",
+            "hikari",
+        ] {
+            let fence = format!("```{info}\n{body}```\n");
+            // Top level: the SAME lines as a plain ```text fence give the
+            // parser's own `code`; the demo must be exactly `code.trim_end()`.
+            let code = first_code(&parse(&as_text));
+            let block = &parse(&fence)[0];
+            assert_eq!(
+                crate::live::fence_of(block, None).unwrap().text,
+                code.trim_end(),
+                "{info}: the demo body must be the fence's code.trim_end()"
+            );
+            // In a container the lines reach the fence parser already
+            // unquoted / dedented, and the demo follows suit — whatever the
+            // parser does to them, it does to both fences alike.
+            let quote = |text: &str| {
+                text.lines()
+                    .map(|line| format!("> {line}\n"))
+                    .collect::<String>()
+            };
+            let list = |text: &str| {
+                format!(
+                    "- item\n\n{}",
+                    text.lines()
+                        .map(|line| format!("  {line}\n"))
+                        .collect::<String>()
+                )
+            };
+            for (container, render) in [
+                ("quote", quote as fn(&str) -> String),
+                ("list", list as fn(&str) -> String),
+            ] {
+                let code = first_code(&parse(&render(&as_text)));
+                let wrapped = render(&fence);
+                let blocks = parse_doc(&wrapped);
+                let demos = crate::live::collect_demos(&blocks);
+                assert_eq!(demos.len(), 1, "{info} / {container}: {demos:?}");
+                let found = demos[0].rust.or(demos[0].tsx).unwrap();
+                assert_eq!(found.text, code.trim_end(), "{info} / {container}");
+            }
+        }
+        // CRLF line endings are LF by the time the body is read.
+        assert_eq!(
+            live("```hikari rust\r\nrsx! { p {} }\r\n```\r\n"),
+            ("rsx! { p {} }".to_string(), Some("rust".to_string()))
+        );
+    }
+
+    #[test]
+    fn an_unterminated_hikari_fence_still_routes() {
+        assert_eq!(
+            live("```hikari tsx\nexport default () => <p>hi</p>;\n"),
+            (
+                "export default () => <p>hi</p>;".to_string(),
+                Some("tsx".to_string())
+            )
         );
     }
 }

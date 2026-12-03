@@ -43,7 +43,12 @@ pub(crate) fn highlight(code: &str, lang: &str) -> String {
 
     let syntax = SYNTAXES
         .find_syntax_by_token(lang)
-        .or_else(|| SYNTAXES.find_syntax_by_extension(lang));
+        .or_else(|| SYNTAXES.find_syntax_by_extension(lang))
+        // syntect's default set ships no TypeScript/JSX grammar.
+        .or_else(|| match lang {
+            "tsx" | "ts" | "jsx" => SYNTAXES.find_syntax_by_token("javascript"),
+            _ => None,
+        });
 
     match syntax {
         Some(syntax) => {
@@ -87,6 +92,40 @@ mod tests {
             rest[..close].starts_with(class)
                 && rest[close + 2..].starts_with(&format!("{}</span>", text))
         })
+    }
+
+    /// syntect's default set has no TypeScript grammar, so a `tsx` source
+    /// pane used to render as escaped plain text. It falls back to
+    /// JavaScript, which colours the module around the JSX correctly and
+    /// reads the tags as ordinary identifiers — an approximation, but a
+    /// highlighted one.
+    ///
+    /// MUT:live-tsx-highlight — dropping the alias turns every assertion red
+    /// (the token classes disappear and the class becomes `source tsx`).
+    #[test]
+    fn tsx_falls_back_to_the_javascript_grammar() {
+        let html = highlight(
+            "import { ref } from \"vue\";\nexport default () => <p>hi</p>;",
+            "tsx",
+        );
+        assert!(html.contains("<span class=\"source js\">"), "{html}");
+        assert!(
+            has_token(&html, "keyword control import-export js", "import"),
+            "{html}"
+        );
+        assert!(
+            has_token(&html, "storage type function arrow js", "=&gt;"),
+            "{html}"
+        );
+        // Nothing is dropped: the tag names and the text survive as tokens.
+        for text in ["p", "hi"] {
+            assert!(
+                has_token(&html, "variable other readwrite js", text),
+                "{text}: {html}"
+            );
+        }
+        // An unknown language is still plain text rather than a wrong grammar.
+        assert!(!highlight("x", "no-such-lang").contains("<span"));
     }
 
     /// MUT: drop the grammar registration in [`super::highlight`] — this
