@@ -44,8 +44,9 @@ Section titles in `SUMMARY.md` may carry a sidebar icon: `## Buttons {icon=point
 Entries whose page is missing in one language link to the default language's
 page. On sites with a long sidebar, `[layout] sidebar_expand = "auto"` opens
 only the chain of groups holding the current page (`all`, the default, keeps
-every group open); `[[redirects]]` in `lagrange.toml` (`from` / `to`, language-relative
-paths) emits redirect stubs for moved pages: this crate writes a meta-refresh
+every group open); `[[redirects]]` in `lagrange.toml` (`from` / `to`,
+language-relative paths) emits redirect stubs for moved pages: this crate
+writes a meta-refresh
 jump page on the legacy lane and carries the table in the manifest; the webui
 lane's SSR step (the hikari shell) turns that table into language-negotiated
 stubs. A table whose target is neither a page nor another redirect, or that

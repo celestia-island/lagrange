@@ -2051,7 +2051,30 @@ fn write_redirects(
         active.push((from, to, target));
     }
     validate_redirects(&active, pages)?;
+    // Resolve chains to their TERMINAL page before anything is written. A
+    // `to` that names another redirect's `from` used to travel as-is: the
+    // legacy reader then hopped twice (fine), but the webui lane negotiates
+    // a stub over the TARGET page's languages — and an intermediate `to` is
+    // not a page, so negotiation could not resolve it and wrote every
+    // language, 404ing the locales the terminal does not exist in. One hop
+    // to the terminal is better for the reader too. Cycles were refused
+    // above, so the walk terminates.
+    let starts: std::collections::BTreeMap<String, String> = active
+        .iter()
+        .map(|(from, to, _)| (from.clone(), to.clone()))
+        .collect();
+    let mut resolved: Vec<(String, String, String)> = Vec::with_capacity(active.len());
     for (from, to, target) in active {
+        let mut terminal_to = to;
+        let mut terminal_target = target;
+        while let Some(next_to) = starts.get(&terminal_to).cloned() {
+            let (next_to, next_target) = normalize_redirect_target(&next_to, base);
+            terminal_to = next_to;
+            terminal_target = next_target;
+        }
+        resolved.push((from, terminal_to, terminal_target));
+    }
+    for (from, to, target) in resolved {
         let page = out.join(&from);
         if let Some(parent) = page.parent() {
             fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
@@ -3163,6 +3186,29 @@ mod tests {
                 "`{stem}.html` should have been written"
             );
         }
+        // Chains resolve to the TERMINAL page: the reader hops once, and the
+        // manifest's `to` is a page the webui lane can negotiate languages
+        // over — an intermediate `to` is not a page, so per-language stubs
+        // for it were silent 404s in every locale the terminal lacks.
+        //
+        // MUT:redirect-chain-terminal — following zero steps (emitting the
+        // intermediate `to`) turns both halves red.
+        let manifest = manifest(&options.out);
+        assert_eq!(
+            manifest["redirects"],
+            serde_json::json!([
+                {"from": "v1.html", "to": "guides/home.html"},
+                {"from": "v2.html", "to": "guides/home.html"},
+                {"from": "off.html", "to": "https://elsewhere.example/x"},
+            ]),
+            "{}",
+            manifest["redirects"]
+        );
+        let v1 = std::fs::read_to_string(options.out.join("v1.html")).expect("v1 jump page");
+        assert!(
+            v1.contains("url=/guides/home.html"),
+            "one hop to the terminal, not through v2: {v1}"
+        );
     }
 
     #[test]
