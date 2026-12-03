@@ -126,6 +126,21 @@ describe("live example card frame", () => {
     const host = declarations(ruleBody(content, ".lagrange-docs-live-tabs") ?? "");
     expect(host.get("display")).toBe("contents");
   });
+
+  // MUT:live-stage-inset-twin — the example's inset must match the ENGINE's
+  // own lane, not the diagram card: the engine's `styles/layout.scss` gives
+  // `.lg-live-stage` `padding: 1rem` and its preview nothing (R6 reviewer,
+  // 2026-12-03, read at that file; the rule lives on the live-demos engine
+  // branch until it merges), while the first webui cut put 1.25rem on the
+  // preview — a different inset from a different twin. This lane carries
+  // the same 1rem ON THE STAGE; when the engine branch merges, a follow-up
+  // can read that sheet directly instead of the literal.
+  it("insets the stage exactly like the engine's own live lane", () => {
+    const stage = declarations(ruleBody(content, ".lg-live-stage") ?? "");
+    expect(stage.get("padding"), "the engine twin's inset").toBe("1rem");
+    const preview = declarations(ruleBody(content, ".lg-live-preview") ?? "");
+    expect(preview.get("padding"), "the stage owns the inset").toBe("0");
+  });
 });
 
 describe("sidebar fallback tag", () => {

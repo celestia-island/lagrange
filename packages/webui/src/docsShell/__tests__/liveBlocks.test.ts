@@ -158,8 +158,25 @@ describe("live demo mount", () => {
     expect(liveDemoCount()).toBe(1);
     expect(document.querySelectorAll("button.counter")).toHaveLength(1);
 
+    // The registry seam alone cannot see a teardown that clears the list
+    // without unmounting (R6 MUT-c, 2026-12-03): assert the TARGET behaviour
+    // around the unmount — the example answers clicks while mounted and
+    // stops answering once it is unmounted. MUT:live-unmount-dead —
+    // emptying the array while skipping `app.unmount()` leaves the counter
+    // live and turns this half red.
+    let counter = $("button.counter");
+    click(counter);
+    await flush();
+    expect(counter.textContent).toBe("count = 1");
+
     unmountLiveDemos();
     expect(liveDemoCount()).toBe(0);
+    click(counter);
+    await flush();
+    expect(
+      counter.textContent,
+      "an unmounted example must not answer clicks",
+    ).toBe("count = 1");
     unmountLiveDemos();
     expect(liveDemoCount()).toBe(0);
   });

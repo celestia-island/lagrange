@@ -369,7 +369,10 @@
   // The preview band. `min-width: 0` on the stages: a wide example (a table,
   // a canvas) must scroll inside the card instead of widening the page.
   .lg-live-preview {
-    padding: 1.25rem;
+    // The inset lives on the STAGE, at the value the engine's own lane
+    // carries (`styles/layout.scss` gives `.lg-live-stage` 1rem) — the two
+    // lanes must inset an example identically, and the pin compares them.
+    padding: 0;
     background:
       // A dotted grid, faint, so an example with no visible box of its own
       // (a bare button, a line of text) still reads as sitting on a stage.
@@ -379,6 +382,7 @@
   }
 
   .lg-live-stage {
+    padding: 1rem;
     min-width: 0;
 
     > .lg-live-demo {
