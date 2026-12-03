@@ -15,7 +15,15 @@ Open `target/site/index.html` — it redirects to the English book.
 Code blocks tagged `hikari` are compiled and rendered at build time. The
 resulting HTML is shown in a preview pane with a toggle to view the source.
 
-```hikari
+A block is a block expression whose last expression is the rsx root, so `let`
+bindings may precede it. Put a `hikari tsx` block and a `hikari rust` block
+next to each other (blank lines only between them) and they pair into ONE
+card with a TSX / Rust switch; the order does not matter. The TSX body must be
+a complete module that `export default`s a Vue component — the webui lane
+compiles, type-checks and mounts it. The older `hikari:tsx` / `hikari:rust`
+spellings still work.
+
+```hikari rust
 rsx! {
     div {
         class: "demo-greeting",
@@ -25,6 +33,17 @@ rsx! {
     }
 }
 ```
+
+A Rust block that fails to compile is reported and shown as unavailable. Set
+`LAGRANGE_LIVE_STRICT=1` to fail the build instead, and `LAGRANGE_LIVE_DEPS`
+to a TOML file whose `[dependencies]` table names the component crates the
+blocks should build against (the default mirrors this crate's own versions).
+
+Section titles in `SUMMARY.md` may carry a sidebar icon: `## Buttons {icon=pointer}`
+(a lucide icon name, or a URL). A page's own icon is its frontmatter `icon`.
+Entries whose page is missing in one language link to the default language's
+page, and `[[redirects]]` in `lagrange.toml` (`from` / `to`, language-relative
+paths) emits redirect stubs for moved pages.
 
 ## Directory layout
 
