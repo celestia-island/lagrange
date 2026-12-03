@@ -2021,6 +2021,15 @@ fn write_redirects(
     base: &str,
 ) -> Result<Vec<crate::webui_lane::ManifestRedirect>> {
     let mut manifest = Vec::new();
+    // Resolve every entry FIRST and refuse the whole table before writing a
+    // single jump page: a redirect that leads nowhere, or back into itself,
+    // is a misconfiguration whose only symptom is a reader looping or landing
+    // on a 404 — and neither shows up in the broken-link report (a redirect's
+    // `to` names a page that does not exist, which is exactly what that
+    // report cannot see). Unlike a `from` that collides with a real page (a
+    // legitimate leftover, warned and skipped), nothing here is recoverable
+    // by serving the rest.
+    let mut active: Vec<(String, String, String)> = Vec::new();
     for redirect in redirects {
         let from = normalize_redirect_path(&redirect.from);
         if from.is_empty() {
@@ -2035,6 +2044,10 @@ fn write_redirects(
             continue;
         }
         let (to, target) = normalize_redirect_target(&redirect.to, base);
+        active.push((from, to, target));
+    }
+    validate_redirects(&active, pages)?;
+    for (from, to, target) in active {
         let page = out.join(&from);
         if let Some(parent) = page.parent() {
             fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
@@ -2044,6 +2057,75 @@ fn write_redirects(
         manifest.push(crate::webui_lane::ManifestRedirect { from, to });
     }
     Ok(manifest)
+}
+
+/// Refuse `[[redirects]]` tables a reader could get lost in. An entry is
+/// DANGLING when its target is neither a real page, nor another redirect's
+/// `from`, nor an absolute URL; the table is CYCLIC when following `to` links
+/// from some `from` returns to a node already on the path (a two-way pair and
+/// a self-redirect are the same defect at different lengths). A chain that
+/// ends on a real page, however long, is fine — a page moved twice is normal.
+fn validate_redirects(
+    active: &[(String, String, String)],
+    pages: &BTreeMap<String, MultiPage>,
+) -> Result<()> {
+    use std::collections::BTreeMap as Map;
+    let starts: Map<&str, &str> = active
+        .iter()
+        .map(|(from, to, _)| (from.as_str(), to.as_str()))
+        .collect();
+    let is_external =
+        |to: &str| to.starts_with("https://") || to.starts_with("http://") || to.starts_with("//");
+    // `to` values carry fragments and `.md` spellings; compare them as pages.
+    let page_of = |to: &str| -> Option<String> {
+        if is_external(to) {
+            return None;
+        }
+        let bare = to.split('#').next().unwrap_or("");
+        let path = normalize_redirect_path(bare);
+        (!path.is_empty()).then_some(path)
+    };
+    let mut problems = Vec::new();
+    for (from, to, _) in active {
+        let Some(target) = page_of(to) else {
+            continue;
+        };
+        if !pages.contains_key(&target) && !starts.contains_key(target.as_str()) {
+            problems.push(format!(
+                "`{from}` redirects to `{to}`, which is neither a page nor a redirect"
+            ));
+        }
+    }
+    for (from, _, _) in active {
+        let from = from.as_str();
+        let mut seen: Vec<String> = vec![from.to_string()];
+        let mut cursor = from.to_string();
+        // The walk is bounded by the table itself: a chain that visits every
+        // entry once and still has a next hop has necessarily come back
+        // around. Bounding here (and not only on the `seen` test below) keeps
+        // the loop finite by construction, whatever the detection says.
+        while let Some(next) = starts.get(cursor.as_str()).and_then(|to| page_of(to)) {
+            if seen.len() > active.len() || seen.contains(&next) {
+                problems.push(format!(
+                    "`{from}` redirects in a circle: {} → `{}`",
+                    seen.join(" → "),
+                    next
+                ));
+                break;
+            }
+            seen.push(next.clone());
+            cursor = next;
+        }
+    }
+    if problems.is_empty() {
+        return Ok(());
+    }
+    problems.sort();
+    problems.dedup();
+    anyhow::bail!(
+        "[[redirects]] in lagrange.toml is not walkable:\n  {}",
+        problems.join("\n  ")
+    )
 }
 
 /// The page path a redirect end names: `./a/b.md`, `/a/b.html` and `a/b`
@@ -3022,6 +3104,62 @@ mod tests {
     }
 
     // ── redirects ────────────────────────────────────────────────────────
+
+    /// A redirect table a reader could get lost in is refused BEFORE any jump
+    /// page is written — the broken-link report cannot see it (the target
+    /// never existed), so the build is the only place to say it.
+    ///
+    /// MUT:redirect-walk — disabling either half of `validate_redirects`
+    /// (the dangling check or the walk) turns exactly its own case red.
+    #[test]
+    fn a_dangling_or_circular_redirect_table_fails_the_build() {
+        let cases: [(&str, &str); 4] = [
+            ("self", "[[redirects]]\nfrom = \"z.html\"\nto = \"z.html\"\n"),
+            (
+                "two-way",
+                "[[redirects]]\nfrom = \"x.html\"\nto = \"y.html\"\n\n[[redirects]]\nfrom = \"y.html\"\nto = \"x.md\"\n",
+            ),
+            (
+                "three-step",
+                "[[redirects]]\nfrom = \"a.html\"\nto = \"b.html\"\n\n[[redirects]]\nfrom = \"b.html\"\nto = \"c.html\"\n\n[[redirects]]\nfrom = \"c.html\"\nto = \"a.html\"\n",
+            ),
+            ("dangling", "[[redirects]]\nfrom = \"gone.html\"\nto = \"nowhere.html\"\n"),
+        ];
+        for (name, table) in cases {
+            let (_dir, options) = fixture(&format!(
+                "[site]\ntitle = \"T\"\n[languages]\ndefault = \"en\"\norder = [\"en\"]\n{table}"
+            ));
+            write(&options.src.join("en/real.md"), "# R\nbody\n");
+            let err = build(&options)
+                .expect_err("a lost reader must fail the build")
+                .to_string();
+            assert!(err.contains("[[redirects]]"), "{name}: {err}");
+            // Refused as a whole: not one jump page of the table reaches the
+            // output, so a reader never meets half a broken chain.
+            for stem in ["z", "x", "y", "a", "b", "c", "gone"] {
+                assert!(
+                    !options.out.join(format!("{stem}.html")).exists(),
+                    "{name}: `{stem}.html` was written for a refused table"
+                );
+            }
+        }
+    }
+
+    /// The walk follows a chain to its end and only complains when it comes
+    /// back: a page moved twice, and a redirect that lands on another
+    /// redirect's `from`, are both legitimate.
+    #[test]
+    fn a_redirect_chain_that_ends_on_a_real_page_builds() {
+        let (_dir, options) = fixture("[site]\ntitle = \"T\"\n[languages]\ndefault = \"en\"\norder = [\"en\"]\n[[redirects]]\nfrom = \"v1.html\"\nto = \"v2.html\"\n\n[[redirects]]\nfrom = \"v2.html\"\nto = \"guides/home.html\"\n\n[[redirects]]\nfrom = \"off.html\"\nto = \"https://elsewhere.example/x\"\n");
+        write(&options.src.join("en/guides/home.md"), "# H\nbody\n");
+        build(&options).expect("a walkable chain builds");
+        for stem in ["v1", "v2", "off"] {
+            assert!(
+                options.out.join(format!("{stem}.html")).exists(),
+                "`{stem}.html` should have been written"
+            );
+        }
+    }
 
     #[test]
     fn redirects_write_jump_pages_and_reach_the_manifest() {
