@@ -10,10 +10,10 @@
   gap: 1rem;
 
   .doc-node {
-    border: 1px solid #e0e0e0;
+    border: 1px solid rgb(var(--color-border) / 40%);
     border-radius: 8px;
     padding: 1rem;
-    background: #fafafa;
+    background: rgb(var(--color-surface));
   }
 
   .doc-header {
@@ -32,7 +32,7 @@
   .doc-id {
     font-family: monospace;
     font-size: 0.8rem;
-    color: #888;
+    color: rgb(var(--color-muted));
   }
 
   .badge {
@@ -71,13 +71,13 @@
     padding: 0.15rem 0.5rem;
     border-radius: 4px;
 
-    &:hover { background: #f0f0f0; }
+    &:hover { background: color-mix(in srgb, rgb(var(--color-text)) 6%, transparent); }
   }
 
   .lang-code {
     font-weight: 600;
     min-width: 5rem;
-    color: #555;
+    color: rgb(var(--color-text-secondary));
   }
 
   .lang-title { flex: 1; }
@@ -85,6 +85,6 @@
   .lang-rev {
     font-family: monospace;
     font-size: 0.75rem;
-    color: #aaa;
+    color: rgb(var(--color-muted));
   }
 }
