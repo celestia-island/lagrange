@@ -14,10 +14,6 @@ pub struct Config {
     /// comment mount point, preserving pre-existing behaviour.
     #[serde(default)]
     pub comments: CommentsConfig,
-    /// Optional BBS projection: when enabled, the `category` frontmatter field
-    /// drives a board-style listing page. Off by default.
-    #[serde(default)]
-    pub bbs: BbsConfig,
     /// Layout configuration (sidebar, header, hero page defaults).
     #[serde(default)]
     pub layout: LayoutConfig,
@@ -412,24 +408,6 @@ fn default_archive_dir() -> String {
     "comments".to_string()
 }
 
-// ── bbs ───────────────────────────────────────────────────────────────────
-
-/// BBS projection configuration (`[bbs]` in `lagrange.toml`). When enabled,
-/// the `category` frontmatter field drives a board listing page.
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct BbsConfig {
-    /// Master switch.
-    #[serde(default)]
-    pub enabled: bool,
-    /// Where to emit the board index (relative to each language root).
-    #[serde(default = "default_boards_path")]
-    pub boards_path: String,
-}
-
-fn default_boards_path() -> String {
-    "boards".to_string()
-}
-
 impl Config {
     /// Load `lagrange.toml` from `src/`. Returns `Default` if the file
     /// does not exist or cannot be parsed.
@@ -583,7 +561,6 @@ mod tests {
         assert!(!cfg.comments.enabled);
         assert_eq!(cfg.comments.mode, CommentMode::None);
         assert!(!cfg.comments.is_active());
-        assert!(!cfg.bbs.enabled);
     }
 
     #[test]
@@ -791,18 +768,6 @@ to = "https://example.com/moved"
     }
 
     #[test]
-    fn parses_bbs_enabled() {
-        let toml = r#"
-[bbs]
-enabled = true
-boards_path = "forums"
-"#;
-        let cfg: Config = toml::from_str(toml).unwrap();
-        assert!(cfg.bbs.enabled);
-        assert_eq!(cfg.bbs.boards_path, "forums");
-    }
-
-    #[test]
     fn enabled_none_is_inactive() {
         let toml = r#"
 [comments]
@@ -817,7 +782,7 @@ mode = "none"
     #[test]
     fn legacy_config_without_comments_still_loads() {
         // A pre-existing lagrange.toml with only [site]/[languages] must
-        // continue to parse and default comments+bbs to off.
+        // continue to parse and default comments to off.
         let toml = r#"
 [site]
 title = "Old"
@@ -827,7 +792,6 @@ default = "en"
         let cfg: Config = toml::from_str(toml).unwrap();
         assert_eq!(cfg.site.title.as_deref(), Some("Old"));
         assert!(!cfg.comments.is_active());
-        assert!(!cfg.bbs.enabled);
         // …and the MCP block defaults to a fully writable docs root.
         assert!(cfg.mcp.write_paths.is_empty());
     }

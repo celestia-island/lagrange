@@ -68,7 +68,7 @@ jobs:
       # skipped or fails must fail the build — the legacy chrome shipping
       # under a green run is the silent-staleness class this workflow
       # exists to catch (it happened to hikari's docs, 2026-12-04).
-      - run: LAGRANGE_SKIP_LIVE=1 LAGRANGE_WEBUI_STRICT=1 cargo run --release -- build --src docs --out _site
+      - run: LAGRANGE_SKIP_LIVE=1 cargo run --release -- build --src docs --out _site
       - uses: actions/upload-pages-artifact@v5
         with:
           path: _site

@@ -10,9 +10,6 @@
 // only a browser showed it. This pins the SOURCE shape that makes the card
 // work, the same way `src/sheetShape.guard.test.ts` pins the console sheets.
 //
-// The legacy lane's twin (`styles/layout.scss`) deliberately keeps
-// shrink-to-fit: its canvas holds a mermaid.js SVG with a real intrinsic
-// width, so nothing collapses there — this guard covers the webui lane only.
 
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -121,19 +118,16 @@ describe("diagram card layout", () => {
 });
 
 describe("diagram embedded content spacing", () => {
-  const legacy = stripComments(readFileSync(resolve(here, "../../../../../styles/layout.scss"), "utf8"));
 
   it("removes preview padding and source-card margins in both lanes", () => {
     // MUT:diagram-flush-spacing — restoring preview padding or the generic
     // 1rem margin inside a source pane catches the source-shape assertions in
     // each lane; ordinary fenced blocks keep their separate margin pins below.
-    for (const [label, css] of [["webui", sheet], ["legacy", legacy]] as const) {
-      expect(ruleBody(css, ".lg-diagram-preview"), label).toMatch(/padding:\s*0/);
-      const source = ruleBody(css, ".lg-diagram-source");
-      expect(source, `${label} source rule`).not.toBeNull();
-      expect(source!).toMatch(/border-top:\s*0/);
-      expect(ruleBody(source!, ".hk-code-highlight"), label).toMatch(/margin:\s*0/);
-    }
+    expect(ruleBody(sheet, ".lg-diagram-preview")).toMatch(/padding:\s*0/);
+    const source = ruleBody(sheet, ".lg-diagram-source");
+    expect(source, "source rule").not.toBeNull();
+    expect(source!).toMatch(/border-top:\s*0/);
+    expect(ruleBody(source!, ".hk-code-highlight")).toMatch(/margin:\s*0/);
   });
 
   /// The hydrated host must not carry a min-height floor: the diagram stage
@@ -143,20 +137,15 @@ describe("diagram embedded content spacing", () => {
   ///
   /// MUT:diagram-host-floor — restoring `min-height: 120px` in either sheet
   /// turns this red.
-  it("carries no retired toggle-pill rules in either lane", () => {
+  it("carries no retired toggle-pill rules", () => {
     // MUT:ssr-pill-owns-its-look — this pin never passes while a retired
-    // `.lg-diagram-toggle` rule exists in either sheet, and it catches the
+    // `.lg-diagram-toggle` rule exists in the sheet, and it catches the
     // fixture resurfacing the old pill markup too (reviewer-proven: a
     // re-added rule kept 13/13 green before this existed).
-    const legacy = stripComments(
-      readFileSync(resolve(here, "../../../../../styles/layout.scss"), "utf8"),
-    );
-    for (const [label, css] of [["webui", sheet], ["legacy", legacy]] as const) {
-      expect(
-        css.includes(".lg-diagram-toggle"),
-        `${label} sheet still styles the retired toggle pill`,
-      ).toBe(false);
-    }
+    expect(
+      sheet.includes(".lg-diagram-toggle"),
+      "sheet still styles the retired toggle pill",
+    ).toBe(false);
     expect(
       readFileSync(resolve(here, "docsMain.boot.test.ts"), "utf8").includes(
         "lg-diagram-toggle",
@@ -165,7 +154,7 @@ describe("diagram embedded content spacing", () => {
     ).toBe(false);
   });
 
-  it("drops the min-height floor from BOTH mermaid host sheets", () => {
+  it("drops the min-height floor from both mermaid host sheets", () => {
     const shell = stripComments(
       readFileSync(resolve(here, "../docsShell.scss"), "utf8"),
     );
@@ -174,16 +163,6 @@ describe("diagram embedded content spacing", () => {
       expect(rule, `${label} host rule must exist`).not.toBeNull();
       expect(rule, `${label} must not floor the host`).not.toMatch(/min-height/);
     }
-  });
-
-  it("caps the legacy diagram canvas at the same default viewport share", () => {
-    // Scoped to mermaid cards on purpose: KaTeX display math is prose-height
-    // content and must not inherit a diagram stage cap.
-    const cap = ruleBody(legacy, '.lg-diagram[data-diagram-kind="mermaid"] .lg-diagram-canvas');
-    expect(cap, "mermaid-scoped cap must exist").not.toBeNull();
-    expect(cap).toMatch(/max-height:\s*40vh/);
-    const base = ruleBody(ruleBody(legacy, ".lg-diagram-preview")!, ".lg-diagram-canvas")!;
-    expect(base).not.toMatch(/max-height/);
   });
 
   /// Hydration moves each pane's INNER HTML into `.lagrange-docs-diagram-pane`,
@@ -206,17 +185,12 @@ describe("diagram embedded content spacing", () => {
  * generic `pre` rule in this sheet deliberately skips
  * `.hk-code-highlight-code` — so a fenced block sat flush against its
  * neighbours (the CLA page's `Signed-off-by:` block, docs.celestia.world
- * 2026-11-27). Both lanes carry the rule: this one for the webui shell,
- * `styles/layout.scss` for the legacy lane.
+ * 2026-11-27).
  *
- * MUT: deleting (or zeroing) the margin turns both pins RED.
+ * MUT: deleting (or zeroing) the margin turns this pin RED.
  */
 describe("code block margins", () => {
-  const legacy = stripComments(readFileSync(resolve(here, "../../../../../styles/layout.scss"), "utf8"));
-
-  // MUT: zeroing the margin rule below never passes — this pin catches it,
-  // and the legacy-lane twin catches it again.
-  it("gives every code block at least 1rem above and below (webui lane)", () => {
+  it("gives every code block at least 1rem above and below", () => {
     const rule = ruleBody(sheet, ".hk-code-highlight");
     expect(rule, ".hk-code-highlight rule must exist under the body scope").not.toBeNull();
     expect(rule).toMatch(/margin:\s*1rem 0/);
@@ -229,18 +203,13 @@ describe("code block margins", () => {
   /// (measured live 2026-11-28: `display: block`, zero padding).
   ///
   /// MUT: dropping either `.lg-diagram-header` block never passes these.
-  it("flexes the diagram header in both lanes", () => {
-    for (const [label, css] of [
-      ["webui", sheet],
-      ["legacy", legacy],
-    ] as const) {
-      const rule = ruleBody(css, ".lg-diagram-header");
-      expect(rule, `${label} sheet must style .lg-diagram-header`).not.toBeNull();
-      expect(rule).toMatch(/display:\s*flex/);
-      expect(rule).toMatch(/justify-content:\s*space-between/);
-      // …and the language chip gets its own type treatment.
-      expect(ruleBody(css, ".lg-diagram-lang")).toMatch(/text-transform:\s*uppercase/);
-    }
+  it("flexes the diagram header", () => {
+    const rule = ruleBody(sheet, ".lg-diagram-header");
+    expect(rule, "the sheet must style .lg-diagram-header").not.toBeNull();
+    expect(rule).toMatch(/display:\s*flex/);
+    expect(rule).toMatch(/justify-content:\s*space-between/);
+    // …and the language chip gets its own type treatment.
+    expect(ruleBody(sheet, ".lg-diagram-lang")).toMatch(/text-transform:\s*uppercase/);
   });
 
   /// The renderer emits the LIBRARY's classes only: `hi-code-highlight*` was
@@ -250,29 +219,15 @@ describe("code block margins", () => {
   ///
   /// MUT: reintroducing a `hi-code-highlight` rule (or going back to hand-written
   /// markup) never passes these assertions.
-  it("carries no retired hi- code-highlight rules in either lane", () => {
-    for (const [label, css] of [
-      ["webui", sheet],
-      ["legacy", legacy],
-    ] as const) {
-      expect(
-        css.includes(".hi-code-highlight"),
-        `${label} sheet still styles the retired scaffold`,
-      ).toBe(false);
-      expect(
-        css.includes(".hk-code-highlight"),
-        `${label} sheet must style the component`,
-      ).toBe(true);
-    }
-  });
-
-  it("gives every code block at least 1rem above and below (legacy lane)", () => {
-    const content = ruleBody(legacy, ".content")!;
-    const rule = ruleBody(content, ".hk-code-highlight");
-    expect(rule, "the rule must stay nested under .content").not.toBeNull();
-    expect(rule).toMatch(/margin:\s*1rem 0/);
-    // the legacy article is selectable too
-    expect(content).toMatch(/user-select:\s*text/);
+  it("carries no retired hi- code-highlight rules", () => {
+    expect(
+      sheet.includes(".hi-code-highlight"),
+      "sheet still styles the retired scaffold",
+    ).toBe(false);
+    expect(
+      sheet.includes(".hk-code-highlight"),
+      "sheet must style the component",
+    ).toBe(true);
   });
 });
 

@@ -1,4 +1,4 @@
-// Language-negotiated redirect stubs for the legacy flat URLs — the
+// Language-negotiated redirect stubs for the flat page paths — the
 // shared logic of the SSR lane (scripts/ssr-docs.ts) and its seam tests.
 // The stub negotiates the browser's language against the pages that
 // actually exist (navigator.languages walk: exact tag, then primary

@@ -141,7 +141,7 @@ export function escapeJsonForScript(json: string): string {
  * navigation paints between unload and first paint. Firefox honors the
  * prefetch half (137+) and ignores prerender; Safari smooths the navigation
  * itself via cross-document View Transitions (stylesheet's `@view-transition`
- * block). Kept in lockstep with the legacy lane's `SPECULATION_RULES_JSON`
+ * block).
  * in `src/site.rs` — both embed this exact JSON, and each lane's tests pin
  * its own copy.
  */
@@ -171,7 +171,7 @@ export function pageTemplate(opts: PageTemplateOptions): string {
   const cssLinks = [
     // `hi-*` component styles (code-highlight scaffolding, tags) — the
     // Rust renderer emits those classes and hikari's Vue bundle does not
-    // own them. Component-scoped only, never the legacy page sheet.
+    // own them. Component-scoped only, never a whole-page sheet.
     `<link rel="stylesheet" href="${escapeAttr(`${base}/assets/docs/hikari-components.css`)}">`,
     ...assets.cssFiles.map(
       (f) => `<link rel="stylesheet" href="${escapeAttr(`${base}/assets/docs/${f}`)}">`,
@@ -331,12 +331,12 @@ function redirectPath(value: string): string | null {
 
 /** The language-negotiated stubs for the CONFIGURED redirects (SPEC §2.5).
  *
- * Each `from` becomes the same stub a legacy flat page gets: it negotiates
+ * Each `from` becomes the same stub a flat page gets: it negotiates
  * the browser's language over the languages the TARGET page exists in, and
  * lands on the default language otherwise.
  *
  * MUT: M-red-page-wins — a `from` that is also a real page must be SKIPPED:
- * the page loop already wrote that path (as a stub over the legacy flat
+ * the page loop already wrote that path (as a stub over the flat
  * page, or the authored page itself), and a redirect stub written over it
  * would send the reader round in circles.
  *
@@ -359,7 +359,15 @@ export function redirectStubs(manifest: Manifest): {
   const pagePaths = new Set(manifest.pages.map((p) => p.path));
   for (const redirect of manifest.redirects ?? []) {
     const from = redirectPath(redirect.from);
-    const target = redirect.to.trim();
+    // A `#fragment` on the target is the author's deep link: negotiate the
+    // PATH half, then re-attach the fragment to every language URL, so a
+    // moved `v1.html#install` still lands on the anchor (the shell lane
+    // replaces the jump page that used to carry it).
+    const rawTarget = redirect.to.trim();
+    const hashAt = rawTarget.indexOf("#");
+    const frag = hashAt >= 0 ? rawTarget.slice(hashAt + 1) : "";
+    const target = hashAt >= 0 ? rawTarget.slice(0, hashAt) : rawTarget;
+    const withFrag = (url: string): string => (frag !== "" ? `${url}#${frag}` : url);
     const to = redirectPath(target);
     if (!from) {
       skipped.push({ from: redirect.from, to: redirect.to, reason: "from is not a language-relative path" });
@@ -375,7 +383,7 @@ export function redirectStubs(manifest: Manifest): {
     // (`normalize_redirect_target`), and treating it as a site path here
     // rewrote it into `/en/cdn.example.org/x` (R6, 2026-12-03).
     if (/^(https?:)?\/\//i.test(target)) {
-      stubs.push({ path: from, html: redirectStub({ defaultUrl: target, langUrls: [] }) });
+      stubs.push({ path: from, html: redirectStub({ defaultUrl: withFrag(target), langUrls: [] }) });
       continue;
     }
     if (!to) {
@@ -392,11 +400,15 @@ export function redirectStubs(manifest: Manifest): {
         reason: `target ${to} is not a page of this build — the stub negotiates over every language`,
       });
     }
+    const fragTarget = (t: { code: string; url: string }): { code: string; url: string } => ({
+      code: t.code,
+      url: withFrag(t.url),
+    });
     stubs.push({
       path: from,
       html: redirectStub({
-        defaultUrl: defaultRedirectUrl(langUrls, manifest.site.defaultLang),
-        langUrls,
+        defaultUrl: withFrag(defaultRedirectUrl(langUrls, manifest.site.defaultLang)),
+        langUrls: langUrls.map(fragTarget),
       }),
     });
   }

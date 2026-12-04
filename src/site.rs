@@ -1,14 +1,9 @@
 //! Static site builder: walks a docs tree (one directory per language),
-//! renders every markdown page in every language, and writes a single HTML
-//! file per page path with all language variants embedded. A small inline
-//! JavaScript layer picks the active language from:
-//!
-//!   1. `?lang=` query parameter (shareable)
-//!   2. `localStorage` key `lagrange-lang` (persistent)
-//!   3. `navigator.language` (browser preference)
-//!   4. the configured default (usually `"en"`)
-//!
-//! The output is flat — no per-language subdirectories in the URL.
+//! renders every markdown page in every language, and hands the page
+//! bodies to the hikari shell renderer ([`crate::webui_lane`]), which
+//! writes one file per (language, page path) — the URL is per-language,
+//! never a `?lang=` query — plus language-negotiation stubs on the flat
+//! paths and the hydration bundle under `assets/docs/`.
 
 use anyhow::{Context, Result};
 use std::{
@@ -24,7 +19,7 @@ use crate::{
     comments::{self, MountInput},
     config::CommentsConfig,
     frontmatter::{self, FrontMatter},
-    knowledge, markdown, render, theme,
+    knowledge, markdown, render,
 };
 
 /// Options for [`build`].
@@ -40,7 +35,6 @@ pub struct BuildOptions {
 pub struct LangPage {
     pub title: String,
     pub body: String,
-    pub sidebar_html: String,
     /// Parsed frontmatter (empty when the document had none). The title above
     /// is already resolved from `frontmatter.title` if present, falling back to
     /// the first heading — so callers do not need to re-derive it.
@@ -128,33 +122,13 @@ pub struct BuildStatus {
     pub langs: Vec<String>,
     pub missing_translations: Vec<MissingTranslation>,
     pub broken_links: Vec<BrokenLink>,
-    /// Which chrome lane produced the emitted pages (round 9 of PR #119:
-    /// the webui lane's fallback used to be unobservable — `ok:true`
-    /// shipped while every page silently kept the legacy chrome).
-    /// `webui` = the hikari component tree; `legacy` = the Rust fallback;
-    /// `unknown` = the build failed (see below).
-    /// Defaulted so records written before the field existed still parse
-    /// (the MCP surface reads this file as the build's source of truth).
-    /// `unknown` = the build failed: the output directory is not a site
-    /// (a failed webui lane leaves some pages in one chrome and the rest
-    /// in the other). Read `ok` before reading `lane`.
-    #[serde(default = "default_lane")]
-    pub lane: String,
 }
 
-fn default_lane() -> String {
-    "legacy".to_string()
-}
-
-/// Build the whole site. A lane that did not produce the site fails the
-/// build under `LAGRANGE_WEBUI_STRICT` ([`crate::webui_lane::lane_verdict`]).
+/// Build the whole site: every page is rendered through the hikari shell
+/// ([`crate::webui_lane`]). There is no fallback chrome — the webui bundle
+/// (`pnpm --dir packages/webui build:docs:all`) is a build input, like the
+/// docs tree itself; when it is missing the build fails naming it.
 pub fn build(opts: &BuildOptions) -> Result<()> {
-    build_with_webui_policy(opts, crate::webui_lane::strict_requested())
-}
-
-/// [`build`] with the webui lane's policy as a parameter, so the strict
-/// posture is testable without a process-wide environment variable.
-fn build_with_webui_policy(opts: &BuildOptions, webui_strict: bool) -> Result<()> {
     let t0 = Instant::now();
     let config = crate::config::Config::load(&opts.src);
 
@@ -188,20 +162,6 @@ fn build_with_webui_policy(opts: &BuildOptions, webui_strict: bool) -> Result<()
         fs::remove_dir_all(&opts.out).context("clean output dir")?;
     }
     fs::create_dir_all(&opts.out).context("create output dir")?;
-
-    let mut css = theme::build_css(&config.theme);
-    if let Some(ref w) = config.layout.content_width {
-        css.push_str(&format!(
-            ".lg-header-inner{{max-width:{w}}}.lg-hero .content{{max-width:{w}}}\
-             .content{{padding-left:max(1.5rem,calc((100% - {w}) / 2));\
-                     padding-right:max(1.5rem,calc((100% - {w}) / 2))}}"
-        ));
-    }
-    if let Some(ref p) = config.layout.content_padding {
-        css.push_str(&format!(
-            ".content,.lg-hero .content{{padding-left:{p};padding-right:{p}}}"
-        ));
-    }
 
     // Live demos. Every markdown file is parsed exactly once, here; the page
     // loop below takes the AST from this cache. From those ASTs the unique
@@ -332,7 +292,7 @@ fn build_with_webui_policy(opts: &BuildOptions, webui_strict: bool) -> Result<()
             nav
         };
         // The webui lane's sidebar tree: the SAME POST-FALLBACK nav the
-        // legacy sidebar renders (a language without its own SUMMARY.md
+        // shell sidebar renders (a language without its own SUMMARY.md
         // inherits the default language's tree — exporting before this
         // point gave it an empty sidebar; round 8 of PR #119). The
         // manifest conversion happens after the page walk: nav icons come
@@ -393,84 +353,6 @@ fn build_with_webui_policy(opts: &BuildOptions, webui_strict: bool) -> Result<()
                 });
             }
 
-            // Render sidebar for THIS language — hikari's own sidebar
-            // grammar (.hk-sidebar-section / .hk-sidebar-item / .hk-sidebar-leaf),
-            // styled by the shipped component SCSS. Collapse is attribute-
-            // driven (aria-expanded + data-expanded), toggled in lagrange_js,
-            // so the static HTML stays fully functional without a framework.
-            let sidebar_html = if nav.is_empty() {
-                String::new()
-            } else {
-                fn render_nav(nodes: &[NavNode], chevron: &str, base: &str) -> String {
-                    if nodes.is_empty() {
-                        return String::new();
-                    }
-                    let mut html = String::new();
-                    for node in nodes {
-                        let has_kids = !node.children.is_empty();
-                        let is_section = node.href.is_empty();
-
-                        let title = html_escape_text(&node.title);
-                        // A `#` / `##` heading's `{icon=…}`, when it is
-                        // something this lane can draw.
-                        let icon = nav_group_icon(node.icon.as_deref());
-                        if has_kids {
-                            let (wrapper, header, children) = if is_section {
-                                (
-                                    "hk-sidebar-section",
-                                    "hk-sidebar-section-header",
-                                    "hk-sidebar-section-children",
-                                )
-                            } else {
-                                (
-                                    "hk-sidebar-item",
-                                    "hk-sidebar-item-header",
-                                    "hk-sidebar-item-children",
-                                )
-                            };
-                            let arrow = if is_section {
-                                "hk-sidebar-section-arrow"
-                            } else {
-                                "hk-sidebar-item-arrow"
-                            };
-                            let head_inner = if is_section {
-                                format!(
-                                    "<div class=\"hk-sidebar-section-title-group\"><span class=\"hk-sidebar-section-title-primary\">{icon}{title}</span></div>"
-                                )
-                            } else {
-                                // A parent entry is BOTH a link and a collapse
-                                // toggle: the link rides the content, a click
-                                // outside it toggles the children (lagrange_js).
-                                format!(
-                                    "<div class=\"hk-sidebar-item-content\"><a href=\"{}\">{title}</a></div>",
-                                    absolute_href(&node.href, base)
-                                )
-                            };
-                            html.push_str(&format!(
-                                "<div class=\"{wrapper}\">\
-                                 <div class=\"{header}\" aria-expanded=\"true\">{head_inner}\
-                                 <div class=\"{arrow}\">{chevron}</div></div>\
-                                 <div class=\"{children}\" data-expanded=\"true\">"
-                            ));
-                            html.push_str(&render_nav(&node.children, chevron, base));
-                            html.push_str("</div></div>");
-                        } else if is_section {
-                            html.push_str(&format!(
-                                "<div class=\"hk-sidebar-section-title\"><span>{icon}{title}</span></div>"
-                            ));
-                        } else {
-                            html.push_str(&format!(
-                                "<div class=\"hk-sidebar-leaf\"><div class=\"hk-sidebar-leaf-content\"><a href=\"{}\">{title}</a></div></div>",
-                                absolute_href(&node.href, base)
-                            ));
-                        }
-                    }
-                    html
-                }
-                let chevron = crate::icons::icon_svg("chevron-down", 14);
-                render_nav(&nav, &chevron, &base)
-            };
-
             // Rewrite asset paths (logo from README `docs/logo.webp`).
             let body = rewrite_asset_paths(&body_raw, &page_path);
 
@@ -515,7 +397,6 @@ fn build_with_webui_policy(opts: &BuildOptions, webui_strict: bool) -> Result<()
                 LangPage {
                     title,
                     body,
-                    sidebar_html,
                     frontmatter: fm,
                     comments_mount,
                     diagrams,
@@ -533,29 +414,11 @@ fn build_with_webui_policy(opts: &BuildOptions, webui_strict: bool) -> Result<()
         );
     }
 
-    // ── 2. Write one HTML file per MultiPage.
-    let lang_order: Vec<&str> = langs.iter().map(|s| s.as_str()).collect();
-    let mut page_count = 0;
-    for mp in multi.values() {
-        write_multi_page(
-            &opts.out,
-            mp,
-            &default_lang,
-            &lang_order,
-            &css,
-            &base,
-            &config.site.title,
-            &config.site.favicon,
-            &config.site.title_template,
-            &config.site.menu,
-        )?;
-        page_count += 1;
-    }
-
-    // 2a. Redirects (`[[redirects]]`): the legacy lane serves each `from`
-    //     with a jump page; the manifest carries the normalized pairs for
-    //     the webui lane. A `from` that is a real page loses to the page.
-    let redirects = write_redirects(&opts.out, &config.redirects, &multi, &base)?;
+    // 2a. Redirects (`[[redirects]]`): resolve and validate the table;
+    //     the manifest carries the normalized pairs and the webui lane
+    //     writes the language-negotiated stubs. A `from` that is a real
+    //     page loses to the page.
+    let redirects = write_redirects(&config.redirects, &multi, &base)?;
 
     // 2a+. Manifest navs: now that page icons are collected, convert the
     //      per-language SUMMARY trees. Each language is converted against
@@ -629,11 +492,11 @@ fn build_with_webui_policy(opts: &BuildOptions, webui_strict: bool) -> Result<()
     let search_docs = build_search_docs(&collected);
     crate::search::write_index(&opts.out, &search_docs, &base)?;
 
-    // ── 4a. The hikari webui lane: manifest + Node SSR renderer. Emits
-    //        per-language pages through the real hikari component tree
-    //        and turns the flat legacy pages into redirect stubs. When
-    //        the webui build or Node is absent this keeps the legacy
-    //        chrome as the site's surface (warned inside webui_lane).
+    // ── 4a. The hikari shell lane: manifest + Node SSR renderer. Emits
+    //        per-language pages through the real hikari component tree,
+    //        turns the flat page paths into language-negotiated redirect
+    //        stubs, and ships the hydration bundle. A missing bundle or
+    //        Node fails the build (the renderer is a build input).
     let logo_url = config
         .site
         .logo
@@ -700,7 +563,7 @@ fn build_with_webui_policy(opts: &BuildOptions, webui_strict: bool) -> Result<()
         redirects,
     };
     // The hikari webui lane's pages need the `hi-*` COMPONENT styles (code
-    // highlight, tags) but never the legacy whole-page sheet — see
+    // highlight, tags) and never a whole-page sheet — see
     // theme::build_webui_css for why loading that sheet breaks the shell.
     let webui_css_dir = opts.out.join("assets").join("docs");
     fs::create_dir_all(&webui_css_dir).context("create assets/docs")?;
@@ -711,10 +574,7 @@ fn build_with_webui_policy(opts: &BuildOptions, webui_strict: bool) -> Result<()
     .context("write assets/docs/hikari-components.css")?;
 
     crate::webui_lane::emit_manifest(&opts.out, &manifest_inputs)?;
-    let webui_lane_ran = crate::webui_lane::run(&opts.out)?;
-    // A site that declared the hikari shell its surface (`LAGRANGE_WEBUI_STRICT`)
-    // fails here instead of shipping the legacy chrome under `ok:true`.
-    crate::webui_lane::lane_verdict(webui_lane_ran, webui_strict)?;
+    crate::webui_lane::run(&opts.out)?;
 
     // ── 4b. Diagnostics + build record. Missing translations come from the
     //        assembled knowledge (doc → translations vs configured langs);
@@ -759,17 +619,12 @@ fn build_with_webui_policy(opts: &BuildOptions, webui_strict: bool) -> Result<()
         duration_ms: t0.elapsed().as_millis() as u64,
         ok: true,
         error: None,
-        pages: page_count,
+        pages: multi.values().map(|mp| mp.pages.len()).sum(),
         documents: kb.documents.len(),
         chunks: kb.chunks.len(),
         langs: langs.clone(),
         missing_translations,
         broken_links: broken_links.clone(),
-        lane: if webui_lane_ran {
-            "webui".to_string()
-        } else {
-            "legacy".to_string()
-        },
     };
     write_build_status(&opts.out, &status)?;
     if !status.broken_links.is_empty() {
@@ -777,13 +632,6 @@ fn build_with_webui_policy(opts: &BuildOptions, webui_strict: bool) -> Result<()
             "broken links: {} (see build_status.json)",
             status.broken_links.len()
         );
-    }
-
-    // 4b. BBS projection: when enabled, emit a boards index per language that
-    //     groups pages by their frontmatter `category`. Pure static — the board
-    //     listing is just another generated HTML page linking to the articles.
-    if config.bbs.enabled {
-        write_boards_index(&opts.out, &multi, &langs, &css, &config.bbs.boards_path)?;
     }
 
     // ── 5. Emit a CNAME file when a custom domain is configured, so static
@@ -798,7 +646,7 @@ fn build_with_webui_policy(opts: &BuildOptions, webui_strict: bool) -> Result<()
 
     info!(
         "wrote {} pages in {:.1}s total",
-        page_count,
+        multi.values().map(|mp| mp.pages.len()).sum::<usize>(),
         t0.elapsed().as_secs_f64()
     );
 
@@ -1027,9 +875,6 @@ pub fn build_with_status(opts: &BuildOptions) -> Result<()> {
                 langs: Vec::new(),
                 missing_translations: Vec::new(),
                 broken_links: Vec::new(),
-                // Never a claim about the pages: a failed build's output
-                // is a mixture, or nothing at all.
-                lane: "unknown".to_string(),
             };
             // The build may have bailed before even creating the output
             // dir (e.g. "no language directories"); the record must land
@@ -1042,495 +887,6 @@ pub fn build_with_status(opts: &BuildOptions) -> Result<()> {
         }
     }
 }
-
-#[allow(clippy::too_many_arguments)]
-fn write_multi_page(
-    out: &Path,
-    mp: &MultiPage,
-    default_lang: &str,
-    lang_order: &[&str],
-    css: &str,
-    site_base: &str,
-    site_title: &Option<String>,
-    favicon: &Option<String>,
-    title_template: &str,
-    menu: &[crate::config::MenuEntry],
-) -> Result<()> {
-    // Pick the default language's content for the visible HTML (SEO + no-JS).
-    let default = mp
-        .pages
-        .get(default_lang)
-        .or_else(|| mp.pages.values().next())
-        .ok_or_else(|| anyhow::anyhow!("no language content for {}", mp.page_path))?;
-
-    // Serialise all language data to JSON.
-    let json_data = serde_json::to_string(&mp.pages)?;
-
-    let out_path = out.join(&mp.page_path);
-    if let Some(parent) = out_path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-
-    let has_hero = default.frontmatter.hero.unwrap_or(false);
-
-    let page_title = default.title.clone();
-    let display_title = title_template.replace("{title}", &page_title);
-
-    let mut html = String::new();
-    html.push_str("<!doctype html>\n<html lang=\"");
-    html.push_str(default_lang);
-    html.push_str("\" data-langs=\"");
-    html.push_str(&lang_order.join(","));
-    html.push_str("\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<title>");
-    html.push_str(&html_escape_text(&display_title));
-    html.push_str("</title>\n");
-    html.push_str(&speculation_rules_script());
-    if let Some(f) = favicon {
-        html.push_str(&format!("<link rel=\"icon\" href=\"{f}\">\n"));
-    }
-    html.push_str("<style>\n");
-    html.push_str(css);
-    let magnify = crate::icons::icon_svg("magnify", 16);
-
-    // Top-bar menu entries ([site.menu] rows) — the header's center nav.
-    let mut menu_html = String::new();
-    for entry in menu {
-        menu_html.push_str(&format!(
-            "<a class=\"lg-topnav-link\" href=\"{}\">{}</a>",
-            html_escape_text(&rewrite_nav_link(&entry.href)),
-            html_escape_text(&entry.label)
-        ));
-    }
-    let menu_nav = if menu_html.is_empty() {
-        String::new()
-    } else {
-        format!("<nav class=\"hk-header-nav lg-topnav\" aria-label=\"Site\">{menu_html}</nav>")
-    };
-
-    // The top bar — hikari header grammar: brand left, menu center, page
-    // tools right; the mobile nav toggle rides the left edge (wired by
-    // lagrange_js, hidden by CSS on desktop widths).
-    let topbar = |right: &str| {
-        let brand = html_escape_text(site_title.as_deref().unwrap_or(&page_title));
-        let home = if site_base.is_empty() {
-            "/".to_string()
-        } else {
-            site_base.to_string()
-        };
-        format!(
-            "<div class=\"lg-topbar\">\
-             <header class=\"hk-header hk-header-md\">\
-             <div class=\"hk-header-left\">\
-             <button type=\"button\" class=\"lg-nav-toggle\" aria-label=\"Navigation\" aria-expanded=\"false\">{}</button>\
-             <a href=\"{home}\" class=\"lg-brand\" title=\"{brand}\">{brand}</a>\
-             </div>\
-             {menu_nav}\
-             <div class=\"hk-header-right\">{right}</div>\
-             </header>\
-             </div>",
-            crate::icons::icon_svg("menu", 20),
-        )
-    };
-
-    if has_hero {
-        // Landing pages: top bar with the language switcher, no sidebar.
-        html.push_str("\n</style>\n</head>\n<body class=\"lg-hero\">\n");
-        html.push_str(&topbar("<div id=\"lg-sw\"></div>"));
-        html.push_str("<main class=\"content\" id=\"lg-body\">\n");
-    } else {
-        // Docs pages: top bar carries the search; the sidebar keeps the nav
-        // tree and the bottom-left language dropdown.
-        let search_html = format!(
-            "<div class=\"lg-search-box\">\
-             <span class=\"lg-search-icon\">{magnify}</span>\
-             <input type=\"text\" placeholder=\"Search…\" id=\"lg-search-input\" autocomplete=\"off\" spellcheck=\"false\">\
-             <button type=\"button\" id=\"lg-search-clear\" aria-label=\"Clear search\" title=\"Clear search\">{}</button>\
-             <div id=\"lg-search-results\" class=\"hi-scroll-container\"></div>\
-             </div>",
-            crate::icons::icon_svg("close", 12),
-        );
-        html.push_str("\n</style>\n</head>\n<body>\n");
-        html.push_str(&topbar(&search_html));
-        html.push_str(
-            "<div class=\"layout\">\n\
-             <aside class=\"sidebar\">\n\
-             <nav id=\"lg-sidebar\" class=\"hk-sidebar hi-scroll-container\">\n",
-        );
-        html.push_str(&default.sidebar_html);
-        html.push_str(
-            "\n</nav>\n\
-             <div class=\"lg-lang-footer\"><div id=\"lg-sw\"></div></div>\n\
-             </aside>\n\
-             <main class=\"content hi-scroll-container\" id=\"lg-body\">\n",
-        );
-    }
-    html.push_str(&default.body);
-    html.push_str("\n</main>\n");
-
-    html.push_str(&default.comments_mount);
-
-    if !has_hero {
-        html.push_str("</div>\n");
-    }
-
-    // Embedded language data.
-    html.push_str("<script type=\"application/json\" id=\"lg-data\">");
-    html.push_str(&json_data);
-    html.push_str("</script>\n");
-
-    // Client-side language logic + live block tab toggling.
-    // Diagram vendor tags go FIRST: the deferred mermaid/KaTeX scripts and
-    // the diagram.js bootstrap must exist before any init pass runs, and the
-    // flags are the union across every language variant of this page (all
-    // variants ship in this one HTML file).
-    let mut diagram_needs = crate::diagram::DiagramNeeds::default();
-    for p in mp.pages.values() {
-        diagram_needs.merge(p.diagrams);
-    }
-    html.push_str(&crate::diagram::vendor_tags(diagram_needs));
-    // The search index lives at the site root, not next to the page: give
-    // the runtime the "../../" prefix for this page's depth so a page in a
-    // subdirectory fetches the real index (root-hosted or under a
-    // --site-url path prefix — the prefix is never involved).
-    let site_root = "../".repeat(mp.page_path.matches('/').count());
-    html.push_str(&lagrange_js(&site_root));
-    html.push_str(&live_block_js());
-    html.push_str("</body>\n</html>\n");
-
-    fs::write(&out_path, html).with_context(|| format!("write {}", out_path.display()))?;
-    Ok(())
-}
-
-// ── inline JavaScript ─────────────────────────────────────────────────────
-
-/// The page-side modules the legacy lane always ships (scrollbar, modal,
-/// clipboard) plus the live demo card's toggles.
-fn live_block_js() -> String {
-    // Embed shared JS modules (vanilla, no framework):
-    // - scrollbar.js: hikari overlay scrollbar port
-    // - modal.js: stack-based popup manager
-    // - clipboard.js: tairitsu ClipboardOps::copy_to_clipboard binding
-    let scrollbar_js = include_str!("comments/scrollbar.js");
-    let modal_js = include_str!("comments/modal.js");
-    let clipboard_js = include_str!("comments/clipboard.js");
-
-    // Icons for JS-generated DOM come from the lgUI icon registry injected
-    // by lagrange_js() — fed from the same mdi_path table as the build-time
-    // rendered icons, so nothing here hard-codes SVG path data.
-    let prefix = format!(
-        "<script>{scrollbar_js}</script>\n<script>{modal_js}</script>\n<script>{clipboard_js}</script>\n"
-    );
-    let suffix = r##"<script>
-(function(){
-  /* ── live demo cards (.lg-live) ──
-     A card's state IS two attributes: data-live-active (tsx | rust) and
-     data-view (preview | source). apply() derives every pane's visibility
-     and both segmented controls' checked state from them, so the shipped
-     HTML — whose inline styles already agree with the attributes — needs no
-     init pass, and neither does a body the language switcher swaps in.
-     Delegated, so the toggles keep working across that swap. */
-  function apply(card){
-   var lang=card.getAttribute('data-live-active');
-   var view=card.getAttribute('data-view');
-   var panes=card.querySelectorAll('[data-lang-group]');
-   for(var i=0;i<panes.length;i++){
-    var p=panes[i],on=p.getAttribute('data-lang-group')===lang;
-    /* the raw bodies feed the copy control only — never shown */
-    if(p.classList.contains('lg-live-stage'))on=on&&view!=='source';
-    else if(p.classList.contains('lg-live-src'))on=on&&view==='source';
-    else on=false;
-    p.style.display=on?'':'none';
-   }
-   var ts=card.querySelectorAll('.hk-tabs-trigger');
-   for(var j=0;j<ts.length;j++){
-    var t=ts[j];
-    var sel=t.hasAttribute('data-lang')?t.getAttribute('data-lang')===lang:t.getAttribute('data-pane')===view;
-    t.setAttribute('aria-checked',sel?'true':'false');
-    if(sel){t.setAttribute('data-active','true');t.removeAttribute('tabindex')}
-    else{t.removeAttribute('data-active');t.setAttribute('tabindex','-1')}
-   }
-  }
-  function pick(t){
-   var card=t.closest('.lg-live');if(!card)return;
-   if(t.hasAttribute('data-lang'))card.setAttribute('data-live-active',t.getAttribute('data-lang'));
-   else if(t.hasAttribute('data-pane'))card.setAttribute('data-view',t.getAttribute('data-pane'));
-   else return;
-   apply(card);
-  }
-  document.addEventListener('click',function(e){
-   var t=e.target&&e.target.closest?e.target.closest('.lg-live .hk-tabs-trigger'):null;
-   if(t)pick(t);
-  });
-  /* The segmented control is a radiogroup with a roving tabindex: only the
-     selected option is a tab stop, so arrow keys are how a keyboard reaches
-     the other one. */
-  document.addEventListener('keydown',function(e){
-   var k=e.key;
-   if(k!=='ArrowLeft'&&k!=='ArrowRight'&&k!=='ArrowUp'&&k!=='ArrowDown')return;
-   var t=e.target&&e.target.closest?e.target.closest('.lg-live .hk-tabs-trigger'):null;
-   if(!t)return;
-   var group=t.parentNode.querySelectorAll('.hk-tabs-trigger');
-   if(group.length<2)return;
-   e.preventDefault();
-   var i=Array.prototype.indexOf.call(group,t);
-   var step=(k==='ArrowLeft'||k==='ArrowUp')?-1:1;
-   var next=group[(i+step+group.length)%group.length];
-   next.focus();
-   pick(next);
-  });
-})();
-</script>"##;
-    prefix + suffix
-}
-
-fn lagrange_js(site_root: &str) -> String {
-    let ui_js = include_str!("comments/ui.js");
-    // Feed the lgUI icon registry from the same mdi_path table that
-    // build-time icon_svg() renders from — one source of truth for icons
-    // on both the Rust and the JS side.
-    let icons = crate::icons::icons_js_object(crate::icons::ALL_ICONS);
-    let translate = crate::icons::icon_svg("translate", 16);
-    let chevron = format!("<path d=\"{}\"/>", crate::icons::mdi_path("chevron-down"));
-    let boot = LAGRANGE_JS_TEMPLATE
-        .replace("@TRANSLATE_ICON@", &translate)
-        .replace("@CHEVRON_ICON_PATH@", &chevron)
-        .replace("@SITE_ROOT@", site_root);
-    format!("<script>window.lgUI=window.lgUI||{{}};lgUI.icons={icons};</script>\n<script>{ui_js}</script>\n{boot}")
-}
-
-/// Speculation Rules injected into every generated page (both lanes): same
-/// origin only (`href_matches: "/*"` never matches a cross-origin href), at
-/// `moderate` eagerness — the browser starts prefetching on pointer hover
-/// (~50ms dwell) and prerenders the target document, so an in-site link
-/// click lands on an already-rendered page instead of the white gap a bare
-/// MPA navigation paints between unload and first paint (measured on the
-/// deployed docs sites: TTFB ~370ms, FCP ~560ms per navigation). Firefox
-/// honors the prefetch half (137+) and ignores prerender; Safari ignores
-/// the rules entirely but smooths the navigation itself via cross-document
-/// View Transitions (see the `@view-transition` block in the stylesheet).
-/// Kept in lockstep with the webui lane's template
-/// (`packages/webui/src/docsShell/template.ts`) — both embed this exact
-/// JSON, and each lane's tests pin its own copy.
-pub(crate) const SPECULATION_RULES_JSON: &str = r#"{"prefetch":[{"source":"document","where":{"href_matches":"/*"},"eagerness":"moderate"}],"prerender":[{"source":"document","where":{"href_matches":"/*"},"eagerness":"moderate"}]}"#;
-
-/// The `<script type="speculationrules">` element as injected into a page
-/// head. A dedicated formatter so both the legacy page template and the
-/// boards index stay byte-identical.
-pub(crate) fn speculation_rules_script() -> String {
-    format!("<script type=\"speculationrules\">{SPECULATION_RULES_JSON}</script>\n")
-}
-
-const LAGRANGE_JS_TEMPLATE: &str = r##"<script>
-(function(){
- var D=JSON.parse(document.getElementById('lg-data').textContent);
- var LR='@SITE_ROOT@';
- var N={"ar":"العربية","en":"English","es":"Español","fr":"Français","ja":"日本語","ko":"한국어","ru":"Русский","zh-Hans":"简体中文","zh-Hant":"繁體中文"};
- var DL='en',CUR='en';
- var BL={'zh':'zh-Hans','zh-CN':'zh-Hans','zh-Hans':'zh-Hans','zh-TW':'zh-Hant','zh-Hant':'zh-Hant','zh-HK':'zh-Hant'};
- function gL(){var q=new URLSearchParams(location.search).get('lang');if(q&&D[q])return q;var s=localStorage['lagrange-lang'];if(s&&D[s])return s;var bl=navigator.language||'';if(BL[bl])return BL[bl];var sh=bl.split('-')[0];if(BL[sh])return BL[sh];return D[sh]?sh:DL}
- function sL(l){if(!D[l])l=DL;CUR=l;localStorage['lagrange-lang']=l;var u=new URL(location);u.searchParams.set('lang',l);history.replaceState(null,'',u);rL(l)}
- function rL(l){
-  var p=D[l]||D[DL];if(!p)return;
-  document.documentElement.lang=l;document.title=p.title;
-  document.getElementById('lg-body').innerHTML=p.body;
-  var sb=document.getElementById('lg-sidebar');if(sb){sb.innerHTML=p.sidebar_html;var cp=location.pathname.replace(/\/+$/,'')||'/index.html';var links=sb.querySelectorAll('a');for(var i=0;i<links.length;i++){var h=links[i].getAttribute('href');if(h===cp||h+'/index.html'===cp||cp+'/index.html'===h)links[i].classList.add('active')}}
-  var cl=document.getElementById('lg-lang-cur');if(cl)cl.textContent=N[l]||l;
-  var os=document.querySelectorAll('.lg-lang-opt');for(var i=0;i<os.length;i++)os[i].classList.toggle('selected',os[i].dataset.lang===l);
-  /* chrome i18n — re-apply UI strings after every render (body is swapped) */
-  var si=document.getElementById('lg-search-input');if(si)si.placeholder=lgUI.t('search');
-  var sc=document.getElementById('lg-search-clear');if(sc){sc.title=lgUI.t('clearSearch');sc.setAttribute('aria-label',lgUI.t('clearSearch'))}
-  var cp=document.querySelectorAll('.hk-code-highlight-copy,.hi-code-highlight-copy,.lg-diagram-actions .hk-icon-button,.lg-live-actions .hk-icon-button');for(var i=0;i<cp.length;i++){cp[i].title=lgUI.t('copyCode');cp[i].setAttribute('aria-label',lgUI.t('copyCode'))}
-   /* live demo cards: the Preview | Source captions (TSX / Rust are not translated) */
-   var lt=document.querySelectorAll('.lg-live .hk-tabs-trigger[data-pane]');for(var i=0;i<lt.length;i++)lt[i].textContent=lgUI.t(lt[i].getAttribute('data-pane'));
-  var nt=document.querySelector('.lg-nav-toggle');if(nt){nt.title=lgUI.t('nav');nt.setAttribute('aria-label',lgUI.t('nav'))}
-  /* diagrams — render mermaid/KaTeX previews in the freshly swapped body */
-  if(window.lgDiagram)window.lgDiagram.init();
- }
- lgUI.i18n={cur:function(){return CUR},set:sL,detect:gL};
- /* ── mobile nav drawer ── */
- var mq=window.matchMedia('(max-width: 768px)');
- var navBtn=document.querySelector('.lg-nav-toggle');
- var scrim=document.createElement('div');scrim.className='lg-nav-scrim';scrim.setAttribute('aria-hidden','true');
- function navApply(o){document.body.classList.toggle('lg-nav-open',o);navBtn.setAttribute('aria-expanded',o?'true':'false')}
- function navClose(){navApply(false)}
- navBtn.onclick=function(){navApply(!document.body.classList.contains('lg-nav-open'))};
- scrim.onclick=navClose;
- document.addEventListener('keydown',function(e){if(e.key==='Escape')navClose()});
- var sbl=document.getElementById('lg-sidebar');
- if(sbl){sbl.addEventListener('click',function(e){var a=e.target.closest('a');if(a&&mq.matches)navClose()})}
- if(mq.addEventListener)mq.addEventListener('change',function(){if(!mq.matches)navClose()});
- function navTitle(){navBtn.title=lgUI.t('nav');navBtn.setAttribute('aria-label',lgUI.t('nav'))}
- navTitle();
- document.body.appendChild(scrim);
- /* ── language dropdown — hikari select grammar ── */
- var sw=document.getElementById('lg-sw');sw.className='lg-lang-select';
- sw.innerHTML='<button type="button" class="hk-select-trigger hk-select-sm lg-lang-trigger">@TRANSLATE_ICON@<span class="hk-select-value" id="lg-lang-cur"></span><span class="hk-select-arrow lg-lang-arrow"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">@CHEVRON_ICON_PATH@</svg></span></button><div class="lg-lang-panel hk-select-dropdown hi-scroll-container"></div>';
- var trigger=sw.querySelector('.lg-lang-trigger');
- var panel=sw.querySelector('.lg-lang-panel');
- var ls=document.documentElement.dataset.langs?document.documentElement.dataset.langs.split(','):Object.keys(D).sort();
- for(var i=0;i<ls.length;i++){var l=ls[i];var o=document.createElement('a');o.href='?lang='+l;o.className='lg-lang-opt';o.dataset.lang=l;o.textContent=N[l]||l;o.onclick=function(e){e.preventDefault();sL(this.dataset.lang);pv.close()};panel.appendChild(o)}
- var pv=lgUI.popover(sw,panel,{title:'language'});
- trigger.onclick=function(){pv.toggle()};
-
- /* ── search (sharded inverted index) — on lgUI timers/network/popover ── */
- var si=document.getElementById('lg-search-input'),sr=document.getElementById('lg-search-results'),sc=document.getElementById('lg-search-clear');
- var sp=si?lgUI.popover(si.closest('.lg-search-box'),sr,{title:'search'}):null;
- function he(s){return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
- function isCJK(c){return(c>='\u4e00'&&c<='\u9fff')||(c>='\u3400'&&c<='\u4dbf')||(c>='\u3040'&&c<='\u30ff')||(c>='\uac00'&&c<='\ud7af')||(c>='\uf900'&&c<='\ufaff')}
- function tokenize(q){var t=[];var cs=q.split('');var i=0;while(i<cs.length){var c=cs[i];if(c.charCodeAt(0)<128&&c.match(/[a-z0-9]/i)){var w='';while(i<cs.length&&cs[i].match(/[a-z0-9]/i))w+=cs[i++].toLowerCase();if(w.length>=2)t.push(w)}else if(isCJK(c)){if(i+1<cs.length&&isCJK(cs[i+1]))t.push(c+cs[i+1]);i++}else{i++}}return t}
- function doSearch(q){
-  if(!q||q.length<2){sr.innerHTML='';sp.close();return}
-  lgUI.loadJSON(LR+'search_meta.json',function(meta){
-   if(!meta||!meta.shards)meta={docs:[],shards:[]};
-   var tokens=tokenize(q);if(!tokens.length){sr.innerHTML='';sp.close();return}
-   var L=CUR;var needed={};for(var i=0;i<tokens.length;i++){var c=tokens[i].charCodeAt(0)%16;needed[meta.shards[c]]=true}
-   var names=Object.keys(needed);if(!names.length){sr.innerHTML='';sp.close();return}
-   var loaded=0;var all={};
-   function check(){
-    loaded++;if(loaded<names.length)return;
-    var sets=[];var hits={};
-    for(var i=0;i<tokens.length;i++){
-     var s={};for(var j=0;j<names.length;j++){var idx=all[names[j]]||{};var ps=idx[tokens[i]]||[];for(var k=0;k<ps.length;k++){var p=ps[k];s[p[0]]=true;(hits[p[0]]=hits[p[0]]||{})[p[1]]=true}}
-     sets.push(s)
-    }
-    var ids=sets[0];for(var i=1;i<sets.length;i++){var n={};for(var k in ids)if(sets[i][k])n[k]=true;ids=n}
-    var result=[];
-    for(var k in ids){var d=meta.docs[k];if(d&&d.lang===L){
-     var view={url:d.url,title:d.title,snippet:d.snippet};
-     var hc=hits[k];
-     if(hc&&d.chunks){for(var ck in hc){if(d.chunks[ck]){view.snippet=(d.chunks[ck].text||d.chunks[ck].snippet||'').slice(0,160);break}}}
-     result.push(view)}}
-    result=result.slice(0,10);
-    if(!result.length){sr.innerHTML='<div class="lg-no">'+he(lgUI.t('noResults'))+'</div>';sp.open();return}
-    var h='';
-    for(var i=0;i<result.length;i++){var r=result[i];h+='<a href="'+he(r.url)+'?lang='+L+'" class="lg-hit"><b>'+he(r.title)+'</b>';if(r.snippet)h+='<span>'+r.snippet.replace(/</g,'&lt;')+'</span>';h+='</a>'}
-    sr.innerHTML=h;sp.open()
-   }
-   for(var i=0;i<names.length;i++){(function(n){lgUI.loadJSON(LR+n,function(idx){all[n]=idx;check()})})(names[i])}
-  })
- }
- if(si){
-  si.oninput=lgUI.debounce(function(){if(sc)sc.classList.toggle('show',!!si.value);doSearch(si.value)},200);
-  if(sc)sc.onclick=function(){si.value='';sc.classList.remove('show');sp.close();si.focus()};
- }
-
- /* ── hikari sidebar collapse — delegated so section toggles survive the
-    language switch (rL replaces the sidebar innerHTML). The hikari SCSS
-    hides children on [data-expanded="false"]; the header click flips the
-    attributes and the arrow class. A click on a link inside the header
-    navigates instead. ── */
- document.addEventListener('click',function(e){
-  var h=e.target&&e.target.closest?e.target.closest('.hk-sidebar-section-header,.hk-sidebar-item-header'):null;
-  if(!h)return;
-  if(e.target.closest('a'))return;
-  var ex=h.getAttribute('aria-expanded')==='true';
-  h.setAttribute('aria-expanded',ex?'false':'true');
-  var ch=h.parentElement.querySelector('.hk-sidebar-section-children,.hk-sidebar-item-children');
-  if(ch){ch.setAttribute('data-expanded',ex?'false':'true');ch.setAttribute('aria-hidden',ex?'true':'false')}
-  var ar=h.querySelector('.hk-sidebar-section-arrow,.hk-sidebar-item-arrow');
-  if(ar)ar.classList.toggle('rotated',!ex);
- });
-
- /* The body a live demo card copies: the ACTIVE language's raw source —
-    the card's state is its data-live-active attribute. */
- function activeLiveRaw(card){
-  var lang=card.getAttribute('data-live-active');
-  var raws=card.querySelectorAll('.lg-live-raw');
-  for(var i=0;i<raws.length;i++)if(raws[i].getAttribute('data-lang-group')===lang)return raws[i].textContent;
-  return '';
- }
- /* ── code copy — delegated so buttons keep working after rL body swaps ── */
- document.addEventListener('click',function(e){
-  if(!e.target||!e.target.closest)return;
-  /* The diagram card's control is the family IconButton rendered by the
-     library card: no `data-copy` (its props do not pass attributes through),
-     so its payload is the card's own hidden raw source. The fenced blocks'
-     card button has no payload either — their code sits in the card. */
-  var lv=e.target.closest('.lg-live .lg-live-actions .hk-icon-button');
-  var dia=lv?null:e.target.closest('.lg-diagram .lg-diagram-actions .hk-icon-button');
-  var btn=dia||lv;
-  var payload='';
-  if(lv){
-   payload=activeLiveRaw(lv.closest('.lg-live'));
-  }else if(dia){
-   var raw=dia.closest('.lg-diagram').querySelector('.lg-diagram-raw');
-   payload=raw?raw.textContent:'';
-  }else{
-   /* Two fenced-card shapes exist across renderer generations: the current
-      library CodeHighlight card (`.hk-code-highlight-copy`, no payload — its
-      code is the `pre code` beside it, same contract the webui lane's shell
-      handler reads) and the older scaffold (`.hi-code-highlight-copy`
-      carrying a `data-copy` attribute). Reading both keeps one runtime
-      honest across every site still on this lane. */
-   btn=e.target.closest('.hk-code-highlight-copy,.hi-code-highlight-copy[data-copy]');
-   if(!btn)return;
-   var codeCard=btn.closest('.hk-code-highlight');
-   var codeEl=codeCard?codeCard.querySelector('pre code'):null;
-   payload=codeEl?codeEl.textContent:(btn.getAttribute('data-copy')||'');
-  }
-  /* The copied face follows the REAL write result. window.lagrangeCopy
-     resolves to whether the clipboard verifiably received the text (see
-     src/comments/clipboard.ts): a refused write paints nothing. With no
-     channel at all (the comments runtime never loaded) there is no copy —
-     and no success lie either; the old code added `copied` unconditionally,
-     which is how a dead click still showed success. */
-  var paint=function(ok){btn.classList.toggle('copied',ok);if(ok)setTimeout(function(){btn.classList.remove('copied')},1500)};
-  if(window.lagrangeCopy)window.lagrangeCopy(payload).then(paint,function(){paint(false)});
- });
-
- /* ── init ── */
- sL(gL());
-})();
-</script>"##;
-
-// ── JSON serialisation for LangPage ───────────────────────────────────────
-
-impl serde::Serialize for LangPage {
-    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeStruct;
-        // Three "live" fields (consumed by the client language switcher) plus a
-        // `meta` bag carrying frontmatter-derived fields the front-end may want
-        // (title is duplicated here intentionally so a language switch does not
-        // lose the explicit frontmatter title). The comment mount is NOT
-        // serialised — it is static HTML, identical across languages.
-        let mut st = s.serialize_struct("LangPage", 4)?;
-        st.serialize_field("title", &self.title)?;
-        st.serialize_field("body", &self.body)?;
-        st.serialize_field("sidebar_html", &self.sidebar_html)?;
-        st.serialize_field("meta", &PageMeta::from(&self.frontmatter))?;
-        st.end()
-    }
-}
-
-/// The subset of frontmatter surfaced to the client (for the language switcher
-/// and any future progressive enhancement). Kept small and optional.
-#[derive(serde::Serialize)]
-struct PageMeta {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    date: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    category: Option<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    tags: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    description: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    hero: Option<bool>,
-}
-
-impl From<&FrontMatter> for PageMeta {
-    fn from(fm: &FrontMatter) -> Self {
-        Self {
-            date: fm.date.clone(),
-            category: fm.category.clone(),
-            tags: fm.tags.clone(),
-            description: fm.description.clone(),
-            hero: fm.hero,
-        }
-    }
-}
-
-// ── single page (legacy, kept for potential direct use) ───────────────────
 
 /// The site's base PATH from `--site-url` ("" at the domain root).
 ///
@@ -1946,23 +1302,6 @@ fn to_manifest_nav(
         .collect()
 }
 
-/// A group heading's icon for the LEGACY sidebar. The split is the webui
-/// lane's own (`DocIcon`): a URL is an image; anything else is a lucide
-/// name, which needs the shell's icon set and has no glyph on this lane.
-fn nav_group_icon(icon: Option<&str>) -> String {
-    match icon {
-        Some(value)
-            if value.starts_with("//") || value.starts_with('/') || value.contains("://") =>
-        {
-            format!(
-                "<img class=\"lg-nav-icon\" src=\"{}\" alt=\"\" width=\"16\" height=\"16\">",
-                html_escape_text(value)
-            )
-        }
-        _ => String::new(),
-    }
-}
-
 fn walk_md(dir: &Path) -> Result<Vec<PathBuf>> {
     let mut out = Vec::new();
     walk_md_inner(dir, &mut out)?;
@@ -2023,7 +1362,7 @@ fn walk_md_inner(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
 
 // ── redirects ────────────────────────────────────────────────────────────
 
-/// Serve `[[redirects]]` on the legacy lane and return the pairs for the
+/// Resolve `[[redirects]]` and return the pairs for the
 /// manifest.
 ///
 /// Every `from` gets a jump page — meta refresh plus a canonical link, and a
@@ -2035,7 +1374,6 @@ fn walk_md_inner(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
 /// manifest is written: a table refused here fails the build outright, so a
 /// half-checked table never reaches the webui lane either.
 fn write_redirects(
-    out: &Path,
     redirects: &[crate::config::RedirectConfig],
     pages: &BTreeMap<String, MultiPage>,
     base: &str,
@@ -2087,7 +1425,7 @@ fn write_redirects(
     validate_redirects(&active, pages)?;
     // Resolve chains to their TERMINAL page before anything is written. A
     // `to` that names another redirect's `from` used to travel as-is: the
-    // legacy reader then hopped twice (fine), but the webui lane negotiates
+    // reader then hopped twice (fine), but the webui lane negotiates
     // a stub over the TARGET page's languages — and an intermediate `to` is
     // not a page, so negotiation could not resolve it and wrote every
     // language, 404ing the locales the terminal does not exist in. One hop
@@ -2107,15 +1445,31 @@ fn write_redirects(
         resolved.push((from, terminal_to, terminal_target));
     }
     for (from, to, target) in resolved {
-        let page = out.join(&from);
-        if let Some(parent) = page.parent() {
-            fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
-        }
-        fs::write(&page, redirect_page(&target))
-            .with_context(|| format!("write redirect {}", page.display()))?;
+        // The stub for `from` is written by the renderer (language-negotiated
+        // over the terminal page). The manifest's `to` carries the terminal
+        // page's FRAGMENT — a deep link `v1.html#install` must land on the
+        // anchor, not the page top (the pre-shell jump page did the same);
+        // the negotiation path itself is anchor-free and the renderer
+        // re-attaches the fragment to every language URL.
+        let to = match (
+            terminal_fragment(&target),
+            to.contains("://") || to.starts_with("//"),
+        ) {
+            (Some(frag), false) => format!("{to}#{frag}"),
+            _ => to,
+        };
         manifest.push(crate::webui_lane::ManifestRedirect { from, to });
     }
     Ok(manifest)
+}
+
+/// The `#fragment` of a resolved redirect target, if any (the fragment
+/// is the author's deep link; the path half is what negotiation folds).
+fn terminal_fragment(target: &str) -> Option<&str> {
+    target
+        .split_once('#')
+        .map(|(_, frag)| frag)
+        .filter(|frag| !frag.is_empty())
 }
 
 /// Refuse `[[redirects]]` tables a reader could get lost in. An entry is
@@ -2240,8 +1594,8 @@ fn normalize_redirect_path(path: &str) -> String {
 }
 
 /// Where a redirect leads: `to` as a language-relative page path when it is
-/// one (for the manifest), and the URL the legacy jump page sends a reader
-/// to. An absolute URL passes through untouched.
+/// one (for the manifest), and the target as written (an absolute URL
+/// passes through untouched; its fragment is the reader's deep link).
 fn normalize_redirect_target(to: &str, base: &str) -> (String, String) {
     let to = to.trim();
     // Case-fold, like the validator: an upper-spelled scheme is still an
@@ -2261,20 +1615,6 @@ fn normalize_redirect_target(to: &str, base: &str) -> (String, String) {
         target.push_str(fragment);
     }
     (page, target)
-}
-
-/// The legacy lane's jump page for a moved URL.
-fn redirect_page(target: &str) -> String {
-    let target = html_escape_text(target);
-    format!(
-        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
-         <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n\
-         <title>Page moved</title>\n\
-         <link rel=\"canonical\" href=\"{target}\">\n\
-         <meta http-equiv=\"refresh\" content=\"0; url={target}\">\n\
-         </head>\n<body>\n<p>This page has moved to <a href=\"{target}\">{target}</a>.</p>\n\
-         </body>\n</html>\n"
-    )
 }
 
 // ── assets ────────────────────────────────────────────────────────────────
@@ -2368,115 +1708,84 @@ const EMBEDDED_ASSETS: &[(&str, &str)] = &[
     ),
 ];
 
-/// Emit a per-language boards index page when `[bbs] enabled = true`.
-///
-/// For each language, group every page that carries a `category` frontmatter
-/// by that category, and write `<out>/<boards_path>/index.html` listing the
-/// boards with their post counts and links. Pages without a category are
-/// omitted (they don't belong to a board). This is a pure-static projection —
-/// no new data model, just a generated listing over the same pages.
-fn write_boards_index(
-    out: &Path,
-    multi: &BTreeMap<String, MultiPage>,
-    langs: &[String],
-    css: &str,
-    boards_path: &str,
-) -> Result<()> {
-    for lang in langs {
-        // Collect (category, title, url) for every page in this language that
-        // has a category.
-        let mut boards: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
-        for mp in multi.values() {
-            let Some(page) = mp.pages.get(lang) else {
-                continue;
-            };
-            let Some(cat) = &page.frontmatter.category else {
-                continue;
-            };
-            let title = page.title.clone();
-            let url = format!("/{}", mp.page_path);
-            boards.entry(cat.clone()).or_default().push((title, url));
-        }
-        if boards.is_empty() {
-            continue;
-        }
-
-        let dir = out.join(lang).join(boards_path);
-        fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
-
-        let mut body = String::new();
-        body.push_str("<h1>Boards</h1>\n");
-        // Sort each board's posts, then render alphabetically by board name.
-        for posts in boards.values_mut() {
-            posts.sort();
-        }
-        for (cat, posts) in boards.iter() {
-            body.push_str(&format!("<h2>{}</h2>\n<ul>\n", html_escape_text(cat)));
-            for (title, url) in posts {
-                body.push_str(&format!(
-                    "  <li><a href=\"{}\">{}</a></li>\n",
-                    url,
-                    html_escape_text(title)
-                ));
-            }
-            body.push_str("</ul>\n");
-        }
-
-        let html = format!(
-            "<!doctype html>\n<html lang=\"{lang}\">\n<head>\n<meta charset=\"utf-8\">\n\
-             <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n\
-             <title>Boards</title>\n{}\n<style>\n{css}\n</style>\n</head>\n<body>\n\
-             <div class=\"layout\"><main class=\"content\">\n{body}\n</main></div>\n\
-             </body>\n</html>\n",
-            speculation_rules_script()
-        );
-        let path = dir.join("index.html");
-        fs::write(&path, html).with_context(|| format!("write {}", path.display()))?;
-        info!("wrote boards index for {lang} ({} board(s))", boards.len());
-    }
-    Ok(())
-}
-
-// ── utils ─────────────────────────────────────────────────────────────────
-
-fn html_escape_text(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            _ => out.push(ch),
-        }
-    }
-    out
-}
-
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    /// A FAKE hikari-shell renderer for unit tests: a Node script that
+    /// reads the real manifest contract and writes one stub page per
+    /// (page, language), the way the real `ssr-docs.js` does. Hermetic —
+    /// no pnpm build, no dist-docs — so `cargo test --lib` stays runnable
+    /// on a fresh checkout while every `build()` call still exercises the
+    /// full Rust → manifest → renderer → pages path.
+    /// MUT:fake-renderer-pages — a script that writes nothing, or omits a
+    /// page or a language, turns the build() tests below red.
+    /// Wire the FAKE renderer into the process env and run `build`, under
+    /// the shared test lock. The crate-test builder for every module whose
+    /// fixture needs a built site (mcp::tests included).
+    /// MUT:fake-renderer-pages applies here too.
+    pub(crate) fn build_with_fake_renderer(options: &BuildOptions) -> Result<()> {
+        let _guard = TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let fixture = tempfile::tempdir().unwrap();
+        let ssr = fixture.path().join("dist-docs").join("ssr");
+        std::fs::create_dir_all(&ssr).unwrap();
+        std::fs::write(ssr.join("ssr-docs.js"), fake_renderer_script()).unwrap();
+        std::env::set_var("LAGRANGE_WEBUI_DIR", fixture.path());
+        let result = build(options);
+        std::env::remove_var("LAGRANGE_WEBUI_DIR");
+        result
+    }
+
+    pub(crate) fn fake_renderer_script() -> &'static str {
+        r#"const fs = require("node:fs"), path = require("node:path");
+const args = process.argv.slice(2);
+const get = (n) => args[args.indexOf("--" + n) + 1];
+const manifest = JSON.parse(fs.readFileSync(get("manifest"), "utf8"));
+const out = get("out");
+let written = 0;
+for (const page of manifest.pages) {
+  for (const [lang, v] of Object.entries(page.langs)) {
+    const file = path.join(out, lang, page.path);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(
+      file,
+      `<!doctype html><html lang="${lang}"><title>${v.title}</title><body>${v.html}</body></html>`,
+    );
+    written += 1;
+  }
+}
+fs.mkdirSync(path.join(out, "assets", "docs"), { recursive: true });
+fs.writeFileSync(path.join(out, "assets", "docs", "docsMain-test.js"), "// fake hydration bundle");
+console.error(`fake renderer: wrote ${written} pages`);
+process.exit(0);
+"#
+    }
+
+    /// The env (LAGRANGE_WEBUI_DIR) is process-global: two tests setting it
+    /// at once would race. Every build() test below holds this lock.
+    static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Run `build` with the FAKE renderer wired in, and assert it succeeded.
+    fn build_with_test_webui(
+        options: &BuildOptions,
+    ) -> (tempfile::TempDir, Result<(), anyhow::Error>) {
+        let _guard = TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let fixture = tempfile::tempdir().unwrap();
+        let ssr = fixture.path().join("dist-docs").join("ssr");
+        std::fs::create_dir_all(&ssr).unwrap();
+        std::fs::write(ssr.join("ssr-docs.js"), fake_renderer_script()).unwrap();
+        std::env::set_var("LAGRANGE_WEBUI_DIR", fixture.path());
+        let result = build(options);
+        std::env::remove_var("LAGRANGE_WEBUI_DIR");
+        // The fixture dir must outlive the result's consumer — it is bound
+        // by the caller, not dropped here.
+        (fixture, result)
+    }
+
     use super::*;
 
-    /// The legacy lane's inline search reads the per-chunk PREVIEW field. It
-    /// used to read `chunks[ck].snippet`, which the preview rename removed —
-    /// every hit then silently fell back to the document-level fragment (the
-    /// search still "worked", it just showed the wrong text). The field name
-    /// lives inside a `const` string, so nothing else can catch a rename.
-    #[test]
-    fn legacy_search_reads_the_chunk_preview_field() {
-        // Assert the WHOLE accessor: the `snippet` half alone is trivially
-        // true (it is the fallback substring), so only the expression pins
-        // that read order — preview first, old field second.
-        assert!(
-            LAGRANGE_JS_TEMPLATE.contains("d.chunks[ck].text||d.chunks[ck].snippet"),
-            "the legacy search must read the per-chunk preview (`text`) with the old field as fallback"
-        );
-    }
-
-    /// Round 8 of PR #119 (S2): a language without its own SUMMARY.md
-    /// inherits the default language's tree in the legacy sidebar. The
-    /// manifest must export the SAME post-fallback tree — exporting
-    /// before the fallback left that language with an empty sidebar.
     #[test]
     fn manifest_nav_inherits_the_default_language_summary() {
         let dir = tempfile::tempdir().unwrap();
@@ -2508,13 +1817,14 @@ mod tests {
         )
         .unwrap();
 
-        build(&BuildOptions {
+        build_with_test_webui(&BuildOptions {
             src: src.clone(),
             out: out.clone(),
             site_url: None,
             default_lang: Some("en".to_string()),
         })
-        .expect("build");
+        .1
+        .expect("build ok");
 
         let raw = std::fs::read_to_string(out.join("docs-manifest.json")).expect("manifest");
         let json: serde_json::Value = serde_json::from_str(&raw).unwrap();
@@ -2535,8 +1845,6 @@ mod tests {
     /// that move it at once restore each other into directories the other
     /// has already deleted. Every cwd-moving helper below holds this lock
     /// for its whole move.
-    static CWD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
     /// Build from a cwd where no webui bundle can be found — `./packages/webui`
     /// cannot resolve from an empty temp dir and no override is set, so the
     /// lane is skipped even when this checkout has a built bundle on disk.
@@ -2544,206 +1852,6 @@ mod tests {
     /// are only valid through this: with a bundle present the lane rewrites
     /// those pages, and such a test goes red on every machine that has
     /// built one.
-    fn build_on_the_legacy_chrome(options: &BuildOptions) -> Result<()> {
-        let _cwd_guard = CWD_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let nowhere = tempfile::tempdir().unwrap();
-        let cwd = std::env::current_dir().unwrap();
-        std::env::set_current_dir(nowhere.path()).unwrap();
-        let result = build(options);
-        // Back to where the process was — unless a test that panicked
-        // earlier left it in a directory that no longer exists, in which
-        // case there is nothing to restore to and the next mover goes next.
-        if cwd.is_dir() {
-            std::env::set_current_dir(cwd).unwrap();
-        }
-        result
-    }
-
-    /// A one-page site with no webui bundle anywhere — the true fallback
-    /// posture. Returns the output directory and the build result.
-    fn build_without_a_webui(strict: bool) -> (tempfile::TempDir, std::path::PathBuf, Result<()>) {
-        let _cwd_guard = CWD_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let dir = tempfile::tempdir().unwrap();
-        let src = dir.path().join("src");
-        let out = dir.path().join("out");
-        std::fs::create_dir_all(src.join("en")).unwrap();
-        std::fs::write(src.join("en").join("index.md"), "# Home\n\nbody\n").unwrap();
-        std::fs::write(
-            src.join("lagrange.toml"),
-            "[site]\ntitle = \"T\"\n[languages]\ndefault = \"en\"\norder = [\"en\"]\n",
-        )
-        .unwrap();
-        let cwd = std::env::current_dir().unwrap();
-        std::env::set_current_dir(&dir).unwrap();
-        let result = build_with_webui_policy(
-            &BuildOptions {
-                src: src.clone(),
-                out: out.clone(),
-                site_url: None,
-                default_lang: Some("en".to_string()),
-            },
-            strict,
-        );
-        // Back to where the process was — unless a test that panicked
-        // earlier left it in a directory that no longer exists, in which
-        // case there is nothing to restore to and the next mover goes next.
-        if cwd.is_dir() {
-            std::env::set_current_dir(cwd).unwrap();
-        }
-        (dir, out, result)
-    }
-
-    /// Round 9 (S2): the emitted lane must be OBSERVABLE — `run()`'s
-    /// result feeds BuildStatus so a silent fallback can't ship as
-    /// `ok:true` with stale chrome. This fixture has no webui build, so
-    /// the legacy value is pinned here; the integration test (the repo's
-    /// own docs build, which DOES have dist-docs in this worktree) pins
-    /// the webui value end to end.
-    #[test]
-    fn build_status_records_the_legacy_lane_when_the_webui_is_absent() {
-        let (_dir, out, result) = build_without_a_webui(false);
-        result.expect("build");
-
-        let raw = std::fs::read_to_string(out.join("build_status.json")).expect("status");
-        let json: serde_json::Value = serde_json::from_str(&raw).unwrap();
-        assert_eq!(
-            json["lane"], "legacy",
-            "without a webui build the status must say so: {raw}"
-        );
-    }
-
-    // MUT:strict-lane-wiring — `lane_verdict` alone passes if the call site
-    // in `build` is dropped, so the posture is driven through the builder
-    // itself: the same site that builds on the legacy chrome by default
-    // must FAIL when the caller requires the lane. (The failure RECORD is
-    // the CLI wrapper's job: `failed_build_persists_a_failure_record`.)
-    #[test]
-    fn a_strict_build_without_the_webui_lane_fails_instead_of_shipping_the_legacy_chrome() {
-        let (_dir, _out, result) = build_without_a_webui(true);
-        let err = result.expect_err("a required lane that did not run must fail the build");
-        let message = format!("{err:#}");
-        assert!(
-            message.contains("LAGRANGE_WEBUI_STRICT=1")
-                && message.contains("legacy chrome would ship"),
-            "the operator is told what was about to ship and which switch refused it: {message}"
-        );
-    }
-
-    /// MUT:smooth-nav-rules — every generated page head carries the
-    /// browser's prefetch/prerender contract, so an in-site link click
-    /// lands on an already-rendered page instead of painting the MPA white
-    /// gap. Both halves are required: prefetch (Firefox 137+) and prerender
-    /// (Chromium's instant landing), same-origin scoped, moderate eagerness.
-    #[test]
-    fn build_injects_speculation_rules_into_every_page_head() {
-        let dir = tempfile::tempdir().unwrap();
-        let src = dir.path().join("src");
-        let out = dir.path().join("out");
-        std::fs::create_dir_all(src.join("en")).unwrap();
-        std::fs::write(src.join("en").join("index.md"), "# Home\n\nbody\n").unwrap();
-        std::fs::write(
-            src.join("en").join("quickstart.md"),
-            "# Quick start\n\nbody\n",
-        )
-        .unwrap();
-        std::fs::write(
-            src.join("lagrange.toml"),
-            "[site]\ntitle = \"T\"\n[languages]\ndefault = \"en\"\norder = [\"en\"]\n",
-        )
-        .unwrap();
-
-        build_on_the_legacy_chrome(&BuildOptions {
-            src: src.clone(),
-            out: out.clone(),
-            site_url: None,
-            default_lang: Some("en".to_string()),
-        })
-        .expect("build");
-
-        let html = std::fs::read_to_string(out.join("quickstart.html"))
-            .unwrap_or_else(|e| panic!("page missing: {e}"));
-        let rules_at = html
-            .find("<script type=\"speculationrules\">")
-            .unwrap_or_else(|| panic!("speculation rules missing from the page head: {html}"));
-        let head_end = html.find("</head>").expect("head end");
-        assert!(rules_at < head_end, "rules must sit inside <head>");
-
-        let json_start = html[rules_at..].find('>').unwrap() + rules_at + 1;
-        let json_end = html[json_start..].find("</script>").unwrap() + json_start;
-        let rules: serde_json::Value =
-            serde_json::from_str(&html[json_start..json_end]).expect("rules JSON");
-        for half in ["prefetch", "prerender"] {
-            let rule = rules[half]
-                .as_array()
-                .and_then(|a| a.first())
-                .unwrap_or_else(|| panic!("the {half} half is required: {rules}"));
-            assert_eq!(rule["eagerness"], "moderate", "{rules}");
-            assert_eq!(rule["where"]["href_matches"], "/*", "{rules}");
-        }
-    }
-
-    /// The boards index (and any future page template) shares the same
-    /// formatter — pin its exact shape so a drift between the two legacy
-    /// templates cannot happen silently.
-    #[test]
-    fn speculation_rules_formatter_matches_the_constant() {
-        let script = speculation_rules_script();
-        assert!(script.starts_with("<script type=\"speculationrules\">"));
-        assert!(script.ends_with("</script>\n"));
-        assert!(script.contains(SPECULATION_RULES_JSON));
-    }
-
-    /// MUT:smooth-nav-rules-boards — the boards index is its own legacy
-    /// template with its own head; dropping the injection there must go
-    /// red (the formatter pin above only covers the formatter, not this
-    /// call site — the R2 mutation round proved exactly that survives).
-    #[test]
-    fn boards_index_carries_the_speculation_rules() {
-        let dir = tempfile::tempdir().unwrap();
-        let src = dir.path().join("src");
-        let out = dir.path().join("out");
-        std::fs::create_dir_all(src.join("en").join("guides")).unwrap();
-        std::fs::write(
-            src.join("en").join("guides").join("auth.md"),
-            "---\ncategory: guides\n---\n\n# Auth\n\nbody\n",
-        )
-        .unwrap();
-        std::fs::write(
-            src.join("lagrange.toml"),
-            "[site]\ntitle = \"T\"\n[languages]\ndefault = \"en\"\norder = [\"en\"]\n\n[bbs]\nenabled = true\n",
-        )
-        .unwrap();
-
-        let config = crate::config::Config::load(&src);
-        build_on_the_legacy_chrome(&BuildOptions {
-            src: src.clone(),
-            out: out.clone(),
-            site_url: None,
-            default_lang: Some("en".to_string()),
-        })
-        .expect("build");
-
-        let boards_index = out
-            .join("en")
-            .join(&config.bbs.boards_path)
-            .join("index.html");
-        let html = std::fs::read_to_string(&boards_index)
-            .unwrap_or_else(|e| panic!("boards index missing: {e}"));
-        assert!(
-            html.contains("<script type=\"speculationrules\">"),
-            "boards index lost the speculation rules"
-        );
-        assert!(html.contains(SPECULATION_RULES_JSON));
-    }
-
-    /// Round 8 (S3/M36/M37): the lane's component sheet is a build
-    /// artifact nothing else references — without this pin, dropping the
-    /// write or the `--hi-*` bridge left every gate green while the
-    /// emitted pages linked a 404 stylesheet.
     #[test]
     fn build_emits_the_hikari_component_sheet_for_the_webui_lane() {
         let dir = tempfile::tempdir().unwrap();
@@ -2761,13 +1869,14 @@ mod tests {
         )
         .unwrap();
 
-        build_on_the_legacy_chrome(&BuildOptions {
+        build_with_test_webui(&BuildOptions {
             src,
             out: out.clone(),
             site_url: None,
             default_lang: Some("en".to_string()),
         })
-        .expect("build");
+        .1
+        .expect("build ok");
 
         let css_path = out
             .join("assets")
@@ -2844,25 +1953,6 @@ mod tests {
             absolute_href("guides/architecture.md", ""),
             "/guides/architecture.html"
         );
-    }
-
-    #[test]
-    fn search_index_resolves_from_the_site_root() {
-        // Sub-directory pages must ask the site root for the search index;
-        // the page-relative 'search_meta.json' fetch silently 404'd (or hit
-        // the hosting SPA's fallback) on every non-root page.
-        let root_js = lagrange_js("../");
-        assert!(root_js.contains("var LR='../';"), "root prefix missing");
-        assert!(
-            root_js.contains("lgUI.loadJSON(LR+'search_meta.json'"),
-            "index fetch must use the root prefix"
-        );
-        assert!(
-            root_js.contains("lgUI.loadJSON(LR+n,"),
-            "shard fetches must use the root prefix"
-        );
-        // A page at the site root keeps an empty prefix.
-        assert!(lagrange_js("").contains("var LR='';"));
     }
 
     // ── page-shape folding (the one rule every URL builder shares) ──────
@@ -2947,49 +2037,6 @@ mod tests {
     /// channel or a refused write still showed success, which is exactly the
     /// "toast says copied, clipboard has nothing" defect this wave fixes.
     #[test]
-    fn code_copy_runtime_paints_only_the_real_write_result() {
-        let js = lagrange_js("");
-        // The copied face is a TOGGLE driven by the resolved write result,
-        // never an unconditional add.
-        assert!(
-            js.contains("paint=function(ok){btn.classList.toggle('copied',ok)"),
-            "copied face must follow the write result: {js}"
-        );
-        assert!(
-            !js.contains("window.lagrangeCopy(payload);btn.classList.add('copied')"),
-            "unconditional success paint resurfaced"
-        );
-        // A refused write (the promise rejects) paints the failure — and a
-        // missing channel paints nothing at all (no copy, no lie).
-        assert!(
-            js.contains("window.lagrangeCopy(payload).then(paint,function(){paint(false)})"),
-            "rejected writes must paint the failure"
-        );
-    }
-
-    /// MUT:code-copy-both-card-shapes — the delegated handler must reach the
-    /// CURRENT library CodeHighlight card (`.hk-code-highlight-copy`, whose
-    /// source is the card's own `pre code`) alongside the older scaffold's
-    /// payload attribute, or fenced blocks on this lane copy nothing.
-    #[test]
-    fn code_copy_runtime_reads_both_fenced_card_shapes() {
-        let js = lagrange_js("");
-        assert!(
-            js.contains(".hk-code-highlight-copy,.hi-code-highlight-copy[data-copy]"),
-            "current fenced-card copy button missing from the delegated selector"
-        );
-        assert!(
-            js.contains("codeCard.querySelector('pre code')"),
-            "current fenced-card source read missing"
-        );
-        // The localize pass re-labels both shapes too.
-        assert!(
-            js.contains("'.hk-code-highlight-copy,.hi-code-highlight-copy,.lg-diagram-actions .hk-icon-button,.lg-live-actions .hk-icon-button'"),
-            "copy-code re-label misses the current fenced card"
-        );
-    }
-
-    #[test]
     fn page_ref_dotdot_clamps_at_the_site_root() {
         // A page at the root linking up beyond the site root clamps to the
         // root (what the browser does with /..), never escapes the namespace.
@@ -3040,7 +2087,7 @@ mod tests {
             &options.src.join("en/demos.md"),
             "# Demos\n\n```hikari tsx\nexport default () => <p>hi</p>;\n```\n\ntext\n\n```hikari tsx\nexport default () => <p>two</p>;\n```\n\n```hikari:tsx\nexport default () => <p>hi</p>;\n```\n",
         );
-        build_on_the_legacy_chrome(&options).expect("build");
+        build_with_test_webui(&options).1.expect("build ok");
 
         let json = manifest(&options.out);
         let page = &json["pages"][0]["langs"]["en"];
@@ -3066,12 +2113,6 @@ mod tests {
                 .count(),
             1,
             "{html}"
-        );
-        // The legacy page carries the same cards.
-        let legacy = std::fs::read_to_string(options.out.join("demos.html")).unwrap();
-        assert!(
-            legacy.contains(&format!("<!--lg-live-tsx:{a}-->")),
-            "{legacy}"
         );
         // No Rust body anywhere: nothing to compile, the table is empty.
         assert_eq!(json["demos"], serde_json::json!({}), "{}", json["demos"]);
@@ -3170,7 +2211,7 @@ mod tests {
             "---\ntitle: 共通\n---\n本文\n",
         );
         options.site_url = Some("https://x.example/docs".to_string());
-        build_on_the_legacy_chrome(&options).expect("build");
+        build_with_test_webui(&options).1.expect("build ok");
 
         let json = manifest(&options.out);
         let en = &json["navs"]["en"][0];
@@ -3217,34 +2258,6 @@ mod tests {
         )
         .unwrap();
         assert!(status.broken_links.is_empty(), "{:?}", status.broken_links);
-
-        // The legacy sidebar: the group icon that is a URL renders; a lucide
-        // name has no glyph on this lane; the suffix never leaks into a title.
-        let legacy = std::fs::read_to_string(options.out.join("both.html")).unwrap();
-        let nav =
-            &legacy[legacy.find("id=\"lg-sidebar\"").unwrap()..legacy.find("</nav>").unwrap()];
-        assert!(
-            nav.contains("<img class=\"lg-nav-icon\" src=\"https://example.com/a.png\" alt=\"\" width=\"16\" height=\"16\">Advanced"),
-            "{nav}"
-        );
-        assert!(
-            nav.contains("hk-sidebar-section-title-primary\">Guides</span>"),
-            "{nav}"
-        );
-        assert!(!nav.contains("{icon="), "{nav}");
-        // A translated sidebar travels in the page's language data.
-        let start = legacy
-            .find("<script type=\"application/json\" id=\"lg-data\">")
-            .unwrap()
-            + "<script type=\"application/json\" id=\"lg-data\">".len();
-        let end = start + legacy[start..].find("</script>").unwrap();
-        let data: serde_json::Value = serde_json::from_str(&legacy[start..end]).unwrap();
-        let ja_sidebar = data["ja"]["sidebar_html"].as_str().unwrap();
-        assert!(
-            ja_sidebar.contains("hk-sidebar-section-title-primary\">ガイド</span>"),
-            "{ja_sidebar}"
-        );
-        assert!(!ja_sidebar.contains("{icon="), "{ja_sidebar}");
     }
 
     /// Without the key the sidebar policy is `all`; `auto` is passed through.
@@ -3253,12 +2266,12 @@ mod tests {
         let (_dir, options) =
             fixture("[site]\ntitle = \"T\"\n[languages]\ndefault = \"en\"\norder = [\"en\"]\n");
         write(&options.src.join("en/index.md"), "# Home\nbody\n");
-        build_on_the_legacy_chrome(&options).expect("build");
+        build_with_test_webui(&options).1.expect("build ok");
         assert_eq!(manifest(&options.out)["site"]["sidebarExpand"], "all");
 
         let (dir, options) = fixture("[site]\ntitle = \"T\"\n[languages]\ndefault = \"en\"\norder = [\"en\"]\n[layout]\nsidebar_expand = \"auto\"\n");
         write(&options.src.join("en/index.md"), "# Home\nbody\n");
-        build_on_the_legacy_chrome(&options).expect("build");
+        build_with_test_webui(&options).1.expect("build ok");
         assert_eq!(manifest(&options.out)["site"]["sidebarExpand"], "auto");
         drop(dir);
     }
@@ -3296,7 +2309,8 @@ mod tests {
                 "[site]\ntitle = \"T\"\n[languages]\ndefault = \"en\"\norder = [\"en\"]\n{table}"
             ));
             write(&options.src.join("en/real.md"), "# R\nbody\n");
-            let err = build_on_the_legacy_chrome(&options)
+            let err = build_with_test_webui(&options)
+                .1
                 .expect_err("a lost reader must fail the build")
                 .to_string();
             assert!(err.contains("[[redirects]]"), "{name}: {err}");
@@ -3320,13 +2334,9 @@ mod tests {
     fn a_redirect_chain_that_ends_on_a_real_page_builds() {
         let (_dir, options) = fixture("[site]\ntitle = \"T\"\n[languages]\ndefault = \"en\"\norder = [\"en\"]\n[[redirects]]\nfrom = \"v1.html\"\nto = \"v2.html#install\"\n\n[[redirects]]\nfrom = \"v2.html\"\nto = \"guides/home.html#install\"\n\n[[redirects]]\nfrom = \"off.html\"\nto = \"https://elsewhere.example/x\"\n");
         write(&options.src.join("en/guides/home.md"), "# H\nbody\n");
-        build_on_the_legacy_chrome(&options).expect("a walkable chain builds");
-        for stem in ["v1", "v2", "off"] {
-            assert!(
-                options.out.join(format!("{stem}.html")).exists(),
-                "`{stem}.html` should have been written"
-            );
-        }
+        build_with_test_webui(&options)
+            .1
+            .expect("a walkable chain builds");
         // Chains resolve to the TERMINAL page: the reader hops once, and the
         // manifest's `to` is a page the webui lane can negotiate languages
         // over — an intermediate `to` is not a page, so per-language stubs
@@ -3338,20 +2348,27 @@ mod tests {
         assert_eq!(
             manifest["redirects"],
             serde_json::json!([
-                {"from": "v1.html", "to": "guides/home.html"},
-                {"from": "v2.html", "to": "guides/home.html"},
+                {"from": "v1.html", "to": "guides/home.html#install"},
+                {"from": "v2.html", "to": "guides/home.html#install"},
                 {"from": "off.html", "to": "https://elsewhere.example/x"},
             ]),
             "{}",
             manifest["redirects"]
         );
-        let v1 = std::fs::read_to_string(options.out.join("v1.html")).expect("v1 jump page");
-        assert!(
-            v1.contains("url=/guides/home.html#install"),
-            // MUT:redirect-chain-fragment — resolving through the stripped
-            // normalized values loses the terminal step's anchor: the deep
-            // link lands on the page top instead of `#install` (R6, S2).
-            "one hop to the terminal, anchor intact: {v1}"
+        // MUT:redirect-chain-fragment — resolving through the stripped
+        // normalized values loses the terminal step's anchor: the deep link
+        // lands on the page top instead of `#install` (R6, S2).
+        let v1_to = manifest["redirects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["from"] == "v1.html")
+            .expect("v1 in the redirects table")["to"]
+            .as_str()
+            .unwrap();
+        assert_eq!(
+            v1_to, "guides/home.html#install",
+            "one hop to the terminal, anchor intact"
         );
     }
 
@@ -3366,7 +2383,7 @@ mod tests {
     fn a_from_carrying_a_fragment_is_skipped_not_written() {
         let (_dir, options) = fixture("[site]\ntitle = \"T\"\n[languages]\ndefault = \"en\"\norder = [\"en\"]\n[[redirects]]\nfrom = \"real.html#sec\"\nto = \"guides/b.html\"\n");
         write(&options.src.join("en/guides/b.md"), "# B\nbody\n");
-        build_on_the_legacy_chrome(&options).expect("build");
+        build_with_test_webui(&options).1.expect("build ok");
 
         let json = manifest(&options.out);
         let froms: Vec<&str> = json["redirects"]
@@ -3386,71 +2403,13 @@ mod tests {
     }
 
     #[test]
-    fn redirects_write_jump_pages_and_reach_the_manifest() {
-        let (_dir, mut options) = fixture("[site]\ntitle = \"T\"\n[languages]\ndefault = \"en\"\norder = [\"en\"]\n[[redirects]]\nfrom = \"old/a.html\"\nto = \"guides/b.html\"\n\n[[redirects]]\nfrom = \"legacy/c.md\"\nto = \"guides/b.html#sec\"\n\n[[redirects]]\nfrom = \"cdn.html\"\nto = \"//cdn.example.org/x\"\n\n[[redirects]]\nfrom = \"upper.html\"\nto = \"HTTPS://Elsewhere.Example/Y\"\n");
-        write(&options.src.join("en/guides/b.md"), "# B\nbody\n");
-        options.site_url = Some("https://x.example/docs".to_string());
-        build_on_the_legacy_chrome(&options).expect("build");
-
-        let jump = std::fs::read_to_string(options.out.join("old/a.html")).expect("jump page");
-        assert!(
-            jump.contains("<meta http-equiv=\"refresh\" content=\"0; url=/docs/guides/b.html\">"),
-            "{jump}"
-        );
-        assert!(
-            jump.contains("<link rel=\"canonical\" href=\"/docs/guides/b.html\">"),
-            "{jump}"
-        );
-        assert!(jump.contains("<a href=\"/docs/guides/b.html\">"), "{jump}");
-        // A `.md` `from` folds like a page; a fragment on `to` survives.
-        // MUT:redirect-protocol-relative — the engine declares `//host/x`
-        // external (`normalize_redirect_target`); a pin here keeps that
-        // branch from silently folding into the dangling check (R8 MUT-c).
-        let cdn = std::fs::read_to_string(options.out.join("cdn.html")).expect("cdn jump page");
-        assert!(cdn.contains("url=//cdn.example.org/x"), "{cdn}");
-        // MUT:redirect-uppercase-scheme — a case-folded external check is
-        // the twin of the webui stub writer's case-insensitive one; without
-        // it an upper-spelled URL became a garbage page name.
-        let upper =
-            std::fs::read_to_string(options.out.join("upper.html")).expect("upper jump page");
-        assert!(upper.contains("url=HTTPS://Elsewhere.Example/Y"), "{upper}");
-
-        let anchored =
-            std::fs::read_to_string(options.out.join("legacy/c.html")).expect("jump page");
-        assert!(
-            anchored.contains("url=/docs/guides/b.html#sec"),
-            "{anchored}"
-        );
-
-        let json = manifest(&options.out);
-        assert_eq!(
-            json["redirects"],
-            serde_json::json!([
-                {"from": "old/a.html", "to": "guides/b.html"},
-                {"from": "legacy/c.html", "to": "guides/b.html"},
-                {"from": "cdn.html", "to": "//cdn.example.org/x"},
-                {"from": "upper.html", "to": "HTTPS://Elsewhere.Example/Y"},
-            ]),
-            "{}",
-            json["redirects"]
-        );
-    }
-
-    /// A `from` that is a real page loses: the page is served, the redirect
-    /// is dropped from the manifest, and the build says so.
-    #[test]
     fn a_redirect_that_shadows_a_real_page_is_dropped() {
         let (_dir, options) = fixture("[site]\ntitle = \"T\"\n[languages]\ndefault = \"en\"\norder = [\"en\"]\n[[redirects]]\nfrom = \"guides/b.html\"\nto = \"other.html\"\n[[redirects]]\nfrom = \"gone.html\"\nto = \"guides/b.html\"\n");
         write(
             &options.src.join("en/guides/b.md"),
             "---\ntitle: The real page\n---\nreal body\n",
         );
-        build_on_the_legacy_chrome(&options).expect("build");
-        let page = std::fs::read_to_string(options.out.join("guides/b.html")).unwrap();
-        assert!(
-            page.contains("real body") && !page.contains("Page moved"),
-            "{page}"
-        );
+        build_with_test_webui(&options).1.expect("build ok");
         let json = manifest(&options.out);
         assert_eq!(
             json["redirects"],
@@ -3484,70 +2443,6 @@ mod tests {
     /// MUT:live-copy-active-lang — dropping the live branch leaves the copy
     /// inert and turns these red.
     #[test]
-    fn the_legacy_copy_handler_copies_the_active_live_language() {
-        let js = lagrange_js("");
-        assert!(
-            js.contains("var lv=e.target.closest('.lg-live .lg-live-actions .hk-icon-button');"),
-            "{js}"
-        );
-        assert!(
-            js.contains("payload=activeLiveRaw(lv.closest('.lg-live'));"),
-            "{js}"
-        );
-        assert!(
-            js.contains(
-                "if(raws[i].getAttribute('data-lang-group')===lang)return raws[i].textContent;"
-            ),
-            "{js}"
-        );
-        // The diagram card keeps its own payload.
-        assert!(js.contains("var dia=lv?null:e.target.closest('.lg-diagram .lg-diagram-actions .hk-icon-button');"), "{js}");
-        // Re-labelling: the copy button and the view captions.
-        assert!(js.contains(".lg-live-actions .hk-icon-button'"), "{js}");
-        assert!(
-            js.contains(
-                "var lt=document.querySelectorAll('.lg-live .hk-tabs-trigger[data-pane]');"
-            ),
-            "{js}"
-        );
-    }
-
-    /// The card's runtime derives every pane from the card's two state
-    /// attributes, and nothing of the retired tab markup survives.
-    #[test]
-    fn the_legacy_live_runtime_follows_the_card_state() {
-        let js = live_block_js();
-        for needle in [
-            ".lg-live .hk-tabs-trigger",
-            "card.setAttribute('data-live-active'",
-            "card.setAttribute('data-view'",
-            "card.getAttribute('data-live-active')",
-            "card.getAttribute('data-view')",
-            "p.classList.contains('lg-live-stage')",
-            "p.classList.contains('lg-live-src')",
-            "t.hasAttribute('data-lang')",
-        ] {
-            assert!(js.contains(needle), "runtime missing {needle:?}");
-        }
-        for retired in [
-            ".lg-live-block",
-            "lg-live-tab",
-            "lg-live-langs",
-            "data-lg-source",
-            "data-tab",
-        ] {
-            assert!(
-                !js.contains(retired),
-                "{retired} resurfaced in the legacy runtime"
-            );
-        }
-        // Still shipped on every page: the shared modules the copy control needs.
-        assert!(js.contains(include_str!("comments/clipboard.js")), "{js}");
-    }
-
-    // ── build record round trip ─────────────────────────────────────────
-
-    #[test]
     fn build_status_round_trips_through_json() {
         let status = BuildStatus {
             built_at: "2026-11-21T00:00:00+08:00".to_string(),
@@ -3568,7 +2463,6 @@ mod tests {
                 href: "guides/missing.md".to_string(),
                 target: "guides/missing.html".to_string(),
             }],
-            lane: "webui".to_string(),
         };
         let json = serde_json::to_string(&status).unwrap();
         let back: BuildStatus = serde_json::from_str(&json).unwrap();
@@ -3608,13 +2502,14 @@ mod tests {
         )
         .unwrap();
         let out = dir.path().join("dist");
-        build_on_the_legacy_chrome(&BuildOptions {
+        build_with_test_webui(&BuildOptions {
             src: src.clone(),
             out: out.clone(),
             site_url: None,
             default_lang: None,
         })
-        .unwrap();
+        .1
+        .expect("build ok");
 
         let raw = std::fs::read_to_string(out.join("build_status.json")).unwrap();
         let status: BuildStatus = serde_json::from_str(&raw).unwrap();
@@ -3667,7 +2562,5 @@ mod tests {
         let status: BuildStatus = serde_json::from_str(&raw).unwrap();
         assert!(!status.ok);
         assert!(status.error.as_deref().unwrap().contains("language"));
-        // A failed build makes no claim about which chrome its output is.
-        assert_eq!(status.lane, "unknown");
     }
 }

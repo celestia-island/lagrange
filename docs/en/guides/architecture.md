@@ -5,42 +5,38 @@ Lagrange is a single crate (`lagrange-library`) shipping a library and a
 
 ## Pipeline
 
-The docs tree ships through **two lanes**:
+The docs tree ships through **one lane** — the hikari shell:
 
 ```mermaid
 flowchart TD
     md[markdown] --> pest[pest parser]
     pest --> ast[AST]
-    ast -->|legacy lane| vdom[tairitsu VDom]
-    vdom --> html[HTML]
+    ast --> vdom[tairitsu VDom]
+    vdom --> html[HTML bodies]
     ast --> knowledge[knowledge.json]
     knowledge --> manifest[docs-manifest.json]
-    manifest --> webui[webui SSR]
+    manifest --> webui[webui SSR renderer]
     webui --> shell[FaceShell chrome]
     shell --> pages[per-language HTML]
     webui --> hydration[hydration bundle]
 ```
 
-The **webui lane** runs when the build finds the webui bundle — from the
-repo root (`packages/webui/dist-docs`), or anywhere via `LAGRANGE_WEBUI_DIR`;
-`just docs` / CI build the bundles via pnpm first: every page renders through the real
-hikari component tree — the same `HkFaceShell` / `HkAdminHeader` shell the
-family's consoles wear, with the site logo in the brand slot, the language
-and theme buttons in the top-right action area, and the SUMMARY sidebar
-with rail collapse. The search is an inline field on desktop and one icon
-button opening a bottom sheet below 768px; there is no footer band (a
-static, account-free site has no status to report). Pages live at per-language
-URLs (`<lang>/<path>.html`); the legacy flat URLs become language-negotiated
-redirects. The **legacy lane** stays as the no-Node fallback.
+The renderer runs from the webui bundle — the repo root
+(`packages/webui/dist-docs`) or anywhere via `LAGRANGE_WEBUI_DIR`; `just docs`
+and CI build the bundle via pnpm first. The bundle is a build input, like the
+docs tree itself: every page renders through the real hikari component tree —
+the same `HkFaceShell` / `HkAdminHeader` shell the family's consoles wear,
+with the site logo in the brand slot, the language and theme buttons in the
+top-right action area, and the SUMMARY sidebar with rail collapse. The search
+is an inline field on desktop and one icon button opening a bottom sheet
+below 768px; there is no footer band (a static, account-free site has no
+status to report). Pages live at per-language URLs (`<lang>/<path>.html`);
+the flat page paths become language-negotiated redirect stubs.
 
-A site whose surface IS the hikari shell — every family docs deploy —
-builds with `LAGRANGE_WEBUI_STRICT=1`. The switch is opt-in and off by
-default: without it `lagrange build` keeps the legacy chrome whenever the
-webui bundle or Node is absent. Under the switch the build fails when the
-lane is skipped or fails, instead of shipping the legacy chrome under
-`ok:true`; on success `build_status.json` names the lane that produced the
-pages, and the `lagrange build` command records a failed build as
-`ok:false` with `lane: "unknown"` — its output directory is not a site.
+There is no fallback chrome. When the bundle or Node is missing, `lagrange
+build` fails naming the remedy (`pnpm --dir packages/webui build:docs:all`)
+before anything is published, and a failed build records `ok:false` in
+`build_status.json` — its output directory is not a site.
 
 ## Modules
 

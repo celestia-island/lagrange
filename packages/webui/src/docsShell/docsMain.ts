@@ -8,8 +8,7 @@
 //     registered on the hkMermaidParser global both read) — the vendored
 //     mermaid.js is GONE from this lane;
 //   - KaTeX math keeps its vendored runtime for now (the template only
-//     pulls it on pages that need it) — its render loop is ported here
-//     from the legacy diagram.js;
+//     pulls it on pages that need it);
 //   - each card's segmented controls (the diagram card's preview/source
 //     pill, a live example card's language and view pills) are swapped, in
 //     place, for the live `HkTabs` — a radiogroup that moves its own
@@ -442,8 +441,8 @@ export function mountTableScrollShells(root: ParentNode = document): void {
   }
 }
 
-/** KaTeX boxes: the legacy render loop, ported (vendor runtime, kept
- * until the hikari/tairitsu math lane exists). */
+/** KaTeX boxes: the vendored render loop (kept until the
+ * hikari/tairitsu math lane exists). */
 function renderMathBoxes(): void {
   const boxes = document.querySelectorAll<DiagramGlobalBox>(
     '.lg-diagram[data-diagram-kind="math"]:not([data-diagram-rendered="1"])',
@@ -473,10 +472,9 @@ function renderMathBoxes(): void {
 
 /**
  * Code-block copy buttons. The BODY is the Rust renderer's markup
- * (`button.hi-code-highlight-copy[data-copy]`); the legacy lane wired
- * these from its inline runtime, which the webui lane never ships — so
- * without this handler every copy button on the site was inert (round 8
- * of PR #119, measured in Chrome).
+ * (`button.hi-code-highlight-copy[data-copy]`); without this handler
+ * every copy button on the site was inert (round 8 of PR #119, measured
+ * in Chrome).
  *
  * Delegated, so it keeps working for blocks added later, and it only
  * paints the `copied` state when the copy actually succeeded.
@@ -578,9 +576,9 @@ function copyFrom(
  * the engine hides panes inline, so that is the only style a switch may
  * move). The BODY is never re-parented into Vue: a TSX stage hosts a
  * separate app mounted imperatively, and a Vue-owned copy of the stage
- * would drop it. Pane switches are therefore a hard cut, as on the legacy
- * lane — no height tween (the diagram's tween travels pane markup through
- * a swap, which is exactly what must not happen here).
+ * would drop it. Pane switches are therefore a hard cut — no height
+ * tween (the diagram's tween travels pane markup through a swap, which
+ * is exactly what must not happen here).
  *
  * Each pill is its own small app, registered with the diagram apps and
  * swept by the same soft-navigation handoff.
@@ -679,17 +677,11 @@ export function upgradeLiveCards(): void {
 /**
  * Translate the STATIC chrome the Rust renderer emits: the diagram cards'
  * Preview/Source toggle and their copy button. The markup ships English as
- * the no-JS fallback (the renderer is language-agnostic), and the legacy lane
- * re-labels the same nodes from its own runtime — without this pass the docs
- * shell left a Chinese page with an English "Preview | Source" pill, which is
- * exactly what the hub showed (2026-11-26).
+ * the no-JS fallback (the renderer is language-agnostic). Without this
+ * pass the docs shell left a Chinese page with an English "Preview |
+ * Source" pill, which is exactly what the hub showed (2026-11-26).
  *
- * The strings live in `lagrange::docs.*` above. They are a hand-kept twin of
- * the legacy lane's `CHROME` table (`src/comments/ui.ts`, which ships inline
- * inside the Rust binary and cannot import this module): for THESE THREE
- * diagram keys the nine locales the legacy lane already had are byte-identical
- * here, and `de`/`pt` exist only in this table. Keep the wording in step when
- * either side changes (the twin has no mechanical pin).
+ * The strings live in `lagrange::docs.*` above.
  */
 function localizeStaticChrome(): void {
   const { t } = useI18n();

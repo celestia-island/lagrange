@@ -303,7 +303,7 @@ mod tool_tests {
             site_url: None,
             default_lang: Some("en".to_string()),
         };
-        crate::site::build_with_status(&opts).expect("fixture build");
+        crate::site::tests::build_with_fake_renderer(&opts).expect("fixture build ok");
         let state = McpState {
             activity: Some(Arc::new(crate::mcp::activity::ActivityLog::default())),
             src,

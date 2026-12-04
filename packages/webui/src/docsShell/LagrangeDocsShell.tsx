@@ -6,8 +6,8 @@
 //     (`brandSrc`, the zero-account branded face — no avatar, no
 //     dropdown), followed by the page title;
 //   - header right wing: the search, then the top-right language
-//     button (a direct button, per the 2026-11-22 user direction — NOT
-//     the legacy bottom-left selector) and the theme button, which opens
+//     button (a direct button, per the 2026-11-22 user direction) and
+//     the theme button, which opens
 //     a chest-anatomy settings window without the section rail: an
 //     HkAdaptiveDialog whose only content is HkThemePanelContent. The
 //     search is an inline field on desktop and one icon button + bottom

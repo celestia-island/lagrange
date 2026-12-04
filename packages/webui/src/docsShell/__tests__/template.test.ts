@@ -330,6 +330,24 @@ describe("configured redirects", () => {
   const only = (redirects: Manifest["redirects"] | undefined) =>
     redirectStubs(redirects ? { ...manifest, redirects } : manifest);
 
+  it("MUT:redirect-fragment — a `to` with `#anchor` negotiates the path and lands on the anchor in every language", () => {
+    // The manifest's `to` carries the terminal page's fragment (the Rust
+    // side re-attaches it after chain resolution): the stub must negotiate
+    // over the languages the PAGE exists in — with the anchor on each URL —
+    // not skip the redirect because the value is not a bare path.
+    const { stubs, skipped } = only([
+      { from: "v1.html", to: "old/real.html#install" },
+    ]);
+    expect(skipped, "the fragment must not skip the stub").toEqual([]);
+    expect(stubs).toHaveLength(1);
+    expect(stubs[0].path).toBe("v1.html");
+    // The fixture page exists in `en` only: the negotiation map offers
+    // exactly that language, anchor intact, and never a fragment-less URL.
+    expect(stubs[0].html).toContain("url=/repo/en/old/real.html#install");
+    expect(stubs[0].html).toContain('"en":"/repo/en/old/real.html#install"');
+    expect(stubs[0].html).not.toContain('"en":"/repo/en/old/real.html"');
+  });
+
   it("writes one stub per `from`, negotiating over the TARGET's languages", () => {
     const { stubs, skipped, warnings } = only([
       { from: "components/layer1/button.html", to: "components/button.html" },
@@ -526,27 +544,5 @@ describe("speculation rules (smooth in-site navigation)", () => {
       expect(rule.eagerness).toBe("moderate");
       expect(rule.where.href_matches).toBe("/*");
     }
-  });
-
-  it("keeps the rules in lockstep with the legacy lane's constant", async () => {
-    // MUT:smooth-nav-rules (lockstep leg) — both lanes embed the same
-    // JSON; this reads the legacy source out of the Rust tree so neither
-    // copy can drift undetected — a drift on either side always fails
-    // here. (Reads a file OUTSIDE the package on purpose — the lockstep
-    // IS the contract.)
-    const { readFileSync } = await import("node:fs");
-    const { resolve } = await import("node:path");
-    const rust = readFileSync(
-      resolve(process.cwd(), "..", "..", "src", "site.rs"),
-      "utf8",
-    );
-    const legacyMatch = rust.match(/SPECULATION_RULES_JSON: &str = r#"([\s\S]*?)"#/);
-    expect(legacyMatch, "legacy constant not found").toBeTruthy();
-    const html = render();
-    const rulesJson = html.slice(
-      html.indexOf(">", html.indexOf('<script type="speculationrules">')) + 1,
-      html.indexOf("</script>", html.indexOf('<script type="speculationrules">')),
-    );
-    expect(JSON.parse(rulesJson)).toEqual(JSON.parse(legacyMatch![1]));
   });
 });
