@@ -255,3 +255,32 @@ fn the_parser_reads_only_the_push_event() {
         "the contract must read push.paths, never the first `paths:` in the file"
     );
 }
+
+/// The build step REQUIRES its webui lane. This site's surface is the
+/// hikari shell: a lane that is skipped or fails must fail the build, not
+/// ship the legacy chrome under a green run (hikari's docs did, 2026-12-04).
+/// The switch is read by the engine (`webui_lane::strict_requested`) and its
+/// verdict is tested there; this gate pins the one place that sets it, which
+/// no Rust test can see.
+/// MUT: strict-switch-dropped — deleting `LAGRANGE_WEBUI_STRICT=1` from the
+/// build step's command turns this red and nothing else in the tree.
+#[test]
+fn the_site_build_step_requires_its_webui_lane() {
+    let doc = workflow();
+    let steps = doc
+        .get("jobs")
+        .and_then(|jobs| jobs.get("build"))
+        .and_then(|build| build.get("steps"))
+        .and_then(|steps| steps.as_sequence())
+        .expect("jobs.build.steps must be a list");
+    let command = steps
+        .iter()
+        .filter_map(|step| step.get("run"))
+        .filter_map(|run| run.as_str())
+        .find(|run| run.contains("cargo run --release -- build"))
+        .expect("one step must run the site build");
+    assert!(
+        command.contains("LAGRANGE_WEBUI_STRICT=1"),
+        "the build must fail when its webui lane does not run; got: {command}"
+    );
+}
