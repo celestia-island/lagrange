@@ -33,7 +33,8 @@ JavaScript sees real markup. Three things can come of that:
   mounts the example when it scrolls into view. The build reports each
   such example once;
 - the example fails — it throws while rendering, cannot be loaded, or is
-  missing from the registry: the build fails naming `lang/path/tsxKey`.
+  missing from the registry (a renderer bundle built from another docs
+  tree): the build fails naming `lang/path/tsxKey`.
   `LAGRANGE_DOCS_LENIENT=1` keeps the fallback with a warning instead.
 
 hikari's WASM components (highlight, mermaid, QR, 3D) are never loaded at

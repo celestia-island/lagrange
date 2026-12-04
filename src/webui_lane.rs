@@ -270,7 +270,9 @@ pub fn lane_verdict(lane_ran: bool, strict: bool) -> Result<()> {
          hikari shell — LAGRANGE_WEBUI_STRICT=1 makes that a build failure. The reason is \
          the `webui lane SKIPPED` or `webui lane FAILED` warning above: build the renderer \
          (`pnpm --dir packages/webui build:docs:all`) or fix the example it names, then \
-         build again"
+         build again. Whatever is already in the output directory is not a site — a failed \
+         renderer leaves some pages in the hikari shell and the rest in the legacy chrome; \
+         do not deploy it"
     )
 }
 
@@ -315,6 +317,7 @@ mod tests {
             "legacy chrome would ship",
             "LAGRANGE_WEBUI_STRICT=1",
             "build:docs:all",
+            "is not a site",
         ] {
             assert!(message.contains(needle), "missing {needle:?} in: {message}");
         }
