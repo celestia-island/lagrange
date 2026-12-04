@@ -104,8 +104,10 @@ impl LiveSettings {
 }
 
 /// A boolean environment switch: set, and not one of the explicit "off"
-/// spellings. An unset variable and `=0` both mean off.
-fn flag_is_on(name: &str) -> bool {
+/// spellings. An unset variable and `=0` both mean off. Shared with the
+/// webui lane's `LAGRANGE_WEBUI_STRICT`, so every `LAGRANGE_*` switch reads
+/// the same way.
+pub(crate) fn flag_is_on(name: &str) -> bool {
     std::env::var(name)
         .map(|value| {
             !matches!(

@@ -16,7 +16,9 @@
 //!
 //! When the webui build or Node is unavailable the build stays on the
 //! legacy lane with a LOUD warning — the lane is opt-in per environment,
-//! never a hard failure of `lagrange build`.
+//! never a hard failure of `lagrange build`. A site whose surface IS the
+//! hikari shell opts into the failure with `LAGRANGE_WEBUI_STRICT`
+//! ([`lane_verdict`]): for it, the legacy chrome is the wrong site.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -204,7 +206,8 @@ fn find_webui_dir() -> Option<PathBuf> {
 
 /// Run the Node SSR renderer over the emitted manifest. Returns true when
 /// the hikari lane's pages landed; false (with a loud warning) keeps the
-/// legacy lane as the site's surface.
+/// legacy lane as the site's surface — unless [`lane_verdict`] is told the
+/// caller needs the lane.
 pub fn run(out: &Path) -> Result<bool> {
     let Some(webui_dir) = find_webui_dir() else {
         warn!(
@@ -240,6 +243,37 @@ pub fn run(out: &Path) -> Result<bool> {
     Ok(true)
 }
 
+/// `LAGRANGE_WEBUI_STRICT`: the build fails unless the webui lane produced
+/// the site. Read once per build where the lane's result is judged.
+pub fn strict_requested() -> bool {
+    crate::live::compiler::flag_is_on("LAGRANGE_WEBUI_STRICT")
+}
+
+/// The build's verdict on a lane that did NOT produce the site.
+///
+/// The default is the documented posture: `lagrange build` never fails
+/// because the webui is absent — an environment with no Node keeps the
+/// legacy chrome, and the warning above the status says so. That posture
+/// is wrong for a site whose surface IS the hikari shell, i.e. every family
+/// docs deploy: there a skipped or failed lane means the legacy chrome ships
+/// under a green build. Hikari's docs did exactly that (2026-12-04): one
+/// live example the SSR renderer could not render failed the lane, the
+/// build reported `ok:true`, and the whole site went out in the old chrome.
+/// Under `strict` that is a build failure naming the switch, so the
+/// operator reads the lane's own warning instead of a deployment.
+pub fn lane_verdict(lane_ran: bool, strict: bool) -> Result<()> {
+    if lane_ran || !strict {
+        return Ok(());
+    }
+    anyhow::bail!(
+        "the webui lane did not produce the site, so the legacy chrome would ship as the \
+         hikari shell — LAGRANGE_WEBUI_STRICT=1 makes that a build failure. The reason is \
+         the `webui lane SKIPPED` or `webui lane FAILED` warning above: build the renderer \
+         (`pnpm --dir packages/webui build:docs:all`) or fix the example it names, then \
+         build again"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -259,6 +293,30 @@ mod tests {
             build_stamp: "0.2.12".into(),
             favicon: None,
             sidebar_expand: "all".into(),
+        }
+    }
+
+    // MUT:lane-verdict — the strict switch is the only thing between a
+    // failed lane and a green build that ships the wrong chrome. Each of
+    // the three outcomes below must stay distinct.
+    #[test]
+    fn a_lane_that_ran_needs_no_verdict_and_an_unneeded_lane_is_forgiven() {
+        assert!(lane_verdict(true, true).is_ok());
+        assert!(lane_verdict(true, false).is_ok());
+        assert!(lane_verdict(false, false).is_ok());
+    }
+
+    #[test]
+    fn a_missing_lane_fails_a_build_that_requires_it_naming_the_switch() {
+        let err = lane_verdict(false, true).expect_err("strict must fail the build");
+        let message = format!("{err:#}");
+        for needle in [
+            "the webui lane did not produce the site",
+            "legacy chrome would ship",
+            "LAGRANGE_WEBUI_STRICT=1",
+            "build:docs:all",
+        ] {
+            assert!(message.contains(needle), "missing {needle:?} in: {message}");
         }
     }
 

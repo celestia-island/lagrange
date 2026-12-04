@@ -23,6 +23,24 @@ a complete module that `export default`s a Vue component — the webui lane
 compiles, type-checks and mounts it. The older `hikari:tsx` / `hikari:rust`
 spellings still work.
 
+The lane also server-renders each TSX example, so a reader without
+JavaScript sees real markup. Three things can come of that:
+
+- the example renders: its markup replaces the stage's no-JS copy;
+- the example needs a browser — a dialog that opens on mount, anything
+  that reads `window` or waits for an animation frame: it is client-only.
+  That is not a defect: the stage keeps its no-JS fallback and the browser
+  mounts the example when it scrolls into view. The build reports each
+  such example once;
+- the example fails — it throws while rendering, cannot be loaded, or is
+  missing from the registry: the build fails naming `lang/path/tsxKey`.
+  `LAGRANGE_DOCS_LENIENT=1` keeps the fallback with a warning instead.
+
+hikari's WASM components (highlight, mermaid, QR, 3D) are never loaded at
+build time: they stay in their loaders' "not loaded yet" state on the
+server and load in the browser, so an example that highlights code renders
+it as plain text first — exactly the first paint a browser shows.
+
 ```hikari rust
 rsx! {
     div {

@@ -142,8 +142,15 @@ fn default_lane() -> String {
     "legacy".to_string()
 }
 
-/// Build the whole site.
+/// Build the whole site. A lane that did not produce the site fails the
+/// build under `LAGRANGE_WEBUI_STRICT` ([`crate::webui_lane::lane_verdict`]).
 pub fn build(opts: &BuildOptions) -> Result<()> {
+    build_with_webui_policy(opts, crate::webui_lane::strict_requested())
+}
+
+/// [`build`] with the webui lane's policy as a parameter, so the strict
+/// posture is testable without a process-wide environment variable.
+fn build_with_webui_policy(opts: &BuildOptions, webui_strict: bool) -> Result<()> {
     let t0 = Instant::now();
     let config = crate::config::Config::load(&opts.src);
 
@@ -701,6 +708,9 @@ pub fn build(opts: &BuildOptions) -> Result<()> {
 
     crate::webui_lane::emit_manifest(&opts.out, &manifest_inputs)?;
     let webui_lane_ran = crate::webui_lane::run(&opts.out)?;
+    // A site that declared the hikari shell its surface (`LAGRANGE_WEBUI_STRICT`)
+    // fails here instead of shipping the legacy chrome under `ok:true`.
+    crate::webui_lane::lane_verdict(webui_lane_ran, webui_strict)?;
 
     // ── 4b. Diagnostics + build record. Missing translations come from the
     //        assembled knowledge (doc → translations vs configured langs);
@@ -2515,14 +2525,10 @@ mod tests {
         assert_eq!(json["navs"]["en"], json["navs"]["ja"]);
     }
 
-    /// Round 9 (S2): the emitted lane must be OBSERVABLE — `run()`'s
-    /// result feeds BuildStatus so a silent fallback can't ship as
-    /// `ok:true` with stale chrome. This fixture has no webui build, so
-    /// the legacy value is pinned here; the integration test (the repo's
-    /// own docs build, which DOES have dist-docs in this worktree) pins
-    /// the webui value end to end.
-    #[test]
-    fn build_status_records_the_legacy_lane_when_the_webui_is_absent() {
+    /// A one-page site with no webui bundle anywhere: `./packages/webui`
+    /// cannot resolve from the temp cwd and no override is set — the true
+    /// fallback posture. Returns the output directory and the build result.
+    fn build_without_a_webui(strict: bool) -> (tempfile::TempDir, std::path::PathBuf, Result<()>) {
         let dir = tempfile::tempdir().unwrap();
         let src = dir.path().join("src");
         let out = dir.path().join("out");
@@ -2533,17 +2539,30 @@ mod tests {
             "[site]\ntitle = \"T\"\n[languages]\ndefault = \"en\"\norder = [\"en\"]\n",
         )
         .unwrap();
-        // Run from a cwd where ./packages/webui cannot resolve and no
-        // override is set — the true fallback posture.
         let cwd = std::env::current_dir().unwrap();
         std::env::set_current_dir(&dir).unwrap();
-        let result = build(&BuildOptions {
-            src: src.clone(),
-            out: out.clone(),
-            site_url: None,
-            default_lang: Some("en".to_string()),
-        });
+        let result = build_with_webui_policy(
+            &BuildOptions {
+                src: src.clone(),
+                out: out.clone(),
+                site_url: None,
+                default_lang: Some("en".to_string()),
+            },
+            strict,
+        );
         std::env::set_current_dir(cwd).unwrap();
+        (dir, out, result)
+    }
+
+    /// Round 9 (S2): the emitted lane must be OBSERVABLE — `run()`'s
+    /// result feeds BuildStatus so a silent fallback can't ship as
+    /// `ok:true` with stale chrome. This fixture has no webui build, so
+    /// the legacy value is pinned here; the integration test (the repo's
+    /// own docs build, which DOES have dist-docs in this worktree) pins
+    /// the webui value end to end.
+    #[test]
+    fn build_status_records_the_legacy_lane_when_the_webui_is_absent() {
+        let (_dir, out, result) = build_without_a_webui(false);
         result.expect("build");
 
         let raw = std::fs::read_to_string(out.join("build_status.json")).expect("status");
@@ -2551,6 +2570,23 @@ mod tests {
         assert_eq!(
             json["lane"], "legacy",
             "without a webui build the status must say so: {raw}"
+        );
+    }
+
+    // MUT:strict-lane-wiring — `lane_verdict` alone passes if the call site
+    // in `build` is dropped, so the posture is driven through the builder
+    // itself: the same site that builds on the legacy chrome by default
+    // must FAIL when the caller requires the lane. (The failure RECORD is
+    // the CLI wrapper's job: `failed_build_persists_a_failure_record`.)
+    #[test]
+    fn a_strict_build_without_the_webui_lane_fails_instead_of_shipping_the_legacy_chrome() {
+        let (_dir, _out, result) = build_without_a_webui(true);
+        let err = result.expect_err("a required lane that did not run must fail the build");
+        let message = format!("{err:#}");
+        assert!(
+            message.contains("LAGRANGE_WEBUI_STRICT=1")
+                && message.contains("legacy chrome would ship"),
+            "the operator is told what was about to ship and which switch refused it: {message}"
         );
     }
 
