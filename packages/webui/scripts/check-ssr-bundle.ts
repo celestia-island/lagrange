@@ -25,10 +25,13 @@
 //   - an unknown key fails strict and degrades under LAGRANGE_DOCS_LENIENT
 //     (the negative control, always);
 //   - flat-page, redirect, root and language-root stubs;
-//   - the client assets, flattened under `assets/docs/`.
+//   - the client assets, flattened under `assets/docs/`;
+//   - no WASM guest's host in the bundle: hikari's guests must resolve to
+//     the never-settling stand-in (vite.config.ts), because a guest
+//     evaluated in Node crashes the whole run from a worker port.
 //
 // It needs no network, no engine and no docs tree. Exit 0 = all checks pass.
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -172,6 +175,36 @@ export function selfCheckManifest(key: string): Manifest {
 export interface BundleRun {
   status: number | null;
   log: string;
+}
+
+/**
+ * The script files of the SSR bundle that still carry a WASM guest's host.
+ *
+ * `@bytecodealliance/preview2-shim`'s Node side answers a guest's first
+ * cli/clocks call by spawning a sync worker from `new URL("./worker-thread.bundle.js", …)`;
+ * under the bundler that URL names a file which is never emitted, and the
+ * worker's death is rethrown on a port's next tick — outside every
+ * try/catch in the renderer. The literal is code, so it survives
+ * minification; with the guests resolved to the stand-in nothing imports
+ * the shim and no file contains it.
+ */
+export function wasmHostsInBundle(pkgRoot: string = pkgRootOfBundleCheck): string[] {
+  const ssr = join(pkgRoot, ...SSR_BUNDLE.slice(0, -1));
+  const offending: string[] = [];
+  const walk = (dir: string): void => {
+    for (const name of readdirSync(dir)) {
+      const file = join(dir, name);
+      if (statSync(file).isDirectory()) {
+        walk(file);
+        continue;
+      }
+      if (name.endsWith(".js") && readFileSync(file, "utf8").includes("worker-thread.bundle.js")) {
+        offending.push(file.slice(pkgRoot.length + 1));
+      }
+    }
+  };
+  if (existsSync(ssr)) walk(ssr);
+  return offending;
 }
 
 /** The engine's own command line (`webui_lane::run`), verbatim. */
@@ -318,13 +351,26 @@ export function checkSsrBundle(opts: CheckOptions = {}): number {
     return { out, run: runBundle(bundle, manifestFile, out, clientCopy, lenient) };
   };
 
+  // ── 0. the bundle's own shape ───────────────────────────────────────
+  // Before anything is run: a guest that survived into the bundle would
+  // not fail a check here by itself (the fixture draws no WASM), it would
+  // kill a real site's render long after this gate went green.
+  report("the bundle carries no WASM guest's host", wasmHostsInBundle(pkgRoot));
+
   // ── 1. the fixture site, with this build's registry ──────────────────
   const strict = run("strict", selfCheckManifest(key ?? UNKNOWN_KEY), false);
   // With an empty registry the fixture's key IS the unknown key, and the
   // lenient run below is the negative control's other half.
   const lenient = key === null ? run("lenient", selfCheckManifest(UNKNOWN_KEY), true) : null;
   if (key !== null) {
-    report("strict run succeeds and injects the registered example", strict.run.status === 0 ? verifySite(strict.out, { key, injected: true }) : [`the bundle exited ${strict.run.status}`, strict.run.log.trim()]);
+    // The registry's first example is whatever the docs tree offers: one
+    // that needs a browser is client-only, and then the no-JS fallback kept
+    // whole IS the correct page — the run says so by name.
+    const clientOnly = strict.run.log.includes(`client-only example ${key} on `);
+    report(
+      clientOnly ? "strict run succeeds; the registered example is client-only" : "strict run succeeds and injects the registered example",
+      strict.run.status === 0 ? verifySite(strict.out, { key, injected: !clientOnly }) : [`the bundle exited ${strict.run.status}`, strict.run.log.trim()],
+    );
   } else {
     // Nothing to inject with: the strict run must FAIL, naming the
     // coordinates — and the lenient run must write the whole site.

@@ -16,6 +16,7 @@ import {
   registeredKey,
   selfCheckManifest,
   verifySite,
+  wasmHostsInBundle,
 } from "../check-ssr-bundle.ts";
 import { LIVE_TSX_FALLBACK, liveCardHtml, liveAnchor } from "../demos/live-card-fixture.ts";
 import { rustKey, tsxKey } from "../demos/live-hash.ts";
@@ -43,6 +44,32 @@ describe("registeredKey", () => {
       'export const demoLoaders = {\n  "0123456789abcdef": () => import("./__demos__/0123456789abcdef.tsx"),\n  "fedcba9876543210": () => import("./__demos__/fedcba9876543210.tsx"),\n};\n',
     );
     expect(registeredKey(root)).toBe("0123456789abcdef");
+  });
+});
+
+// MUT:wasm-host-scan — a WASM guest that survived into the SSR bundle does
+// not fail any check below by itself: the fixture draws no WASM. It kills a
+// real site's render from a worker port, long after this gate went green —
+// so the scan names the file, wherever in the bundle it sits.
+describe("wasmHostsInBundle", () => {
+  const ssrOf = (root: string): string => join(root, ...SSR_BUNDLE.slice(0, -1));
+
+  it("finds nothing without a bundle, or in a clean one, at any depth", () => {
+    expect(wasmHostsInBundle(tmp())).toEqual([]);
+    const clean = tmp();
+    mkdirSync(join(ssrOf(clean), "assets"), { recursive: true });
+    writeFileSync(join(ssrOf(clean), "ssr-docs.js"), 'import x from "./assets/io-abc.js";');
+    writeFileSync(join(ssrOf(clean), "assets", "io-abc.js"), "export const x = 1;");
+    expect(wasmHostsInBundle(clean)).toEqual([]);
+  });
+
+  it("names the script file that carries the WASI host's worker URL", () => {
+    const root = tmp();
+    mkdirSync(join(ssrOf(root), "assets"), { recursive: true });
+    writeFileSync(join(ssrOf(root), "assets", "io-abc.js"), 'new Worker(new URL("./worker-thread.bundle.js", import.meta.url))');
+    // Not a script: the client's own files are not the SSR bundle's to judge.
+    writeFileSync(join(ssrOf(root), "notes.txt"), "worker-thread.bundle.js");
+    expect(wasmHostsInBundle(root)).toEqual([join(...SSR_BUNDLE.slice(0, -1), "assets", "io-abc.js")]);
   });
 });
 
