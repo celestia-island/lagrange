@@ -14,9 +14,16 @@ import {
   checkSsrBundle,
   pkgRootOfBundleCheck,
   registeredKey,
+  runBundle,
+  runRecordProblems,
   selfCheckManifest,
+  standInExercised,
+  strictExpectation,
   verifySite,
+  wasmHostsInBundle,
 } from "../check-ssr-bundle.ts";
+import type { BundleRun } from "../check-ssr-bundle.ts";
+import type { RunReport } from "../ssr-docs.ts";
 import { LIVE_TSX_FALLBACK, liveCardHtml, liveAnchor } from "../demos/live-card-fixture.ts";
 import { rustKey, tsxKey } from "../demos/live-hash.ts";
 
@@ -43,6 +50,140 @@ describe("registeredKey", () => {
       'export const demoLoaders = {\n  "0123456789abcdef": () => import("./__demos__/0123456789abcdef.tsx"),\n  "fedcba9876543210": () => import("./__demos__/fedcba9876543210.tsx"),\n};\n',
     );
     expect(registeredKey(root)).toBe("0123456789abcdef");
+  });
+});
+
+// MUT:wasm-host-scan — a WASM guest that survived into the SSR bundle does
+// not fail any check below by itself: the fixture draws no WASM. It kills a
+// real site's render from a worker port, long after this gate went green —
+// so the scan names the file, wherever in the bundle it sits.
+describe("wasmHostsInBundle", () => {
+  const ssrOf = (root: string): string => join(root, ...SSR_BUNDLE.slice(0, -1));
+
+  it("finds nothing without a bundle, or in a clean one, at any depth", () => {
+    expect(wasmHostsInBundle(tmp())).toEqual([]);
+    const clean = tmp();
+    mkdirSync(join(ssrOf(clean), "assets"), { recursive: true });
+    writeFileSync(join(ssrOf(clean), "ssr-docs.js"), 'import x from "./assets/io-abc.js";');
+    writeFileSync(join(ssrOf(clean), "assets", "io-abc.js"), "export const x = 1;");
+    expect(wasmHostsInBundle(clean)).toEqual([]);
+  });
+
+  it("names the script file that carries the WASI host's worker URL", () => {
+    const root = tmp();
+    mkdirSync(join(ssrOf(root), "assets"), { recursive: true });
+    writeFileSync(join(ssrOf(root), "assets", "io-abc.js"), 'new Worker(new URL("./worker-thread.bundle.js", import.meta.url))');
+    // Not a script: the client's own files are not the SSR bundle's to judge.
+    writeFileSync(join(ssrOf(root), "notes.txt"), "worker-thread.bundle.js");
+    expect(wasmHostsInBundle(root)).toEqual([join(...SSR_BUNDLE.slice(0, -1), "assets", "io-abc.js")]);
+  });
+});
+
+/** A finished run's report with the given client-only examples. */
+function report(clientOnly: string[], overrides: Partial<RunReport> = {}): RunReport {
+  return { at: "now", lenient: false, pages: 2, written: 3, rendered: 1, clientOnly, clientOnlyStages: clientOnly.length, finished: true, ...overrides };
+}
+
+// MUT:client-only-from-log — the first example's expected state used to be
+// read off a LOG LINE, so a renderer that printed the right words and did
+// nothing passed as "client-only". The structured report is the only
+// witness: a missing report is a problem, never a pass.
+describe("strictExpectation", () => {
+  it("expects the example injected unless the run's report lists it as client-only", () => {
+    expect(strictExpectation(UNKNOWN_KEY, report([]))).toEqual({ injected: true, problems: [] });
+    expect(strictExpectation(UNKNOWN_KEY, report(["aaaaaaaaaaaaaaaa"]))).toEqual({ injected: true, problems: [] });
+    expect(strictExpectation(UNKNOWN_KEY, report([UNKNOWN_KEY]))).toEqual({ injected: false, problems: [] });
+  });
+
+  it("refuses to judge a run that left no report", () => {
+    const expectation = strictExpectation(UNKNOWN_KEY, null);
+    expect(expectation.injected).toBe(true);
+    expect(expectation.problems.join("\n")).toContain("left no ssr-docs.last-run.json");
+  });
+});
+
+// MUT:unfinished-record — the renderer writes its record twice (a bare
+// one when it starts, the real one after its last page). A run that died in
+// between must not be judged on the bare one, on any registry.
+describe("runRecordProblems", () => {
+  const manifest = selfCheckManifest(UNKNOWN_KEY); // three (page, language) variants
+  const runOf = (r: RunReport | null, status: number | null = 0): BundleRun => ({ status, log: "", report: r });
+
+  it("accepts a finished record that accounts for the manifest", () => {
+    expect(runRecordProblems("strict", runOf(report([], { pages: 2, written: 3 })), manifest)).toEqual([]);
+  });
+
+  it("refuses the bare record a run writes before its pages", () => {
+    const problems = runRecordProblems("strict", runOf(report([], { written: 0, finished: false })), manifest);
+    expect(problems.join("\n")).toContain("not finished");
+    expect(problems.join("\n")).toContain("wrote 0 page(s); the manifest has 3");
+  });
+
+  it("refuses a record that does not account for the manifest, even when finished", () => {
+    expect(runRecordProblems("lenient", runOf(report([], { written: 2 })), manifest).join("\n")).toContain("wrote 2 page(s); the manifest has 3");
+  });
+
+  it("refuses a successful run that left no record, and does not judge a failed one", () => {
+    expect(runRecordProblems("strict", runOf(null), manifest).join("\n")).toContain("left no ssr-docs.last-run.json of its own");
+    expect(runRecordProblems("strict", runOf(null, 1), manifest)).toEqual([]);
+  });
+});
+
+// MUT:stale-run-report — the report sits beside the bundle, so an orphan
+// from another install or an earlier run could be judged in place of this
+// run's. It is deleted before every spawn and refused when older than it.
+describe("the run report belongs to the run", () => {
+  const fake = (reportLine: string): string => {
+    const dir = tmp();
+    const bundle = join(dir, "fake-bundle.js");
+    writeFileSync(
+      bundle,
+      [
+        // Stand where the real renderer stands: write a report next to
+        // itself, then exit 0.
+        `require("node:fs").writeFileSync(__dirname + "/ssr-docs.last-run.json", JSON.stringify({ at: ${reportLine}, lenient: false, pages: 1, written: 1, rendered: 0, clientOnly: [], clientOnlyStages: 0, finished: true }));`,
+        "process.exit(0);",
+      ].join("\n"),
+    );
+    return bundle;
+  };
+
+  it("is read when the run wrote it, and refused when it predates the spawn", () => {
+    const out = tmp();
+    const fresh = runBundle(fake("new Date().toISOString()"), "unused-manifest.json", out, out, false);
+    expect(fresh.status).toBe(0);
+    expect(fresh.report?.written).toBe(1);
+
+    const stale = runBundle(fake('"2000-01-01T00:00:00.000Z"'), "unused-manifest.json", out, out, false);
+    expect(stale.status).toBe(0);
+    expect(stale.report).toBeNull();
+    expect(strictExpectation(UNKNOWN_KEY, stale.report).problems.join("\n")).toContain("left no ssr-docs.last-run.json of its own");
+  });
+
+  it("is deleted before the spawn, so a run that writes nothing leaves none", () => {
+    const bundle = fake("new Date().toISOString()");
+    const report = join(dirname(bundle), "ssr-docs.last-run.json");
+    expect(existsSync(report)).toBe(false);
+    expect(runBundle(bundle, "unused-manifest.json", tmp(), tmp(), false).report?.written).toBe(1);
+    expect(existsSync(report)).toBe(true);
+    // The next run writes no report at all: the previous one must not be
+    // judged in its place.
+    writeFileSync(bundle, "process.exit(0);");
+    const silent = runBundle(bundle, "unused-manifest.json", tmp(), tmp(), false);
+    expect(silent.status).toBe(0);
+    expect(existsSync(report)).toBe(false);
+    expect(silent.report).toBeNull();
+  });
+});
+
+describe("standInExercised", () => {
+  it("is true only when the bundle carries the stand-in chunk", () => {
+    expect(standInExercised(tmp())).toBe(false);
+    const root = tmp();
+    mkdirSync(join(root, ...SSR_BUNDLE.slice(0, -1), "assets"), { recursive: true });
+    expect(standInExercised(root)).toBe(false);
+    writeFileSync(join(root, ...SSR_BUNDLE.slice(0, -1), "assets", "ssr-wasm-still-loading-DwqTtDJ5.js"), "");
+    expect(standInExercised(root)).toBe(true);
   });
 });
 

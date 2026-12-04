@@ -5,6 +5,10 @@ import { defineConfig } from "vite";
 import vue from "@vitejs/plugin-vue";
 import vueJsx from "@vitejs/plugin-vue-jsx";
 
+// hikari's WASM guests stay out of the SSR bundle; the plugin gates itself
+// to the docs-ssr mode (scripts/wasm-guests.ts tells the whole story).
+import { wasmGuestsStayLoading } from "./scripts/wasm-guests.ts";
+
 // A dependency's `?raw` import (hikari's `theme-boot.js?raw`) resolves to the
 // dependency's REAL path. In a git worktree `node_modules` is a symlink to
 // the main checkout's install, so that path lies outside this root and
@@ -22,11 +26,12 @@ const nodeModulesRealPath = existsSync(resolve(__dirname, "node_modules"))
 //   --mode docs-client — the hydration entry (src/docsShell/docsMain.ts)
 //                        as a JS entry into dist-docs/client, assets
 //                        under /assets/docs/.
-//   --mode docs-ssr    — scripts/ssr-docs.mjs bundled for Node into
-//                        dist-docs/ssr.
+//   --mode docs-ssr    — scripts/ssr-docs.ts bundled for Node into
+//                        dist-docs/ssr, with hikari's WASM guests kept out
+//                        (`wasmGuestsStayLoading`, applied in that mode only).
 // Default mode = the console SPA build (unchanged).
 export default defineConfig(({ mode }) => ({
-  plugins: [vue(), vueJsx()],
+  plugins: [wasmGuestsStayLoading(), vue(), vueJsx()],
   server: { fs: { allow: [__dirname, nodeModulesRealPath] } },
   // hikari ships TSX source; keep it out of the dep pre-bundler (raw
   // JSX would 500 in import-analysis — the chest console's measured

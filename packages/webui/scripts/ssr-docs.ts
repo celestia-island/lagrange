@@ -24,10 +24,24 @@
 // interactions (sidebar rail, dialogs, search, mermaid mounts, the live
 // example apps).
 //
-// Exit code: a TSX example the registry cannot render FAILS the run
-// (strict) unless `LAGRANGE_DOCS_LENIENT=1` degrades it to the no-JS
-// fallback with a warning. The Rust caller treats a non-zero exit as
-// "webui lane failed" and keeps the legacy chrome.
+// Exit code: a TSX example that FAILS to render — it throws, cannot be
+// loaded, is missing from the registry — fails the run (strict) unless
+// `LAGRANGE_DOCS_LENIENT=1` degrades it to the no-JS fallback with a
+// warning. An example that merely needs a browser (it reads `window`,
+// calls `requestAnimationFrame`, …) is not a failure: its stage keeps the
+// no-JS fallback in BOTH modes and the client mounts it; the run reports
+// each such example once, at the end. The Rust caller treats a non-zero
+// exit as "webui lane failed" and keeps the legacy chrome — which is why
+// a lane that must ship runs under `LAGRANGE_WEBUI_STRICT` on that side.
+//
+// WASM is never evaluated here: hikari's guest components are lazy, and in
+// the browser they load a frame after the first render. The SSR bundle
+// resolves them to a stand-in that is still loading forever (vite.config.ts,
+// docs-ssr mode), so a build-time render stays in each loader's own
+// "plain text until loaded" state instead of instantiating a guest whose
+// Node WASI host spawns a worker thread — which the bundler's rewrite of
+// the worker's URL turns into an uncatchable crash of the whole run
+// (hikari's docs, 2026-12-04: every page after the first markdown editor).
 import { createSSRApp } from "vue";
 import { renderToString } from "vue/server-renderer";
 import { cp, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
@@ -67,6 +81,24 @@ function parseArgs(): { manifest: string; out: string; clientDir: string } {
   return { manifest: get("manifest"), out: get("out"), clientDir: get("client-dir") };
 }
 
+/** What a finished run records next to its bundle (`ssr-docs.last-run.json`):
+ *  the shape `scripts/check-ssr-bundle.ts` reads. camelCase on purpose —
+ *  it is a contract between two scripts, not a debugging leftover. */
+export interface RunReport {
+  at: string;
+  lenient: boolean;
+  pages: number;
+  written: number;
+  rendered: number;
+  /** `tsxKey` of every client-only example, in order of first sighting. */
+  clientOnly: string[];
+  clientOnlyStages: number;
+  /** `false` in the record written when the run starts, `true` only in the
+   *  one written after the last page: a run that died in between leaves a
+   *  record that says so. */
+  finished: boolean;
+}
+
 /** Strict by default: an example that cannot be rendered fails the run.
  *  `LAGRANGE_DOCS_LENIENT=1` keeps the no-JS fallback and warns instead. */
 const LENIENT = process.env.LAGRANGE_DOCS_LENIENT === "1";
@@ -104,12 +136,24 @@ async function main(): Promise<void> {
   const base = manifest.site.base;
   const here = dirname(fileURLToPath(import.meta.url));
 
-  // Stamp the run into the bundle dir for diagnostics (best effort).
+  // Stamp the run into the bundle dir next to this script. Written first
+  // as a bare "a run started" (a crashed run leaves that much), and again
+  // at the end with the run's result — the structured record the bundle
+  // check reads instead of parsing the log. Best effort: a read-only
+  // install tree cannot be stamped, and nothing here needs it to be.
+  const stamp = join(here, "ssr-docs.last-run.json");
+  const result: RunReport = {
+    at: new Date().toISOString(),
+    lenient: LENIENT,
+    pages: manifest.pages.length,
+    written: 0,
+    rendered: 0,
+    clientOnly: [],
+    clientOnlyStages: 0,
+    finished: false,
+  };
   try {
-    await writeFile(
-      join(here, "ssr-docs.last-run.json"),
-      JSON.stringify({ at: new Date().toISOString(), pages: manifest.pages.length, lenient: LENIENT }),
-    );
+    await writeFile(stamp, JSON.stringify(result));
   } catch {
     // read-only install trees are fine
   }
@@ -117,6 +161,10 @@ async function main(): Promise<void> {
   let written = 0;
   let demosRendered = 0;
   let demosKept = 0;
+  // Client-only examples, reported at first sighting and counted after:
+  // the same example sits on every language's page, and a run that dies
+  // midway must still have said what it saw so far.
+  const clientOnly = new Set<string>();
   for (const page of manifest.pages) {
     for (const [lang, variant] of Object.entries(page.langs)) {
       // The page's TSX examples render BEFORE the shell, through the same
@@ -145,6 +193,14 @@ async function main(): Promise<void> {
       }
       demosRendered += injected.rendered.length;
       demosKept += injected.kept.length;
+      for (const demo of injected.clientOnly) {
+        result.clientOnlyStages += 1;
+        if (!clientOnly.has(demo.key)) {
+          clientOnly.add(demo.key);
+          result.clientOnly.push(demo.key);
+          warn(`ssr-docs: client-only example ${demo.key} on ${lang}/${page.path}: needs ${demo.needs.join(", ")} — its stages keep the no-JS fallback and mount in the browser`);
+        }
+      }
 
       const data = buildPageData(manifest, page.path, lang, { ...variant, html: injected.html });
       const app = createSSRApp(DocsPage, { page: data });
@@ -166,6 +222,8 @@ async function main(): Promise<void> {
         }),
       );
       written += 1;
+      result.written = written;
+      result.rendered = demosRendered;
     }
 
     // The legacy flat page becomes a language-negotiated redirect stub.
@@ -210,16 +268,44 @@ async function main(): Promise<void> {
     await writeFile(dest, stub.html);
   }
 
+  result.finished = true;
+  try {
+    await writeFile(stamp, JSON.stringify(result));
+  } catch {
+    // read-only install trees are fine
+  }
+
   console.error(
     `ssr-docs: wrote ${written} pages (+${redirects.stubs.length} redirects) into ${args.out}; `
       + `${demosRendered} TSX example(s) rendered`
+      + (result.clientOnly.length > 0 ? `, ${result.clientOnly.length} client-only example(s) left for the browser (${result.clientOnlyStages} stage(s))` : "")
       + (demosKept > 0 ? `, ${demosKept} left as no-JS fallback (lenient)` : ""),
   );
 }
 
-main().catch((err: unknown) => {
-  // A strict failure is a build failure: say which example, on which page,
-  // and stop — the Rust caller keeps the legacy chrome for the whole site.
-  console.error(err instanceof Error ? err.message : String(err));
-  process.exit(1);
-});
+main().then(
+  () => finish(0),
+  (err: unknown) => {
+    // A strict failure is a build failure: say which example, on which
+    // page, and stop — the Rust caller keeps the legacy chrome for the
+    // whole site, or fails itself under LAGRANGE_WEBUI_STRICT.
+    console.error(err instanceof Error ? err.message : String(err));
+    finish(1);
+  },
+);
+
+/**
+ * End the process once the run's work is done. This is a batch program:
+ * every page has been written (awaited) by the time `main` settles, and
+ * there is nothing left to wait for — but a component may have left a
+ * TIMER running. hikari's docs (2026-12-05): the blocking-toast page left
+ * a toast auto-dismiss pending, and a renderer that had written its last
+ * page and its summary stayed alive until the job's timeout, because Node
+ * only exits when its event loop empties. So exit on purpose. stderr is
+ * flushed first, so the summary — or the failure — is never the line that
+ * gets lost; the timer is a way out if the flush callback never comes.
+ */
+function finish(code: number): void {
+  process.stderr.write("", () => process.exit(code));
+  setTimeout(() => process.exit(code), 1000).unref();
+}

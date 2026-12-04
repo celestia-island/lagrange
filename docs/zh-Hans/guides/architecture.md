@@ -31,6 +31,13 @@ flowchart TD
 （`<lang>/<path>.html`）；旧的扁平 URL 变为按语言协商的重定向。
 **旧车道**保留为无 Node 环境的回退。
 
+站点表面**就是** hikari 外壳时（家族各文档站皆是），构建加
+`LAGRANGE_WEBUI_STRICT=1`。该开关需显式打开、默认关闭：不加时只要缺少
+webui 产物或 Node，`lagrange build` 就保留旧外壳。打开后，车道被跳过或
+失败时构建直接失败，而不是在 `ok:true` 下把旧外壳发上线；构建成功时
+`build_status.json` 记录页面出自哪条车道；失败的构建则由 `lagrange build`
+命令记为 `ok:false`、`lane: "unknown"`——它的输出目录不是一个站点。
+
 ## 模块
 
 | 模块 | 职责 |

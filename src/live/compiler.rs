@@ -104,16 +104,23 @@ impl LiveSettings {
 }
 
 /// A boolean environment switch: set, and not one of the explicit "off"
-/// spellings. An unset variable and `=0` both mean off.
-fn flag_is_on(name: &str) -> bool {
+/// spellings. An unset variable and `=0` both mean off. Shared with the
+/// webui lane's `LAGRANGE_WEBUI_STRICT`, so every `LAGRANGE_*` switch reads
+/// the same way.
+pub(crate) fn flag_is_on(name: &str) -> bool {
     std::env::var(name)
-        .map(|value| {
-            !matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "" | "0" | "false"
-            )
-        })
+        .map(|value| flag_value_is_on(&value))
         .unwrap_or(false)
+}
+
+/// The judgement half of [`flag_is_on`], over a value already read: every
+/// explicit "off" spelling is off, everything else is on. Split out so the
+/// spelling table has a test that needs no process-wide variable.
+fn flag_value_is_on(value: &str) -> bool {
+    !matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "" | "0" | "false"
+    )
 }
 
 // ── the generated program and workspace ───────────────────────────────────
@@ -677,6 +684,19 @@ fn run_with_timeout(executable: &Path, timeout: Duration) -> Result<Output, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // MUT:flag-off-spelling — the table `LAGRANGE_WEBUI_STRICT` and
+    // `LAGRANGE_LIVE_STRICT` both stand on. Dropping "0" from it makes
+    // `LAGRANGE_WEBUI_STRICT=0` turn strict ON, and nothing else goes red.
+    #[test]
+    fn a_switch_is_off_unless_set_to_something_other_than_an_off_spelling() {
+        for off in ["", "0", "false", "FALSE", " 0 ", "False\t"] {
+            assert!(!flag_value_is_on(off), "{off:?} must read as off");
+        }
+        for on in ["1", "true", "yes", "on", " 1 "] {
+            assert!(flag_value_is_on(on), "{on:?} must read as on");
+        }
+    }
 
     // ── the wrapper ─────────────────────────────────────────────────────
 

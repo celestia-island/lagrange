@@ -33,6 +33,15 @@ static, account-free site has no status to report). Pages live at per-language
 URLs (`<lang>/<path>.html`); the legacy flat URLs become language-negotiated
 redirects. The **legacy lane** stays as the no-Node fallback.
 
+A site whose surface IS the hikari shell — every family docs deploy —
+builds with `LAGRANGE_WEBUI_STRICT=1`. The switch is opt-in and off by
+default: without it `lagrange build` keeps the legacy chrome whenever the
+webui bundle or Node is absent. Under the switch the build fails when the
+lane is skipped or fails, instead of shipping the legacy chrome under
+`ok:true`; on success `build_status.json` names the lane that produced the
+pages, and the `lagrange build` command records a failed build as
+`ok:false` with `lane: "unknown"` — its output directory is not a site.
+
 ## Modules
 
 | Module | Responsibility |

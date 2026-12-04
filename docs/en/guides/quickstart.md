@@ -23,6 +23,31 @@ a complete module that `export default`s a Vue component — the webui lane
 compiles, type-checks and mounts it. The older `hikari:tsx` / `hikari:rust`
 spellings still work.
 
+The lane also server-renders each TSX example, so a reader without
+JavaScript sees real markup. Three things can come of that:
+
+- the example renders: its markup replaces the stage's no-JS copy;
+- the example needs a browser — a dialog that opens on mount, anything
+  that reads `window` or waits for an animation frame: it is client-only.
+  That is not a defect: the stage keeps its no-JS fallback — the engine's
+  anchor and copy, byte for byte, which is what the client's lazy mount
+  (`src/docsShell/liveDemos.ts`) expects to find — and the browser mounts
+  the example when the stage scrolls into view. The build reports each
+  such example once;
+- the example fails — it throws while rendering, cannot be loaded, or is
+  missing from the registry (a renderer bundle built from another docs
+  tree): the build fails naming `lang/path/tsxKey`.
+  `LAGRANGE_DOCS_LENIENT=1` keeps the fallback with a warning instead.
+
+hikari's WASM components (highlight, mermaid, QR, 3D) are never loaded at
+build time: in the SSR bundle every guest resolves to a stand-in module
+that is still loading for good (`scripts/wasm-guests.ts`), so on the server
+each loader stays in hikari's own documented "plain text until loaded"
+state — the same first paint a browser shows — and the real guest loads in
+the browser. The bundle check builds a probe that imports every guest of
+the installed hikari, so this holds whether or not the site's own examples
+reach one.
+
 ```hikari rust
 rsx! {
     div {

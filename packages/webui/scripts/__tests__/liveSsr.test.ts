@@ -3,11 +3,17 @@
 // copy after it — is replaced with the example's server-rendered markup; a
 // key the registry lacks, or an example that throws, fails the build naming
 // `lang/path/tsxKey` — or degrades to the no-JS fallback under
-// LAGRANGE_DOCS_LENIENT=1.
+// LAGRANGE_DOCS_LENIENT=1. An example that only needs a browser is neither:
+// it keeps the fallback in both modes.
+// @vitest-environment node — the build-time host. The client-only cases
+// below need a host with NO `window` / `requestAnimationFrame`; the default
+// is node today, but a happy-dom default would silently turn every one of
+// them into a rendered example.
 import { createSSRApp, defineComponent, h, type Component } from "vue";
 import { renderToString } from "vue/server-renderer";
 import { describe, expect, it, vi } from "vitest";
 
+import { BROWSER_ONLY_GLOBALS, missingBrowserGlobal } from "../../src/docsShell/browserOnly.ts";
 import {
   LiveDemoSsrError,
   explainLiveDemoError,
@@ -313,8 +319,121 @@ describe("injectLiveDemos", () => {
     const html = "<p>no examples here</p>";
     const load = vi.fn();
     const out = await injectLiveDemos({ ...base, html, loaders: { [KEY_A]: load } });
-    expect(out).toEqual({ html, rendered: [], kept: [] });
+    expect(out).toEqual({ html, rendered: [], kept: [], clientOnly: [] });
     expect(load).not.toHaveBeenCalled();
+  });
+
+  // ── client-only examples ──────────────────────────────────────────────
+  // A dialog that opens on mount reads `requestAnimationFrame` in an
+  // immediate watcher; a surface measures `window` in setup. Neither can
+  // be server-rendered, and neither is broken: the stage keeps the no-JS
+  // fallback in BOTH modes and the client mounts the example. Strict used
+  // to fail them — hikari's docs, 2026-12-04: one open About dialog took
+  // the whole webui lane down and the site shipped the legacy chrome.
+  describe("client-only examples", () => {
+    // The premise of every case here, asserted instead of assumed: in a
+    // DOM environment each example below would render, and the tests would
+    // pass for the wrong reason.
+    it("runs in a host without a window", () => {
+      expect(typeof globalThis.window).toBe("undefined");
+      expect(typeof globalThis.requestAnimationFrame).toBe("undefined");
+      expect(typeof globalThis.document).toBe("undefined");
+    });
+
+    const NEEDS_FRAME: Component = defineComponent({
+      setup() {
+        void requestAnimationFrame(() => {});
+        return () => h("p", { class: "demo" }, "painted in the browser only");
+      },
+    });
+    const NEEDS_WINDOW: Component = defineComponent({
+      setup() {
+        void (window as unknown as { innerWidth: number }).innerWidth;
+        return () => h("p", { class: "demo" }, "measured");
+      },
+    });
+    /** An undeclared identifier no browser defines either: a typo. */
+    const TYPO: Component = defineComponent({
+      setup() {
+        return () => (0, eval)("nopeVar") as string;
+      },
+    });
+    const one = (demo: Component): DemoLoaders => ({ [KEY_A]: () => Promise.resolve({ default: demo }) });
+
+    it("keeps the no-JS fallback under strict, byte for byte, and reports what the example needs", async () => {
+      const html = stage(KEY_A);
+      const out = await injectLiveDemos({ ...base, html, loaders: one(NEEDS_FRAME) });
+      expect(out.html).toBe(html);
+      expect(out.rendered).toEqual([]);
+      // Not a failure that lenience forgave: nothing in `kept`.
+      expect(out.kept).toEqual([]);
+      expect(out.clientOnly).toEqual([{ key: KEY_A, needs: ["requestAnimationFrame"] }]);
+    });
+
+    it("names each browser global the example touched", async () => {
+      const out = await injectLiveDemos({ ...base, html: stage(KEY_A), loaders: one(NEEDS_WINDOW) });
+      expect(out.clientOnly).toEqual([{ key: KEY_A, needs: ["window"] }]);
+      expect(out.rendered).toEqual([]);
+    });
+
+    // MUT:live-ssr-client-only-lenient — the class must not depend on the
+    // mode: under lenient it used to be reported as a failure that was
+    // forgiven ("failed to render — keeping its no-JS fallback").
+    it("is the same outcome under lenient, and not a forgiven failure", async () => {
+      const lines: string[] = [];
+      const html = stage(KEY_A);
+      const out = await injectLiveDemos({ ...base, html, loaders: one(NEEDS_FRAME), lenient: true, warn: (l) => lines.push(l) });
+      expect(out.html).toBe(html);
+      expect(out.kept).toEqual([]);
+      expect(out.clientOnly).toEqual([{ key: KEY_A, needs: ["requestAnimationFrame"] }]);
+      expect(lines).toEqual([]);
+    });
+
+    // MUT:live-ssr-client-only-catch-all — widening the class to "any
+    // ReferenceError" (or any error) hides typos in examples. An
+    // undeclared name outside the browser list stays a strict failure.
+    it("fails strict on an undeclared name no browser defines", async () => {
+      const err = await injectLiveDemos({ ...base, html: stage(KEY_A), loaders: one(TYPO) }).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(LiveDemoSsrError);
+      expect((err as Error).message).toContain("failed to render (render function: ReferenceError: nopeVar is not defined)");
+    });
+
+    it("fails strict when a real error rides beside the missing browser global", async () => {
+      const mixed: Component = defineComponent({
+        setup() {
+          return () => h("div", [h(NEEDS_FRAME), h(BROKEN)]);
+        },
+      });
+      const err = await injectLiveDemos({ ...base, html: stage(KEY_A), loaders: one(mixed) }).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(LiveDemoSsrError);
+      const message = (err as Error).message;
+      expect(message).toContain("requestAnimationFrame is not defined");
+      expect(message).toContain("Error: boom in render");
+    });
+
+    describe("missingBrowserGlobal", () => {
+      it("blames a listed browser global, with or without Vue's info prefix", () => {
+        expect(missingBrowserGlobal("watcher callback: ReferenceError: requestAnimationFrame is not defined")).toBe("requestAnimationFrame");
+        expect(missingBrowserGlobal("setup function: ReferenceError: window is not defined")).toBe("window");
+        expect(missingBrowserGlobal("ReferenceError: document is not defined")).toBe("document");
+      });
+      it("refuses everything else", () => {
+        // An unlisted name, however browser-ish the error looks.
+        expect(missingBrowserGlobal("render function: ReferenceError: nopeVar is not defined")).toBeNull();
+        // The right name, the wrong error class.
+        expect(missingBrowserGlobal("render function: TypeError: window is not defined")).toBeNull();
+        // A plain Error carrying the text of the real one.
+        expect(missingBrowserGlobal("Error: ReferenceError: window is not defined")).toBeNull();
+        expect(missingBrowserGlobal("Error: boom in render")).toBeNull();
+        expect(missingBrowserGlobal("chunk 404")).toBeNull();
+      });
+      it("lists no name an example could use as a plain identifier", () => {
+        for (const name of ["Node", "Event", "status", "name", "top", "self", "parent", "open", "close", "length", "origin"]) {
+          expect(BROWSER_ONLY_GLOBALS.has(name), name).toBe(false);
+        }
+        expect(BROWSER_ONLY_GLOBALS.has("window")).toBe(true);
+      });
+    });
   });
 
   it("wraps the example's own renderToString output in the host root, nothing more", async () => {
