@@ -107,3 +107,7 @@ minimumReleaseAgeExclude:
   # the autofill freeze no longer paints black text on the themed field
   # (hikari#1695, shipped in 0.55.530 / hikari#1697).
   - '@celestia-island/hikari@0.55.530'
+  # Same-day pickup (2026-12-04): the auth handoff gains the forbidden
+  # terminal state and the docs wave's component pages type-check against
+  # the shipped package (hikari#1734, shipped in 0.55.540 / hikari#1735).
+  - '@celestia-island/hikari@0.55.540'
