@@ -24,10 +24,24 @@
 // interactions (sidebar rail, dialogs, search, mermaid mounts, the live
 // example apps).
 //
-// Exit code: a TSX example the registry cannot render FAILS the run
-// (strict) unless `LAGRANGE_DOCS_LENIENT=1` degrades it to the no-JS
-// fallback with a warning. The Rust caller treats a non-zero exit as
-// "webui lane failed" and keeps the legacy chrome.
+// Exit code: a TSX example that FAILS to render — it throws, cannot be
+// loaded, is missing from the registry — fails the run (strict) unless
+// `LAGRANGE_DOCS_LENIENT=1` degrades it to the no-JS fallback with a
+// warning. An example that merely needs a browser (it reads `window`,
+// calls `requestAnimationFrame`, …) is not a failure: its stage keeps the
+// no-JS fallback in BOTH modes and the client mounts it; the run reports
+// each such example once, at the end. The Rust caller treats a non-zero
+// exit as "webui lane failed" and keeps the legacy chrome — which is why
+// a lane that must ship runs under `LAGRANGE_WEBUI_STRICT` on that side.
+//
+// WASM is never evaluated here: hikari's guest components are lazy, and in
+// the browser they load a frame after the first render. The SSR bundle
+// resolves them to a stand-in that is still loading forever (vite.config.ts,
+// docs-ssr mode), so a build-time render stays in each loader's own
+// "plain text until loaded" state instead of instantiating a guest whose
+// Node WASI host spawns a worker thread — which the bundler's rewrite of
+// the worker's URL turns into an uncatchable crash of the whole run
+// (hikari's docs, 2026-12-04: every page after the first markdown editor).
 import { createSSRApp } from "vue";
 import { renderToString } from "vue/server-renderer";
 import { cp, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
@@ -117,6 +131,10 @@ async function main(): Promise<void> {
   let written = 0;
   let demosRendered = 0;
   let demosKept = 0;
+  // Client-only examples, reported once each: the globals touched, where
+  // first met, and how many stages keep the fallback (the same example sits
+  // on every language's page).
+  const clientOnly = new Map<string, { needs: string[]; first: string; stages: number }>();
   for (const page of manifest.pages) {
     for (const [lang, variant] of Object.entries(page.langs)) {
       // The page's TSX examples render BEFORE the shell, through the same
@@ -145,6 +163,14 @@ async function main(): Promise<void> {
       }
       demosRendered += injected.rendered.length;
       demosKept += injected.kept.length;
+      for (const demo of injected.clientOnly) {
+        const seen = clientOnly.get(demo.key);
+        if (seen === undefined) {
+          clientOnly.set(demo.key, { needs: demo.needs, first: `${lang}/${page.path}`, stages: 1 });
+        } else {
+          seen.stages += 1;
+        }
+      }
 
       const data = buildPageData(manifest, page.path, lang, { ...variant, html: injected.html });
       const app = createSSRApp(DocsPage, { page: data });
@@ -210,9 +236,18 @@ async function main(): Promise<void> {
     await writeFile(dest, stub.html);
   }
 
+  // The client-only report: one line per example (a reader who expected
+  // server-rendered markup finds the reason here), then the totals.
+  let clientOnlyStages = 0;
+  for (const [key, { needs, first, stages }] of clientOnly) {
+    clientOnlyStages += stages;
+    warn(`ssr-docs: client-only example ${key} on ${first}: needs ${needs.join(", ")} (${stages} stage(s) keep the no-JS fallback)`);
+  }
+
   console.error(
     `ssr-docs: wrote ${written} pages (+${redirects.stubs.length} redirects) into ${args.out}; `
       + `${demosRendered} TSX example(s) rendered`
+      + (clientOnly.size > 0 ? `, ${clientOnly.size} client-only example(s) left for the browser (${clientOnlyStages} stage(s))` : "")
       + (demosKept > 0 ? `, ${demosKept} left as no-JS fallback (lenient)` : ""),
   );
 }

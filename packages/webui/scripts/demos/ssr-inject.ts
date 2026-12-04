@@ -19,9 +19,20 @@
 // the comment alone would print "needs JavaScript" right beside a working
 // example. Everything from the anchor up to the stage's own closing tag is
 // therefore replaced; the stage element itself (the engine's) stays.
+//
+// THREE OUTCOMES OF A RENDER, NOT TWO. Strict and lenient split the
+// FAILURES; a third outcome is neither: an example that needs a browser —
+// a dialog that opens on mount, anything measuring or animating — cannot
+// be server-rendered, and that is not a defect. Its stage keeps the no-JS
+// fallback in BOTH modes and the client mounts it in the browser (the
+// documented no-JS contract). Only the failures strict was written for
+// still fail it: see `missingBrowserGlobal` (src/docsShell/browserOnly.ts) for
+// the line drawn between "the build-time host has no `window`" and "this
+// example is broken".
 import type { Component } from "vue";
 import { renderToString } from "vue/server-renderer";
 import { createDemoHost } from "../../src/docsShell/demoHost.ts";
+import { missingBrowserGlobal } from "../../src/docsShell/browserOnly.ts";
 import type { Manifest } from "../../src/docsShell/template";
 import { tsxKey } from "./live-hash";
 
@@ -211,8 +222,32 @@ export interface InjectedLiveDemos {
   html: string;
   /** Keys whose markup was rendered into the page. */
   rendered: string[];
-  /** Keys left as their no-JS fallback (lenient mode only). */
+  /** Keys left as their no-JS fallback because they FAILED (lenient mode
+   *  only — a strict build stops at the first one). */
   kept: string[];
+  /** Keys left as their no-JS fallback because they are CLIENT-ONLY (in
+   *  both modes), each with the browser globals it touched. Not a warning
+   *  per stage: the caller reports each example once. */
+  clientOnly: ClientOnlyDemo[];
+}
+
+export interface ClientOnlyDemo {
+  key: string;
+  /** The browser-only globals the example touched, in order of appearance. */
+  needs: string[];
+}
+
+/** The distinct browser globals a render's errors blame, in order of
+ *  appearance — or null as soon as one error is not a missing browser
+ *  global (the example is then a failure, not client-only). */
+function onlyBrowserGlobals(errors: readonly string[]): string[] | null {
+  const names: string[] = [];
+  for (const entry of errors) {
+    const name = missingBrowserGlobal(entry);
+    if (name === null) return null;
+    if (!names.includes(name)) names.push(name);
+  }
+  return names;
 }
 
 function describe(err: unknown): string {
@@ -245,6 +280,7 @@ export async function injectLiveDemos(opts: InjectLiveDemosOptions): Promise<Inj
   let html = opts.html;
   const rendered: string[] = [];
   const kept: string[] = [];
+  const clientOnly: ClientOnlyDemo[] = [];
   for (const key of anchored) {
     const loader = loaders[key];
     if (!loader) {
@@ -316,7 +352,17 @@ export async function injectLiveDemos(opts: InjectLiveDemosOptions): Promise<Inj
       errors.push(describe(err));
       markup = "";
     }
+    // CLIENT-ONLY comes first: when every error is a missing browser global
+    // the example is not broken, so neither mode treats it as a failure —
+    // one error of any other kind (a real throw beside the `window` read,
+    // an undeclared name outside the list) keeps the example on the
+    // strict / lenient split below with the whole detail.
     if (errors.length > 0) {
+      const needed = onlyBrowserGlobals(errors);
+      if (needed !== null) {
+        clientOnly.push({ key, needs: needed });
+        continue;
+      }
       const detail = errors.join("; ");
       if (!lenient) {
         throw new LiveDemoSsrError(lang, path, key, "render", `failed to render (${detail})`);
@@ -338,5 +384,5 @@ export async function injectLiveDemos(opts: InjectLiveDemosOptions): Promise<Inj
     html = filled;
     rendered.push(key);
   }
-  return { html, rendered, kept };
+  return { html, rendered, kept, clientOnly };
 }
