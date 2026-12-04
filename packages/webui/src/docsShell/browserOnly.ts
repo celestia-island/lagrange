@@ -10,13 +10,15 @@
 // the build.
 
 /**
- * Every name the hikari components read as a bare identifier (measured by
- * grep over hikari's `packages/vue/src`, 2026-12-05), and none that an
- * example would plausibly use as a plain variable name: `Node`, `Event`,
- * `status`, `name`… are deliberately absent, so an undeclared one of those
- * is still an authoring error, however browser-ish it looks. This list is
- * the contract — a new name is added when a component starts reading it,
- * never to make a failing example pass.
+ * Every name the hikari components READ AS A VALUE (measured by grep over
+ * hikari's `packages/vue/src`, 2026-12-05: an `instanceof`, a call, a
+ * property access — not a type annotation, which is erased and can never
+ * throw), and none that an example would plausibly use as a plain variable
+ * name: `Node`, `Event`, `status`, `name`… are deliberately absent, so an
+ * undeclared one of those is still an authoring error, however browser-ish
+ * it looks. This list is the contract — a new name is added when a
+ * component starts reading it, never to make a failing example pass; and
+ * every name must exist as a global in a browser (a test asks).
  */
 export const BROWSER_ONLY_GLOBALS: ReadonlySet<string> = new Set([
   "requestAnimationFrame",
@@ -37,7 +39,6 @@ export const BROWSER_ONLY_GLOBALS: ReadonlySet<string> = new Set([
   "HTMLElement",
   "SVGElement",
   "HTMLCanvasElement",
-  "CanvasRenderingContext2D",
 ]);
 
 const REFERENCE_ERROR = /^([A-Za-z_$][\w$]*) is not defined$/;
