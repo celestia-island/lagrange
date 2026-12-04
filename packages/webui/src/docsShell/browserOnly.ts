@@ -42,15 +42,6 @@ export const BROWSER_ONLY_GLOBALS: ReadonlySet<string> = new Set([
 
 const REFERENCE_ERROR = /^([A-Za-z_$][\w$]*) is not defined$/;
 
-/** The browser-only global a thrown error is blamed for missing, or null
- *  when the error is anything else (another class, another message, or a
- *  name outside the list). */
-export function missingBrowserGlobalError(err: unknown): string | null {
-  if (!(err instanceof ReferenceError)) return null;
-  const name = REFERENCE_ERROR.exec(err.message)?.[1];
-  return name !== undefined && BROWSER_ONLY_GLOBALS.has(name) ? name : null;
-}
-
 // One collected render error: Vue's `info` ("setup function", "watcher
 // callback", "render function") and the error, or the error alone.
 const COLLECTED_ERROR = /^(?:[a-z]+(?: [a-z]+)*: )?([A-Za-z]+Error): (.*)$/;

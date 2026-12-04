@@ -15,9 +15,12 @@ import {
   pkgRootOfBundleCheck,
   registeredKey,
   selfCheckManifest,
+  standInExercised,
+  strictExpectation,
   verifySite,
   wasmHostsInBundle,
 } from "../check-ssr-bundle.ts";
+import type { RunReport } from "../ssr-docs.ts";
 import { LIVE_TSX_FALLBACK, liveCardHtml, liveAnchor } from "../demos/live-card-fixture.ts";
 import { rustKey, tsxKey } from "../demos/live-hash.ts";
 
@@ -70,6 +73,40 @@ describe("wasmHostsInBundle", () => {
     // Not a script: the client's own files are not the SSR bundle's to judge.
     writeFileSync(join(ssrOf(root), "notes.txt"), "worker-thread.bundle.js");
     expect(wasmHostsInBundle(root)).toEqual([join(...SSR_BUNDLE.slice(0, -1), "assets", "io-abc.js")]);
+  });
+});
+
+/** A finished run's report with one client-only example. */
+function report(clientOnly: string[]): RunReport {
+  return { at: "now", lenient: false, pages: 2, written: 3, rendered: 1, clientOnly, clientOnlyStages: clientOnly.length };
+}
+
+// MUT:client-only-from-log — the first example's expected state used to be
+// read off a LOG LINE, so a renderer that printed the right words and did
+// nothing passed as "client-only". The structured report is the only
+// witness: a missing report is a problem, never a pass.
+describe("strictExpectation", () => {
+  it("expects the example injected unless the run's report lists it as client-only", () => {
+    expect(strictExpectation(UNKNOWN_KEY, report([]))).toEqual({ injected: true, problems: [] });
+    expect(strictExpectation(UNKNOWN_KEY, report(["aaaaaaaaaaaaaaaa"]))).toEqual({ injected: true, problems: [] });
+    expect(strictExpectation(UNKNOWN_KEY, report([UNKNOWN_KEY]))).toEqual({ injected: false, problems: [] });
+  });
+
+  it("refuses to judge a run that left no report", () => {
+    const expectation = strictExpectation(UNKNOWN_KEY, null);
+    expect(expectation.injected).toBe(true);
+    expect(expectation.problems.join("\n")).toContain("left no ssr-docs.last-run.json");
+  });
+});
+
+describe("standInExercised", () => {
+  it("is true only when the bundle carries the stand-in chunk", () => {
+    expect(standInExercised(tmp())).toBe(false);
+    const root = tmp();
+    mkdirSync(join(root, ...SSR_BUNDLE.slice(0, -1), "assets"), { recursive: true });
+    expect(standInExercised(root)).toBe(false);
+    writeFileSync(join(root, ...SSR_BUNDLE.slice(0, -1), "assets", "ssr-wasm-still-loading-DwqTtDJ5.js"), "");
+    expect(standInExercised(root)).toBe(true);
   });
 });
 

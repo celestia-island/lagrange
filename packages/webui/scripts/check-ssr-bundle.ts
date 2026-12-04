@@ -31,13 +31,14 @@
 //     evaluated in Node crashes the whole run from a worker port.
 //
 // It needs no network, no engine and no docs tree. Exit 0 = all checks pass.
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { LIVE_TSX_FALLBACK, liveCardHtml } from "./demos/live-card-fixture.ts";
 import { rustKey } from "./demos/live-hash.ts";
 import type { Manifest } from "../src/docsShell/template";
+import type { RunReport } from "./ssr-docs.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const pkgRootOfBundleCheck = resolve(here, "..");
@@ -175,6 +176,9 @@ export function selfCheckManifest(key: string): Manifest {
 export interface BundleRun {
   status: number | null;
   log: string;
+  /** The run report the bundle wrote for THIS run, or null when it exited
+   *  non-zero or left none. */
+  report: RunReport | null;
 }
 
 /**
@@ -192,19 +196,51 @@ export function wasmHostsInBundle(pkgRoot: string = pkgRootOfBundleCheck): strin
   const ssr = join(pkgRoot, ...SSR_BUNDLE.slice(0, -1));
   const offending: string[] = [];
   const walk = (dir: string): void => {
-    for (const name of readdirSync(dir)) {
-      const file = join(dir, name);
-      if (statSync(file).isDirectory()) {
-        walk(file);
-        continue;
-      }
-      if (name.endsWith(".js") && readFileSync(file, "utf8").includes("worker-thread.bundle.js")) {
+    // Symlinks are not followed: the bundle is a build output, and a link
+    // out of it (a linked dependency, a cycle) is not the bundle's to judge.
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const file = join(dir, entry.name);
+      if (entry.isDirectory()) walk(file);
+      else if (entry.isFile() && entry.name.endsWith(".js") && readFileSync(file, "utf8").includes("worker-thread.bundle.js")) {
         offending.push(file.slice(pkgRoot.length + 1));
       }
     }
   };
   if (existsSync(ssr)) walk(ssr);
   return offending;
+}
+
+/** The chunk every guest resolves to under the stand-in — emitted once the
+ *  bundle's graph reaches a guest import site at all. Its ABSENCE means
+ *  this build reaches no guest, so the WASM guard is not exercised here. */
+const STAND_IN_CHUNK = /^ssr-wasm-still-loading-[\w-]+\.js$/;
+
+/** Whether the built SSR bundle contains the stand-in chunk. */
+export function standInExercised(pkgRoot: string = pkgRootOfBundleCheck): boolean {
+  const assets = join(pkgRoot, ...SSR_BUNDLE.slice(0, -1), "assets");
+  return existsSync(assets) && readdirSync(assets).some((name) => STAND_IN_CHUNK.test(name));
+}
+
+/** The run report `ssr-docs.ts` writes beside its bundle. Read only for a
+ *  run that exited 0: a failed run leaves the previous report in place. */
+const RUN_REPORT = "ssr-docs.last-run.json";
+
+export interface StrictExpectation {
+  /** Whether the fixture's example is expected as injected markup. */
+  injected: boolean;
+  problems: string[];
+}
+
+/**
+ * What the strict run says about the registry's first example: injected,
+ * or client-only (the stage keeps its fallback by design). Judged on the
+ * run's structured report, never on a log line: a report the run did not
+ * write is a problem in itself, so a renderer that prints the right words
+ * and does nothing cannot pass as "client-only".
+ */
+export function strictExpectation(key: string, report: RunReport | null): StrictExpectation {
+  if (report === null) return { injected: true, problems: ["the strict run left no ssr-docs.last-run.json beside the bundle"] };
+  return { injected: !report.clientOnly.includes(key), problems: [] };
 }
 
 /** The engine's own command line (`webui_lane::run`), verbatim. */
@@ -214,12 +250,23 @@ export function runBundle(ssrBundle: string, manifestFile: string, out: string, 
     if (value !== undefined && name !== "LAGRANGE_DOCS_LENIENT") env[name] = value;
   }
   if (lenient) env.LAGRANGE_DOCS_LENIENT = "1";
+  // A stale report must not survive into this run's judgement.
+  const reportPath = join(dirname(ssrBundle), RUN_REPORT);
+  rmSync(reportPath, { force: true });
   const result = spawnSync(
     process.execPath,
     [ssrBundle, "--manifest", manifestFile, "--out", out, "--client-dir", clientDir],
     { encoding: "utf8", env, maxBuffer: 64 * 1024 * 1024 },
   );
-  return { status: result.status, log: `${result.stdout ?? ""}${result.stderr ?? ""}` };
+  const log = `${result.stdout ?? ""}${result.stderr ?? ""}`;
+  if (result.status !== 0) return { status: result.status, log, report: null };
+  let report: RunReport | null = null;
+  try {
+    report = JSON.parse(readFileSync(reportPath, "utf8")) as RunReport;
+  } catch {
+    report = null;
+  }
+  return { status: result.status, log, report };
 }
 
 export type Problem = string;
@@ -356,6 +403,17 @@ export function checkSsrBundle(opts: CheckOptions = {}): number {
   // not fail a check here by itself (the fixture draws no WASM), it would
   // kill a real site's render long after this gate went green.
   report("the bundle carries no WASM guest's host", wasmHostsInBundle(pkgRoot));
+  // Said out loud, so a green line above is never mistaken for proof the
+  // stand-in did something. Without the stand-in chunk this build proves
+  // nothing about the mapping: either its graph reaches no guest at all (a
+  // docs tree without WASM examples), or the mapping is broken — in which
+  // case the host scan above is the verdict. The mapping itself is pinned
+  // by scripts/__tests__/wasmGuests.test.ts.
+  log(
+    standInExercised(pkgRoot)
+      ? "  · the stand-in chunk is in this bundle: its graph reaches a guest, so the line above proves the mapping"
+      : "  · NOT EXERCISED: no stand-in chunk in this bundle (no guest reachable, or the mapping is broken — the host scan above is the verdict)",
+  );
 
   // ── 1. the fixture site, with this build's registry ──────────────────
   const strict = run("strict", selfCheckManifest(key ?? UNKNOWN_KEY), false);
@@ -365,11 +423,12 @@ export function checkSsrBundle(opts: CheckOptions = {}): number {
   if (key !== null) {
     // The registry's first example is whatever the docs tree offers: one
     // that needs a browser is client-only, and then the no-JS fallback kept
-    // whole IS the correct page — the run says so by name.
-    const clientOnly = strict.run.log.includes(`client-only example ${key} on `);
+    // whole IS the correct page. The run's own report says which — read
+    // after a successful run, judged by `strictExpectation`.
+    const expectation = strictExpectation(key, strict.run.report);
     report(
-      clientOnly ? "strict run succeeds; the registered example is client-only" : "strict run succeeds and injects the registered example",
-      strict.run.status === 0 ? verifySite(strict.out, { key, injected: !clientOnly }) : [`the bundle exited ${strict.run.status}`, strict.run.log.trim()],
+      expectation.injected ? "strict run succeeds and injects the registered example" : "strict run succeeds; the registered example is client-only",
+      strict.run.status === 0 ? [...expectation.problems, ...verifySite(strict.out, { key, injected: expectation.injected })] : [`the bundle exited ${strict.run.status}`, strict.run.log.trim()],
     );
   } else {
     // Nothing to inject with: the strict run must FAIL, naming the

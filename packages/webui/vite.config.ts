@@ -1,41 +1,13 @@
 import { existsSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
 
-import { defineConfig, type Plugin } from "vite";
+import { defineConfig } from "vite";
 import vue from "@vitejs/plugin-vue";
 import vueJsx from "@vitejs/plugin-vue-jsx";
 
-/** hikari's guest modules, by the naming jco gives them: the specifier as
- *  the lazy loaders write it, relative to hikari's `src` (`../wasm/highlight/hikari_wasm_highlight.js`).
- *  Type-only imports are erased before resolution and never get here. */
-const WASM_GUEST = /[/\\]wasm[/\\][\w-]+[/\\]hikari_wasm_[\w-]+\.js$/;
-
-/**
- * Keep hikari's WASM guests out of the SSR bundle (docs-ssr mode only).
- *
- * A guest evaluated in Node needs a WASI host whose worker thread the
- * bundler breaks (scripts/ssr-wasm-still-loading.ts tells the whole story),
- * and the SSR lane has no use for it: the loaders are lazy and every
- * consumer renders its "not loaded yet" state first. Resolving each guest
- * to the never-settling stand-in keeps the build-time render in that state
- * for good — no instantiation, no worker, no crash — and shrinks the bundle
- * by the guests' ~3 MB each.
- *
- * A `resolveId` hook rather than an alias: the specifiers are relative
- * paths inside a dependency, and this hook sees them exactly as written,
- * before any resolution. check-ssr-bundle refuses a bundle that still
- * carries a guest's WASI host.
- */
-function wasmGuestsStayLoading(): Plugin {
-  const stillLoading = resolve(__dirname, "scripts/ssr-wasm-still-loading.ts");
-  return {
-    name: "lagrange:wasm-guests-stay-loading",
-    enforce: "pre",
-    resolveId(source) {
-      return WASM_GUEST.test(source) ? stillLoading : null;
-    },
-  };
-}
+// hikari's WASM guests stay out of the SSR bundle; the plugin gates itself
+// to the docs-ssr mode (scripts/wasm-guests.ts tells the whole story).
+import { wasmGuestsStayLoading } from "./scripts/wasm-guests.ts";
 
 // A dependency's `?raw` import (hikari's `theme-boot.js?raw`) resolves to the
 // dependency's REAL path. In a git worktree `node_modules` is a symlink to
@@ -56,11 +28,10 @@ const nodeModulesRealPath = existsSync(resolve(__dirname, "node_modules"))
 //                        under /assets/docs/.
 //   --mode docs-ssr    — scripts/ssr-docs.ts bundled for Node into
 //                        dist-docs/ssr, with hikari's WASM guests kept out
-//                        (`wasmGuestsStayLoading` below).
+//                        (`wasmGuestsStayLoading`, applied in that mode only).
 // Default mode = the console SPA build (unchanged).
 export default defineConfig(({ mode }) => ({
-  plugins:
-    mode === "docs-ssr" ? [wasmGuestsStayLoading(), vue(), vueJsx()] : [vue(), vueJsx()],
+  plugins: [wasmGuestsStayLoading(), vue(), vueJsx()],
   server: { fs: { allow: [__dirname, nodeModulesRealPath] } },
   // hikari ships TSX source; keep it out of the dep pre-bundler (raw
   // JSX would 500 in import-analysis — the chest console's measured

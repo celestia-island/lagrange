@@ -331,6 +331,15 @@ describe("injectLiveDemos", () => {
   // to fail them — hikari's docs, 2026-12-04: one open About dialog took
   // the whole webui lane down and the site shipped the legacy chrome.
   describe("client-only examples", () => {
+    // The premise of every case here, asserted instead of assumed: in a
+    // DOM environment each example below would render, and the tests would
+    // pass for the wrong reason.
+    it("runs in a host without a window", () => {
+      expect(typeof globalThis.window).toBe("undefined");
+      expect(typeof globalThis.requestAnimationFrame).toBe("undefined");
+      expect(typeof globalThis.document).toBe("undefined");
+    });
+
     const NEEDS_FRAME: Component = defineComponent({
       setup() {
         void requestAnimationFrame(() => {});
