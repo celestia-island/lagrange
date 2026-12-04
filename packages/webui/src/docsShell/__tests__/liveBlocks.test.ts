@@ -663,7 +663,11 @@ describe("the live pill is the SSR pill, to the eye", () => {
     const rust = readFileSync(rustPath, "utf8");
     const engineLanded = rust.includes("lg-live-header");
     if (!engineLanded) return;
-    expect(rust).toContain('data-tauri-drag-region="false" data-variant="segmented" class="hk-tabs"');
+    // The pill root exactly as the Rust source spells it: inside a normal
+    // string literal, so the quotes are escaped. (This pin read them bare
+    // and has been red on trunk since #226 rewrote the renderer's
+    // assertion; nothing ran the suite on a push to notice.)
+    expect(rust).toContain(String.raw`data-tauri-drag-region=\"false\" data-variant=\"segmented\" class=\"hk-tabs\">`);
     expect(rust).toContain('"Example language"');
     expect(rust).toContain("lg-live-actions");
     // The anchor this lane replaces, and the fallback copy it displaces.
