@@ -111,3 +111,9 @@ minimumReleaseAgeExclude:
   # terminal state and the docs wave's component pages type-check against
   # the shipped package (hikari#1734, shipped in 0.55.540 / hikari#1735).
   - '@celestia-island/hikari@0.55.540'
+  # Same-day pickup (2026-12-04 evening): hikari 0.55.541 ships the
+  # types-conditional subpath exports (`./components/*` and
+  # `./composables/*` now serve `dist/types` declarations to consumers) —
+  # the docs demos' deep imports type-check against the released package
+  # (hikari#1749).
+  - '@celestia-island/hikari@0.55.541'
