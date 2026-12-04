@@ -1,10 +1,36 @@
 // The WASM guest stand-in (scripts/wasm-guests.ts): the mapping itself, since
 // the bundle check can only see it when a build's graph reaches a guest.
-import { readFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { readdirSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 
+import { installedGuests, pkgRootOfBundleCheck } from "../check-ssr-bundle.ts";
 import { STILL_LOADING, WASM_GUEST, wasmGuestsStayLoading } from "../wasm-guests.ts";
+
+/** Every lazy guest import hikari's own source writes, read from the
+ *  install — the list above is documentation; this is the contract. A guest
+ *  kind added or renamed upstream shows up here on the next install. */
+function hikariGuestSpecifiers(): string[] {
+  const src = join(pkgRootOfBundleCheck, "node_modules", "@celestia-island", "hikari", "src");
+  const found = new Set<string>();
+  const walk = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const file = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        // The generated glue and tests are not loaders.
+        if (entry.name === "wasm" || entry.name === "__tests__" || entry.name === "node_modules") continue;
+        walk(file);
+        continue;
+      }
+      if (!/\.(ts|tsx|js|mjs)$/.test(entry.name) || /\.test\.|\.d\.ts$/.test(entry.name)) continue;
+      for (const match of readFileSync(file, "utf8").matchAll(/import\(\s*(["'])([^"']*hikari_wasm_[\w-]+\.js)\1/g)) {
+        found.add(match[2]!);
+      }
+    }
+  };
+  walk(src);
+  return [...found].sort();
+}
 
 /** The specifiers hikari's lazy loaders write, verbatim from its source
  *  (`packages/vue/src`): composables/useHighlight.ts, utils/qr/qrEncoder.ts,
@@ -31,6 +57,27 @@ describe("WASM_GUEST", () => {
     "../src/components/HkDiffViewer.tsx",
   ])("leaves %s alone", (specifier) => {
     expect(WASM_GUEST.test(specifier)).toBe(false);
+  });
+});
+
+describe("the install, not the copy", () => {
+  // MUT:wasm-guest-copy — the hand list above can drift from hikari without
+  // anyone noticing; the real specifiers are read from the installed source.
+  it("every guest specifier hikari's loaders write matches the pattern", () => {
+    const specifiers = hikariGuestSpecifiers();
+    expect(specifiers.length).toBeGreaterThan(0);
+    for (const specifier of specifiers) {
+      expect(WASM_GUEST.test(specifier), specifier).toBe(true);
+    }
+  });
+
+  it("finds one guest module per kind under hikari's src/wasm", () => {
+    const guests = installedGuests();
+    expect(guests.length).toBeGreaterThan(0);
+    for (const guest of guests) {
+      expect(guest).toMatch(/[/\\]src[/\\]wasm[/\\][\w-]+[/\\]hikari_wasm_[\w-]+\.js$/);
+      expect(readFileSync(guest, "utf8").length).toBeGreaterThan(1000);
+    }
   });
 });
 

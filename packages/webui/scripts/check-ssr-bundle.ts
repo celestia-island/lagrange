@@ -27,13 +27,19 @@
 //   - flat-page, redirect, root and language-root stubs;
 //   - the client assets, flattened under `assets/docs/`;
 //   - no WASM guest's host in the bundle: hikari's guests must resolve to
-//     the never-settling stand-in (vite.config.ts), because a guest
-//     evaluated in Node crashes the whole run from a worker port.
+//     the never-settling stand-in (scripts/wasm-guests.ts), because a guest
+//     evaluated in Node crashes the whole run from a worker port. Scanning
+//     the bundle only proves that when the site's own graph reaches a guest;
+//     so the check also builds a PROBE bundle that imports every guest the
+//     installed hikari carries, discovered from its install rather than
+//     copied, and scans that — the gate can fail in a docs tree without a
+//     single WASM example.
 //
 // It needs no network, no engine and no docs tree. Exit 0 = all checks pass.
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
-import { dirname, join, resolve } from "node:path";
+import { createRequire } from "node:module";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { LIVE_TSX_FALLBACK, liveCardHtml } from "./demos/live-card-fixture.ts";
 import { rustKey } from "./demos/live-hash.ts";
@@ -214,6 +220,9 @@ export function wasmHostsInBundle(pkgRoot: string = pkgRootOfBundleCheck): strin
  *  bundle's graph reaches a guest import site at all. Its ABSENCE means
  *  this build reaches no guest, so the WASM guard is not exercised here. */
 const STAND_IN_CHUNK = /^ssr-wasm-still-loading-[\w-]+\.js$/;
+/** The stand-in's body as the built chunk carries it (types stripped):
+ *  the line that never settles. */
+const STAND_IN_SOURCE = "await new Promise(() => {});";
 
 /** Whether the built SSR bundle contains the stand-in chunk. */
 export function standInExercised(pkgRoot: string = pkgRootOfBundleCheck): boolean {
@@ -221,14 +230,128 @@ export function standInExercised(pkgRoot: string = pkgRootOfBundleCheck): boolea
   return existsSync(assets) && readdirSync(assets).some((name) => STAND_IN_CHUNK.test(name));
 }
 
+/** Every script file under a directory that carries a text, at any depth;
+ *  symlinks are not followed (same rule as the bundle scan). */
+function scriptsCarrying(root: string, needle: string): string[] {
+  const hits: string[] = [];
+  if (!existsSync(root)) return hits;
+  const walk = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const file = join(dir, entry.name);
+      if (entry.isDirectory()) walk(file);
+      else if (entry.isFile() && entry.name.endsWith(".js") && readFileSync(file, "utf8").includes(needle)) hits.push(file);
+    }
+  };
+  walk(root);
+  return hits;
+}
+
+/** Where hikari's guests live in this install: `src/wasm/<kind>/hikari_wasm_<kind>.js`. */
+const GUEST_ROOT = ["node_modules", "@celestia-island", "hikari", "src", "wasm"];
+
+/**
+ * The guest modules the installed hikari carries, by absolute path — read
+ * from the install, never copied into this file, so a new guest kind is
+ * probed by the next run without anyone remembering to add it.
+ */
+export function installedGuests(pkgRoot: string = pkgRootOfBundleCheck): string[] {
+  const root = join(pkgRoot, ...GUEST_ROOT);
+  if (!existsSync(root)) return [];
+  const guests: string[] = [];
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const file = join(root, entry.name, `hikari_wasm_${entry.name}.js`);
+    if (existsSync(file)) guests.push(file);
+  }
+  return guests.sort();
+}
+
+/**
+ * Build a bundle that imports every installed guest through the real vite
+ * config in docs-ssr mode, and return the files of that bundle which still
+ * carry the WASI host's worker URL — empty when every guest resolved to the
+ * stand-in. This is the half of the WASM guard the site's own bundle cannot
+ * show: with no guest in the site's graph the scan above has nothing to
+ * find, and only this probe can fail.
+ */
+export function probeGuests(pkgRoot: string, scratch: string, log: (line: string) => void): { guests: string[]; hosts: string[]; problems: string[] } {
+  const guests = installedGuests(pkgRoot);
+  if (guests.length === 0) {
+    return { guests, hosts: [], problems: [`no guest found under ${join(...GUEST_ROOT)} of the installed hikari — the probe has nothing to map`] };
+  }
+  const dir = join(scratch, "guest-probe");
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  const entry = join(dir, "probe.ts");
+  // Literal specifiers, one dynamic import per guest: vite analyses each
+  // statically, which is exactly the path the plugin intercepts.
+  const imports = guests.map((guest) => `  import(${JSON.stringify(relative(dir, guest).split("\\").join("/"))}),`);
+  writeFileSync(entry, [
+    "// Generated by scripts/check-ssr-bundle.ts — the guest stand-in probe.",
+    "// Each import below is what a hikari loader does lazily; under the",
+    "// docs-ssr plugin every one must resolve to the never-settling stand-in.",
+    "const loads = [",
+    ...imports,
+    "];",
+    "void loads;",
+    "",
+  ].join("\n"));
+  const vite = join(dirname(createRequire(import.meta.url).resolve("vite/package.json")), "bin", "vite.js");
+  const out = join(dir, "dist");
+  const built = spawnSync(process.execPath, [vite, "build", "--mode", "docs-ssr", "--ssr", entry, "--outDir", out, "--emptyOutDir"], {
+    cwd: pkgRoot,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  if (built.status !== 0) {
+    return { guests, hosts: [], problems: [`the guest probe did not build (exit ${built.status}): ${(built.stderr ?? "").trim().split("\n").slice(-3).join(" | ")}`] };
+  }
+  const hosts = scriptsCarrying(out, "worker-thread.bundle.js").map((file) => relative(pkgRoot, file));
+  const problems: string[] = [];
+  // The stand-in chunk carries its one line verbatim; the site bundle's
+  // name test does not apply here, where vite nests chunks under assets/.
+  if (scriptsCarrying(out, STAND_IN_SOURCE).length === 0) {
+    problems.push("the guest probe bundle has no stand-in chunk — the plugin mapped nothing");
+  }
+  if (hosts.length > 0) {
+    problems.push(`the guest probe bundle carries the WASI host: ${hosts.join(", ")}`);
+  }
+  if (problems.length === 0) log(`  · guest probe: ${guests.length} guest(s) from the install, each mapped to the stand-in`);
+  return { guests, hosts, problems };
+}
+
 /** The run report `ssr-docs.ts` writes beside its bundle. Read only for a
- *  run that exited 0: a failed run leaves the previous report in place. */
+ *  run that exited 0 AND was written by that run: the report is deleted
+ *  before every spawn and its `at` must not predate the spawn, so a record
+ *  orphaned by another install or an earlier run can never be judged. */
 const RUN_REPORT = "ssr-docs.last-run.json";
 
 export interface StrictExpectation {
   /** Whether the fixture's example is expected as injected markup. */
   injected: boolean;
   problems: string[];
+}
+
+/**
+ * Whether a run that exited 0 left a record of itself that accounts for
+ * the manifest: present, finished, and naming every (page, language) it
+ * was given. The check consumes this for EVERY run, not only the one whose
+ * first example is judged — otherwise a renderer that stops writing its
+ * record (or its pages) passes on a site whose registry happens to be
+ * empty. Failed runs are judged by their message instead.
+ */
+export function runRecordProblems(name: string, run: BundleRun, manifest: Manifest): string[] {
+  if (run.status !== 0) return [];
+  if (run.report === null) return [`${name} run left no ${RUN_REPORT} of its own`];
+  const expected = manifest.pages.reduce((count, page) => count + Object.keys(page.langs).length, 0);
+  const problems: string[] = [];
+  if (run.report.finished !== true) {
+    problems.push(`${name} run's record is not finished — the renderer marks it so only after its last page`);
+  }
+  if (run.report.written !== expected) {
+    problems.push(`${name} run wrote ${run.report.written} page(s); the manifest has ${expected}`);
+  }
+  return problems;
 }
 
 /**
@@ -239,7 +362,7 @@ export interface StrictExpectation {
  * and does nothing cannot pass as "client-only".
  */
 export function strictExpectation(key: string, report: RunReport | null): StrictExpectation {
-  if (report === null) return { injected: true, problems: ["the strict run left no ssr-docs.last-run.json beside the bundle"] };
+  if (report === null) return { injected: true, problems: [`the strict run left no ${RUN_REPORT} of its own beside the bundle`] };
   return { injected: !report.clientOnly.includes(key), problems: [] };
 }
 
@@ -250,9 +373,11 @@ export function runBundle(ssrBundle: string, manifestFile: string, out: string, 
     if (value !== undefined && name !== "LAGRANGE_DOCS_LENIENT") env[name] = value;
   }
   if (lenient) env.LAGRANGE_DOCS_LENIENT = "1";
-  // A stale report must not survive into this run's judgement.
+  // A stale report must not survive into this run's judgement: deleted
+  // first, and below refused unless it is younger than this spawn.
   const reportPath = join(dirname(ssrBundle), RUN_REPORT);
   rmSync(reportPath, { force: true });
+  const startedAt = Date.now();
   const result = spawnSync(
     process.execPath,
     [ssrBundle, "--manifest", manifestFile, "--out", out, "--client-dir", clientDir],
@@ -262,7 +387,10 @@ export function runBundle(ssrBundle: string, manifestFile: string, out: string, 
   if (result.status !== 0) return { status: result.status, log, report: null };
   let report: RunReport | null = null;
   try {
-    report = JSON.parse(readFileSync(reportPath, "utf8")) as RunReport;
+    const parsed = JSON.parse(readFileSync(reportPath, "utf8")) as RunReport;
+    // The renderer stamps `at` when it starts; a record older than this
+    // spawn was not written by it (same-machine clock, one second of slack).
+    if (typeof parsed.at === "string" && Date.parse(parsed.at) >= startedAt - 1000) report = parsed;
   } catch {
     report = null;
   }
@@ -391,11 +519,14 @@ export function checkSsrBundle(opts: CheckOptions = {}): number {
     for (const problem of problems) log(`      ${problem}`);
   };
 
+  const records: [string, BundleRun, Manifest][] = [];
   const run = (name: string, manifest: Manifest, lenient: boolean): { out: string; run: BundleRun } => {
     const manifestFile = join(manifestDir, `${name}.json`);
     writeFileSync(manifestFile, JSON.stringify(manifest), "utf8");
     const out = join(scratch, name);
-    return { out, run: runBundle(bundle, manifestFile, out, clientCopy, lenient) };
+    const result = runBundle(bundle, manifestFile, out, clientCopy, lenient);
+    records.push([name, result, manifest]);
+    return { out, run: result };
   };
 
   // ── 0. the bundle's own shape ───────────────────────────────────────
@@ -412,8 +543,11 @@ export function checkSsrBundle(opts: CheckOptions = {}): number {
   log(
     standInExercised(pkgRoot)
       ? "  · the stand-in chunk is in this bundle: its graph reaches a guest, so the line above proves the mapping"
-      : "  · NOT EXERCISED: no stand-in chunk in this bundle (no guest reachable, or the mapping is broken — the host scan above is the verdict)",
+      : "  · NOT EXERCISED above: no stand-in chunk in this bundle (no guest reachable, or the mapping is broken — the host scan above is the verdict)",
   );
+  // The half that does not depend on the site: a bundle that imports every
+  // installed guest through the same plugin and config.
+  report("every guest of the installed hikari maps to the stand-in", probeGuests(pkgRoot, scratch, log).problems);
 
   // ── 1. the fixture site, with this build's registry ──────────────────
   const strict = run("strict", selfCheckManifest(key ?? UNKNOWN_KEY), false);
@@ -473,6 +607,13 @@ export function checkSsrBundle(opts: CheckOptions = {}): number {
   report(
     "unknown key: lenient run keeps the fallback and still writes the site",
     unknownLenient.run.status === 0 ? verifySite(unknownLenient.out, { key: UNKNOWN_KEY, injected: false }) : [`the bundle exited ${unknownLenient.run.status}`, unknownLenient.run.log.trim()],
+  );
+
+  // Last, over every run above: each successful one left a finished record
+  // that accounts for the manifest it was given.
+  report(
+    "every successful run left a finished record of the pages it wrote",
+    records.flatMap(([name, result, manifest]) => runRecordProblems(name, result, manifest)),
   );
 
   log(failed === 0 ? "check-ssr-bundle: OK" : `check-ssr-bundle: ${failed} problem(s)`);

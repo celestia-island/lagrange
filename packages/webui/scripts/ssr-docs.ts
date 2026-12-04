@@ -93,6 +93,10 @@ export interface RunReport {
   /** `tsxKey` of every client-only example, in order of first sighting. */
   clientOnly: string[];
   clientOnlyStages: number;
+  /** `false` in the record written when the run starts, `true` only in the
+   *  one written after the last page: a run that died in between leaves a
+   *  record that says so. */
+  finished: boolean;
 }
 
 /** Strict by default: an example that cannot be rendered fails the run.
@@ -146,6 +150,7 @@ async function main(): Promise<void> {
     rendered: 0,
     clientOnly: [],
     clientOnlyStages: 0,
+    finished: false,
   };
   try {
     await writeFile(stamp, JSON.stringify(result));
@@ -263,6 +268,7 @@ async function main(): Promise<void> {
     await writeFile(dest, stub.html);
   }
 
+  result.finished = true;
   try {
     await writeFile(stamp, JSON.stringify(result));
   } catch {
