@@ -134,6 +134,9 @@ pub struct BuildStatus {
     /// `webui` = the hikari component tree; `legacy` = the Rust fallback.
     /// Defaulted so records written before the field existed still parse
     /// (the MCP surface reads this file as the build's source of truth).
+    /// Meaningful for a record with `ok: true` only: a failed build's
+    /// record carries `legacy` here whatever half-finished pages lie in
+    /// the output directory — read `ok` first.
     #[serde(default = "default_lane")]
     pub lane: String,
 }
@@ -2529,6 +2532,14 @@ mod tests {
     /// cannot resolve from the temp cwd and no override is set — the true
     /// fallback posture. Returns the output directory and the build result.
     fn build_without_a_webui(strict: bool) -> (tempfile::TempDir, std::path::PathBuf, Result<()>) {
+        // The process cwd is shared by every test in this binary: two tests
+        // that move it at once restore each other into directories the other
+        // has already deleted. Every cwd-moving test in this module holds
+        // this lock for its whole move.
+        static CWD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _cwd_guard = CWD_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = tempfile::tempdir().unwrap();
         let src = dir.path().join("src");
         let out = dir.path().join("out");
