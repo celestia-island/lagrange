@@ -39,7 +39,8 @@ default: without it `lagrange build` keeps the legacy chrome whenever the
 webui bundle or Node is absent. Under the switch the build fails when the
 lane is skipped or fails, instead of shipping the legacy chrome under
 `ok:true`; on success `build_status.json` names the lane that produced the
-pages, and a strict failure is recorded as `ok:false`.
+pages, and the `lagrange build` command records a failed build as
+`ok:false` with `lane: "unknown"` — its output directory is not a site.
 
 ## Modules
 

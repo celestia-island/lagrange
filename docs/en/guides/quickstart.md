@@ -29,8 +29,10 @@ JavaScript sees real markup. Three things can come of that:
 - the example renders: its markup replaces the stage's no-JS copy;
 - the example needs a browser — a dialog that opens on mount, anything
   that reads `window` or waits for an animation frame: it is client-only.
-  That is not a defect: the stage keeps its no-JS fallback and the browser
-  mounts the example when it scrolls into view. The build reports each
+  That is not a defect: the stage keeps its no-JS fallback — the engine's
+  anchor and copy, byte for byte, which is what the client's lazy mount
+  (`src/docsShell/liveDemos.ts`) expects to find — and the browser mounts
+  the example when the stage scrolls into view. The build reports each
   such example once;
 - the example fails — it throws while rendering, cannot be loaded, or is
   missing from the registry (a renderer bundle built from another docs
@@ -38,9 +40,13 @@ JavaScript sees real markup. Three things can come of that:
   `LAGRANGE_DOCS_LENIENT=1` keeps the fallback with a warning instead.
 
 hikari's WASM components (highlight, mermaid, QR, 3D) are never loaded at
-build time: they stay in their loaders' "not loaded yet" state on the
-server and load in the browser, so an example that highlights code renders
-it as plain text first — exactly the first paint a browser shows.
+build time: in the SSR bundle every guest resolves to a stand-in module
+that is still loading for good (`scripts/wasm-guests.ts`), so on the server
+each loader stays in hikari's own documented "plain text until loaded"
+state — the same first paint a browser shows — and the real guest loads in
+the browser. The bundle check builds a probe that imports every guest of
+the installed hikari, so this holds whether or not the site's own examples
+reach one.
 
 ```hikari rust
 rsx! {

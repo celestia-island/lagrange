@@ -131,12 +131,13 @@ pub struct BuildStatus {
     /// Which chrome lane produced the emitted pages (round 9 of PR #119:
     /// the webui lane's fallback used to be unobservable — `ok:true`
     /// shipped while every page silently kept the legacy chrome).
-    /// `webui` = the hikari component tree; `legacy` = the Rust fallback.
+    /// `webui` = the hikari component tree; `legacy` = the Rust fallback;
+    /// `unknown` = the build failed (see below).
     /// Defaulted so records written before the field existed still parse
     /// (the MCP surface reads this file as the build's source of truth).
-    /// Meaningful for a record with `ok: true` only: a failed build's
-    /// record carries `legacy` here whatever half-finished pages lie in
-    /// the output directory — read `ok` first.
+    /// `unknown` = the build failed: the output directory is not a site
+    /// (a failed webui lane leaves some pages in one chrome and the rest
+    /// in the other). Read `ok` before reading `lane`.
     #[serde(default = "default_lane")]
     pub lane: String,
 }
@@ -1026,7 +1027,9 @@ pub fn build_with_status(opts: &BuildOptions) -> Result<()> {
                 langs: Vec::new(),
                 missing_translations: Vec::new(),
                 broken_links: Vec::new(),
-                lane: "legacy".to_string(),
+                // Never a claim about the pages: a failed build's output
+                // is a mixture, or nothing at all.
+                lane: "unknown".to_string(),
             };
             // The build may have bailed before even creating the output
             // dir (e.g. "no language directories"); the record must land
@@ -2528,15 +2531,39 @@ mod tests {
         assert_eq!(json["navs"]["en"], json["navs"]["ja"]);
     }
 
-    /// A one-page site with no webui bundle anywhere: `./packages/webui`
-    /// cannot resolve from the temp cwd and no override is set — the true
-    /// fallback posture. Returns the output directory and the build result.
+    /// The process cwd is shared by every test in this binary: two tests
+    /// that move it at once restore each other into directories the other
+    /// has already deleted. Every cwd-moving helper below holds this lock
+    /// for its whole move.
+    static CWD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Build from a cwd where no webui bundle can be found — `./packages/webui`
+    /// cannot resolve from an empty temp dir and no override is set, so the
+    /// lane is skipped even when this checkout has a built bundle on disk.
+    /// Assertions about the LEGACY chrome (its flat pages, its jump pages)
+    /// are only valid through this: with a bundle present the lane rewrites
+    /// those pages, and such a test goes red on every machine that has
+    /// built one.
+    fn build_on_the_legacy_chrome(options: &BuildOptions) -> Result<()> {
+        let _cwd_guard = CWD_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let nowhere = tempfile::tempdir().unwrap();
+        let cwd = std::env::current_dir().unwrap();
+        std::env::set_current_dir(nowhere.path()).unwrap();
+        let result = build(options);
+        // Back to where the process was — unless a test that panicked
+        // earlier left it in a directory that no longer exists, in which
+        // case there is nothing to restore to and the next mover goes next.
+        if cwd.is_dir() {
+            std::env::set_current_dir(cwd).unwrap();
+        }
+        result
+    }
+
+    /// A one-page site with no webui bundle anywhere — the true fallback
+    /// posture. Returns the output directory and the build result.
     fn build_without_a_webui(strict: bool) -> (tempfile::TempDir, std::path::PathBuf, Result<()>) {
-        // The process cwd is shared by every test in this binary: two tests
-        // that move it at once restore each other into directories the other
-        // has already deleted. Every cwd-moving test in this module holds
-        // this lock for its whole move.
-        static CWD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _cwd_guard = CWD_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -2561,7 +2588,12 @@ mod tests {
             },
             strict,
         );
-        std::env::set_current_dir(cwd).unwrap();
+        // Back to where the process was — unless a test that panicked
+        // earlier left it in a directory that no longer exists, in which
+        // case there is nothing to restore to and the next mover goes next.
+        if cwd.is_dir() {
+            std::env::set_current_dir(cwd).unwrap();
+        }
         (dir, out, result)
     }
 
@@ -2624,7 +2656,7 @@ mod tests {
         )
         .unwrap();
 
-        build(&BuildOptions {
+        build_on_the_legacy_chrome(&BuildOptions {
             src: src.clone(),
             out: out.clone(),
             site_url: None,
@@ -2687,7 +2719,7 @@ mod tests {
         .unwrap();
 
         let config = crate::config::Config::load(&src);
-        build(&BuildOptions {
+        build_on_the_legacy_chrome(&BuildOptions {
             src: src.clone(),
             out: out.clone(),
             site_url: None,
@@ -2729,7 +2761,7 @@ mod tests {
         )
         .unwrap();
 
-        build(&BuildOptions {
+        build_on_the_legacy_chrome(&BuildOptions {
             src,
             out: out.clone(),
             site_url: None,
@@ -3008,7 +3040,7 @@ mod tests {
             &options.src.join("en/demos.md"),
             "# Demos\n\n```hikari tsx\nexport default () => <p>hi</p>;\n```\n\ntext\n\n```hikari tsx\nexport default () => <p>two</p>;\n```\n\n```hikari:tsx\nexport default () => <p>hi</p>;\n```\n",
         );
-        build(&options).expect("build");
+        build_on_the_legacy_chrome(&options).expect("build");
 
         let json = manifest(&options.out);
         let page = &json["pages"][0]["langs"]["en"];
@@ -3138,7 +3170,7 @@ mod tests {
             "---\ntitle: 共通\n---\n本文\n",
         );
         options.site_url = Some("https://x.example/docs".to_string());
-        build(&options).expect("build");
+        build_on_the_legacy_chrome(&options).expect("build");
 
         let json = manifest(&options.out);
         let en = &json["navs"]["en"][0];
@@ -3221,12 +3253,12 @@ mod tests {
         let (_dir, options) =
             fixture("[site]\ntitle = \"T\"\n[languages]\ndefault = \"en\"\norder = [\"en\"]\n");
         write(&options.src.join("en/index.md"), "# Home\nbody\n");
-        build(&options).expect("build");
+        build_on_the_legacy_chrome(&options).expect("build");
         assert_eq!(manifest(&options.out)["site"]["sidebarExpand"], "all");
 
         let (dir, options) = fixture("[site]\ntitle = \"T\"\n[languages]\ndefault = \"en\"\norder = [\"en\"]\n[layout]\nsidebar_expand = \"auto\"\n");
         write(&options.src.join("en/index.md"), "# Home\nbody\n");
-        build(&options).expect("build");
+        build_on_the_legacy_chrome(&options).expect("build");
         assert_eq!(manifest(&options.out)["site"]["sidebarExpand"], "auto");
         drop(dir);
     }
@@ -3264,7 +3296,7 @@ mod tests {
                 "[site]\ntitle = \"T\"\n[languages]\ndefault = \"en\"\norder = [\"en\"]\n{table}"
             ));
             write(&options.src.join("en/real.md"), "# R\nbody\n");
-            let err = build(&options)
+            let err = build_on_the_legacy_chrome(&options)
                 .expect_err("a lost reader must fail the build")
                 .to_string();
             assert!(err.contains("[[redirects]]"), "{name}: {err}");
@@ -3288,7 +3320,7 @@ mod tests {
     fn a_redirect_chain_that_ends_on_a_real_page_builds() {
         let (_dir, options) = fixture("[site]\ntitle = \"T\"\n[languages]\ndefault = \"en\"\norder = [\"en\"]\n[[redirects]]\nfrom = \"v1.html\"\nto = \"v2.html#install\"\n\n[[redirects]]\nfrom = \"v2.html\"\nto = \"guides/home.html#install\"\n\n[[redirects]]\nfrom = \"off.html\"\nto = \"https://elsewhere.example/x\"\n");
         write(&options.src.join("en/guides/home.md"), "# H\nbody\n");
-        build(&options).expect("a walkable chain builds");
+        build_on_the_legacy_chrome(&options).expect("a walkable chain builds");
         for stem in ["v1", "v2", "off"] {
             assert!(
                 options.out.join(format!("{stem}.html")).exists(),
@@ -3334,7 +3366,7 @@ mod tests {
     fn a_from_carrying_a_fragment_is_skipped_not_written() {
         let (_dir, options) = fixture("[site]\ntitle = \"T\"\n[languages]\ndefault = \"en\"\norder = [\"en\"]\n[[redirects]]\nfrom = \"real.html#sec\"\nto = \"guides/b.html\"\n");
         write(&options.src.join("en/guides/b.md"), "# B\nbody\n");
-        build(&options).expect("build");
+        build_on_the_legacy_chrome(&options).expect("build");
 
         let json = manifest(&options.out);
         let froms: Vec<&str> = json["redirects"]
@@ -3358,7 +3390,7 @@ mod tests {
         let (_dir, mut options) = fixture("[site]\ntitle = \"T\"\n[languages]\ndefault = \"en\"\norder = [\"en\"]\n[[redirects]]\nfrom = \"old/a.html\"\nto = \"guides/b.html\"\n\n[[redirects]]\nfrom = \"legacy/c.md\"\nto = \"guides/b.html#sec\"\n\n[[redirects]]\nfrom = \"cdn.html\"\nto = \"//cdn.example.org/x\"\n\n[[redirects]]\nfrom = \"upper.html\"\nto = \"HTTPS://Elsewhere.Example/Y\"\n");
         write(&options.src.join("en/guides/b.md"), "# B\nbody\n");
         options.site_url = Some("https://x.example/docs".to_string());
-        build(&options).expect("build");
+        build_on_the_legacy_chrome(&options).expect("build");
 
         let jump = std::fs::read_to_string(options.out.join("old/a.html")).expect("jump page");
         assert!(
@@ -3413,7 +3445,7 @@ mod tests {
             &options.src.join("en/guides/b.md"),
             "---\ntitle: The real page\n---\nreal body\n",
         );
-        build(&options).expect("build");
+        build_on_the_legacy_chrome(&options).expect("build");
         let page = std::fs::read_to_string(options.out.join("guides/b.html")).unwrap();
         assert!(
             page.contains("real body") && !page.contains("Page moved"),
@@ -3576,7 +3608,7 @@ mod tests {
         )
         .unwrap();
         let out = dir.path().join("dist");
-        build(&BuildOptions {
+        build_on_the_legacy_chrome(&BuildOptions {
             src: src.clone(),
             out: out.clone(),
             site_url: None,
@@ -3635,5 +3667,7 @@ mod tests {
         let status: BuildStatus = serde_json::from_str(&raw).unwrap();
         assert!(!status.ok);
         assert!(status.error.as_deref().unwrap().contains("language"));
+        // A failed build makes no claim about which chrome its output is.
+        assert_eq!(status.lane, "unknown");
     }
 }
