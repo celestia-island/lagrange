@@ -363,11 +363,12 @@ fn build_with_webui_policy(opts: &BuildOptions, webui_strict: bool) -> Result<()
             // Title: explicit frontmatter wins, else the first LEVEL-1
             // heading (an `<h1 align="center">…</h1>` lands in an HTML
             // block, so the first markdown heading may be an unrelated h2),
-            // else the site title for a language landing (README/index IS
-            // the site entry), else the crate name.
-            let is_landing = md_path
-                .file_name()
-                .is_some_and(|f| f == "README.md" || f == "index.md");
+            // else the site title for THE language landing — the page that
+            // folds to the bare `index.html`, i.e. README/index at the
+            // language root (`page_path_of` is the one shared fold rule; a
+            // subdirectory's guides/README.md folds to guides/index.html
+            // and stays a section index) — else the crate name.
+            let is_landing = page_path_of(rel.to_string_lossy().as_ref()) == "index.html";
             let title = fm
                 .title
                 .clone()
@@ -2614,6 +2615,15 @@ mod tests {
             "# Quick start\n\nbody\n",
         )
         .unwrap();
+        // A h1-less SUBDIRECTORY section index: `guides/index.md` folds to
+        // `guides/index.html`, which is a section entry — not the site
+        // entry — so the site-title fallback must not reach it.
+        std::fs::create_dir_all(src.join("en").join("guides")).unwrap();
+        std::fs::write(
+            src.join("en").join("guides").join("index.md"),
+            "## Notes\n\nbody\n",
+        )
+        .unwrap();
 
         build(&BuildOptions {
             src: src.clone(),
@@ -2642,6 +2652,15 @@ mod tests {
             page_title("getting-started/quick-start.html"),
             "Quick start",
             "deep pages keep their own titles: {raw}"
+        );
+        // The intent boundary the landing fallback must never cross: a
+        // title-less page that is NOT the language root keeps the crate
+        // name — never the site title (this fails under an
+        // `is_landing := true`-everywhere mutation).
+        assert_eq!(
+            page_title("guides/index.html"),
+            "Lagrange",
+            "a h1-less subdirectory section index is not the site entry: {raw}"
         );
     }
 
