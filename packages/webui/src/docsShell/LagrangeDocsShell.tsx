@@ -410,7 +410,7 @@ export const LagrangeDocsShell = defineComponent({
               }}
             />
           ),
-          sidebar: ({ collapsed, inDrawer }: FaceShellSidebarSlot) => (
+          sidebar: ({ collapsed, inDrawer, onNavigate }: FaceShellSidebarSlot) => (
             <HkSidebar width={inDrawer ? "100%" : "248px"} collapsed={collapsed}>
               {{
                 default: () => (
@@ -422,6 +422,22 @@ export const LagrangeDocsShell = defineComponent({
                       // (docsShell.scss), never the library's count badge.
                       class: "lagrange-docs-nav",
                       variant: "sidebar",
+                      // The shell contract: announce the navigation so the
+                      // mobile drawer abandons its back-guard rewind BEFORE
+                      // the swap unmounts the drawer mid-navigation — the
+                      // guard's destroy()-time `history.go(-n)` would
+                      // otherwise yank the reader back onto the pre-drawer
+                      // entry, silently discarding the row's navigation
+                      // (2026-12-05 mobile report: every drawer nav row
+                      // tap stayed on the current page). On desktop widths
+                      // this is a no-op close of an already-closed drawer.
+                      // Requires hikari >= 0.55.546 (hikari#1771), where
+                      // onNavigate carries the abandon; below that the call
+                      // degrades to a plain close and the yank returns.
+                      onSelect: (key: string) => {
+                        onNavigate?.();
+                        onSelect(key);
+                      },
                       open: true,
                       items: menuItems.value,
                       activeKey: activeKey.value,
@@ -432,7 +448,6 @@ export const LagrangeDocsShell = defineComponent({
                       defaultExpandGroups: site.value.sidebarExpand !== "auto",
                       collapsed,
                       title: t("lagrange::docs.navTitle", "Contents"),
-                      onSelect,
                     }}
                   />
                 ),
