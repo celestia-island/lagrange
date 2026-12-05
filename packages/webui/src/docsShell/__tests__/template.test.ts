@@ -341,8 +341,9 @@ describe("configured redirects", () => {
     expect(skipped, "the fragment must not skip the stub").toEqual([]);
     expect(stubs).toHaveLength(1);
     expect(stubs[0].path).toBe("v1.html");
-    // The fixture page exists in `en` only: the negotiation map offers
-    // exactly that language, anchor intact, and never a fragment-less URL.
+    // MUT:redirect-fragment (map half) — the fixture page exists in `en`
+    // only: the negotiation map offers exactly that language, anchor
+    // intact, and never a fragment-less URL.
     expect(stubs[0].html).toContain("url=/repo/en/old/real.html#install");
     expect(stubs[0].html).toContain('"en":"/repo/en/old/real.html#install"');
     expect(stubs[0].html).not.toContain('"en":"/repo/en/old/real.html"');
