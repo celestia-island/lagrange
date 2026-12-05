@@ -376,6 +376,39 @@ body {
   }
 }
 
+// ── code card scroll shell (boot upgrade wraps every body code card) ──
+// The pre keeps its own overflow-x mechanics; this wrapper only hosts the
+// overlay rail (useOverlayScrollbar's host contract: a box wrapping EXACTLY
+// the viewport — the card's content row also carries the line-number
+// gutter, whose box would skew the rail's insets). No JS → no wrapper →
+// the pre keeps its native bar (the table shell's progressive-enhancement
+// contract); once mounted, [data-overlay] hides the native chrome in favor
+// of the family rail (_scrollbar.scss, already in the bundle via
+// @celestia-island/hikari/styles — the same skin every scroll container
+// wears).
+.lagrange-docs-code-scroll {
+  position: relative;
+  // The wrapper replaces the pre as the content row's flex item, so it
+  // inherits the pre's own `flex: 1` stretch beside the line-number gutter.
+  flex: 1 1 auto;
+  min-width: 0;
+
+  &[data-overlay="1"] > pre.hk-code-highlight-code {
+    scrollbar-width: none;
+
+    &::-webkit-scrollbar {
+      display: none;
+    }
+
+    // 与表格视口一致：滚动区键盘可达（升级里 pre.tabIndex = 0）；焦点环
+    // 内描，外描会被卡片的圆角裁切吞掉。
+    &:focus-visible {
+      outline: 2px solid rgb(var(--color-primary) / 45%);
+      outline-offset: -2px;
+    }
+  }
+}
+
 // ── theme dialog: mode-extra strip (DPI block) ───────────────────────────
 // The mode-extra strip is ONE menu column directly under the 主题模式
 // group (the placement chest's settings window established); the DPI

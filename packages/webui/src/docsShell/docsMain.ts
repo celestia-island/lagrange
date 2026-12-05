@@ -32,6 +32,7 @@ import {
   useToast,
   type SwapDirection,
   type TabItem,
+  type OverlayScrollbarHandle,
 } from "@celestia-island/hikari";
 import { mermaidParser } from "@celestia-island/hikari/mermaid";
 import "@celestia-island/hikari/styles";
@@ -261,11 +262,20 @@ function upgradeDiagramCard(
                   innerHTML: isPreview ? previewHtml : sourceHtml,
                   ref: (el: unknown) => {
                     const hostEl = el as HTMLElement | null;
-                    if (!hostEl || !isPreview) return;
-                    const canvas = hostEl.querySelector<HTMLElement>(".lg-diagram-canvas");
-                    if (canvas && !canvas.querySelector(".lagrange-docs-mermaid")) {
-                      mountPreview(canvas);
+                    if (!hostEl) return;
+                    if (isPreview) {
+                      const canvas = hostEl.querySelector<HTMLElement>(".lg-diagram-canvas");
+                      if (canvas && !canvas.querySelector(".lagrange-docs-mermaid")) {
+                        mountPreview(canvas);
+                      }
+                      return;
                     }
+                    // The source pane re-renders from the server HTML on
+                    // every toggle: give its code card the overlay rail
+                    // again (the same reconcile also retires the previous
+                    // pane's dead handle — mountPreview is the precedent
+                    // for this per-render hook).
+                    mountCodeScrollShells(hostEl);
                   },
                 });
               },
@@ -441,6 +451,79 @@ export function mountTableScrollShells(root: ParentNode = document): void {
   }
 }
 
+/** One live overlay handle per upgraded code card (the reconcile registry —
+ *  HkMarkdownRenderer's `syncOverlayScrollbars` shape). */
+interface CodeScrollHandle {
+  el: HTMLElement;
+  handle: OverlayScrollbarHandle;
+}
+
+const codeScrollHandles: CodeScrollHandle[] = [];
+
+/**
+ * Code-card scroll shells (the boot upgrade for every body code card).
+ *
+ * The same story the table shells fixed (2026-11-29 user report): the
+ * legacy chrome lane shipped its own scrollbar runtime, and its retirement
+ * (#240) left the code cards' `overflow-x` pre wearing the browser's native
+ * bar — the foreign chrome blob on the themed page (the 2026-12-05 user
+ * report). The family's markdown renderer already solved this exact shape
+ * (`HkMarkdownRenderer`'s `.hk-md-code`: native bar hidden, hikari's ONE
+ * overlay rail attached); this upgrade gives the docs code cards that face:
+ *
+ * - the pre keeps its own `overflow-x` mechanics (it stays the scroller);
+ * - a dedicated wrapper takes the rail-host duty — useOverlayScrollbar's
+ *   host contract wants a box wrapping EXACTLY the viewport, and the card's
+ *   content row also carries the line-number gutter, whose box would skew
+ *   the rail's insets;
+ * - the native bar hides only under `[data-overlay]` (set by this upgrade),
+ *   so the no-JS baseline keeps its native scroller — the table shell's
+ *   progressive-enhancement contract.
+ *
+ * Diagram/live source panes re-render from the server HTML on every toggle
+ * (the swap carries the panes as innerHTML strings), so this pass
+ * RECONCILES: handles whose pre left the DOM are detached, un-upgraded pres
+ * are wrapped and attached. The diagram pane's ref callback invokes it per
+ * source render (`mountPreview` is the precedent for that hook).
+ */
+export function mountCodeScrollShells(root: ParentNode = document): void {
+  for (let i = codeScrollHandles.length - 1; i >= 0; i--) {
+    if (!codeScrollHandles[i].el.isConnected) {
+      codeScrollHandles[i].handle.detach();
+      codeScrollHandles.splice(i, 1);
+    }
+  }
+  for (const pre of root.querySelectorAll<HTMLElement>("pre.hk-code-highlight-code")) {
+    // Body scope: the hikari shell's own markup never carries this class, so
+    // the docs body is the only surface this pass may re-parent. `closest`
+    // (not a descendant selector) keeps the scope check honest for a root
+    // narrower than the body — the diagram pane's ref callback passes a pane.
+    if (!pre.closest(".lagrange-docs-body")) continue;
+    if (codeScrollHandles.some((c) => c.el === pre)) continue;
+    const content = pre.parentElement;
+    if (!content) continue;
+    // Already wrapped (a re-run against a surviving wrapper): keep the box,
+    // re-arm the rail on the fresh pre.
+    let host = content.classList.contains("lagrange-docs-code-scroll")
+      ? content
+      : null;
+    if (!host) {
+      host = document.createElement("div");
+      host.className = "lagrange-docs-code-scroll";
+      pre.replaceWith(host);
+      host.appendChild(pre);
+      host.setAttribute("data-overlay", "1");
+      // Keyboard-reachable scrolling, matching the table shell's viewport
+      // (a bare pre scroller is otherwise unreachable by Tab).
+      pre.tabIndex = 0;
+    }
+    codeScrollHandles.push({
+      el: pre,
+      handle: attachOverlayScrollbars(pre, { axis: "horizontal", host }),
+    });
+  }
+}
+
 /** KaTeX boxes: the vendored render loop (kept until the
  * hikari/tairitsu math lane exists). */
 function renderMathBoxes(): void {
@@ -518,7 +601,9 @@ export function installCodeCopy(): void {
     // this SSR lane — their own handlers are wasm-only):
     //  - the diagram card's family IconButton, whose payload is the card's
     //    hidden raw source (`IconButtonProps` has no attribute pass-through);
-    //  - the fenced blocks' CodeHighlight button, whose payload is its own
+    //  - the fenced blocks' family IconButton (the icon form the card's
+    //    `copy_as_icon` face renders — user report 2026-12-05: the corner
+    //    control is an icon, not a text chip), whose payload is its own
     //    `pre code` text.
     const diagram = target?.closest?.(
       ".lg-diagram .lg-diagram-actions .hk-icon-button",
@@ -529,7 +614,7 @@ export function installCodeCopy(): void {
       return;
     }
     const card = target?.closest?.(
-      ".hk-code-highlight-copy",
+      ".hk-code-highlight-actions .hk-icon-button",
     ) as HTMLElement | null;
     if (card) {
       const code = card.closest(".hk-code-highlight")?.querySelector("pre code");
@@ -694,13 +779,15 @@ function localizeStaticChrome(): void {
     else if (pane === "source") btn.textContent = t("lagrange::docs.source", "Source");
   }
   // Every copy control, in both markups the renderer emits: the fenced
-  // blocks' family IconButton (`.lg-diagram-copy` is gone — see #191/#199,
-  // the button is the library's now) and the diagram card's ghost button.
+  // blocks' family IconButton (the icon form of the card's own control —
+  // `.lg-diagram-copy` is gone, see #191/#199) and the diagram card's ghost
+  // button. Both faces are icon-only, so the visible chrome needs no words;
+  // the accessible name and hover tip still re-paint from the page's table.
   const copy = t("lagrange::docs.copyCode", "Copy code");
   for (const btn of document.querySelectorAll<HTMLElement>(
     [
       ".lg-diagram-actions .hk-icon-button",
-      ".hk-code-highlight-copy",
+      ".hk-code-highlight-actions .hk-icon-button",
     ].join(","),
   )) {
     btn.setAttribute("title", copy);
@@ -787,6 +874,10 @@ async function pageSetup(): Promise<void> {
     mountMermaidBoxes,
     renderMathBoxes,
     mountTableScrollShells,
+    // After the diagram cards: a hydrated source pane's code card is fresh
+    // DOM, so the rail must attach to THAT markup (a pass before the
+    // hydration would wrap markup the swap throws away).
+    mountCodeScrollShells,
   ]) {
     try {
       upgrade();
