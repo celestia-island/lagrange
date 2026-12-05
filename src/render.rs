@@ -735,6 +735,12 @@ fn el_pre_code(lang_class: &str, code: &str) -> VNode {
         // left untranslated; the shell's boot pass re-labels `title` /
         // `aria-label` from the page locale (`localizeStaticChrome`).
         copy_as_icon: true,
+        // The 32px face: this card's header band is the same shape as the
+        // diagram cards' headers, whose copy controls render at 32px (the
+        // page-chrome size, lagrange #199 rationale) — at the component's
+        // 28px default the two adjacent cards' corner controls read 4px
+        // apart (the residual of #247). hikari 0.6.5 ships the knob.
+        copy_icon_size: IconButtonSize::S32,
         ..Default::default()
     })
 }
@@ -833,10 +839,16 @@ mod tests {
     #[test]
     fn the_fence_copy_control_is_the_family_icon_button() {
         let html = render_to_html(&parse("```toml\nrustls = 1\n```\n"));
-        // The family ghost IconButton (the component's icon-form default, 28px).
+        // The family ghost IconButton at the 32px face (the diagram cards'
+        // page-chrome size — the two adjacent cards' corner controls must
+        // read as one family; hikari 0.6.5's copy_icon_size knob).
         assert!(
-            html.contains("hk-icon-button-28") && html.contains("hk-icon-button-ghost"),
+            html.contains("hk-icon-button-32") && html.contains("hk-icon-button-ghost"),
             "icon copy button missing: {html}"
+        );
+        assert!(
+            !html.contains("hk-icon-button-28"),
+            "compact 28px form must not resurface: {html}"
         );
         // Its glyph is the family ContentCopy icon.
         assert!(

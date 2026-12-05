@@ -64,14 +64,18 @@ tokio = { version = "^1", features = ["net", "rt-multi-thread", "macros"] }
 tower-http = { version = "^0.7", features = ["fs"] }
 
 # Rendering IR: tairitsu virtual DOM (lightweight, server-side render-to-HTML).
-# NOTE: floors require tairitsu 0.5.18 — the first release whose scss! macro
-# honours `no_hash`; older macros silently hashed (and corrupted) the global
-# layout stylesheet, stripping pages of nearly all styling.
-tairitsu-vdom = "^0.5"
+# NOTE: the line moves TOGETHER. hikari-components 0.6.5 requires the
+# tairitsu 0.6 line (tairitsu-web 0.6.0's WitPlatform element/event types are
+# tairitsu-vdom 0.6.0's, so a `^0.5` requirement beside it puts two
+# tairitsu-vdom copies in one graph and the doctree stops compiling).
+# The 0.5.18 floor that used to be noted here is subsumed: it was the first
+# release whose scss! macro honours `no_hash` (older macros silently hashed
+# and corrupted the global layout stylesheet).
+tairitsu-vdom = "^0.6"
 # tairitsu hooks runtime (needed by hikari components).
-tairitsu-hooks = "^0.5"
+tairitsu-hooks = "^0.6"
 # tairitsu macros (rsx!, component!, define_props — needed by hikari components).
-tairitsu-macros = "^0.5"
+tairitsu-macros = "^0.6"
 # Theming: hikari color palette.
 hikari-palette = "^0.6"
 # Hikari UI components (Card, CodeHighlight, Typography, etc.) — rendered via
