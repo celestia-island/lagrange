@@ -121,4 +121,9 @@ minimumReleaseAgeExclude:
   # docs build without it leaked every server-rendered surface until the
   # process died.
   - '@celestia-island/hikari@0.55.546'
+  # Same-day pickup (2026-12-06): the docs sidebar's nested group toggles
+  # now carry the depth indent (hikari#1776, shipped in 0.55.547) — the
+  # component index's three-level tree (层 → 分组 → 组件) reads as three
+  # levels instead of two.
+  - '@celestia-island/hikari@0.55.547'
   - '@celestia-island/kirino@0.13.0'
