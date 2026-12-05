@@ -120,4 +120,4 @@ minimumReleaseAgeExclude:
   # Same-day pickup (2026-12-05): the back-guard SSR fix (hikari#1756) — a
   # docs build without it leaked every server-rendered surface until the
   # process died.
-  - '@celestia-island/hikari@0.55.544'
+  - '@celestia-island/hikari@0.55.546'
