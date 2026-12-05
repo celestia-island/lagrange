@@ -93,7 +93,7 @@ function fixture(): void {
       // (copy_as_icon, 2026-12-05) — the shape those passes must find.
       + '<div class="hk-code-highlight">'
       + '<div class="hk-code-highlight-header"><div class="hk-code-highlight-label">toml</div>'
-      + '<div class="hk-code-highlight-actions"><button type="button" class="hk-icon-button hk-icon-button-28 hk-icon-button-ghost" aria-label="Copy" title="Copy"><span class="hk-icon-button-icon"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M19,21H8V7H19M19,5H8A2,2 0 0,0 8,23H19A2,2 0 0,0 21,21V7A2,2 0 0,0 19,5M16,1H4A2,2 0 0,0 2,3V17H4V3H16V1Z"/></svg></span></button></div></div>'
+      + '<div class="hk-code-highlight-actions"><button type="button" class="hk-icon-button hk-icon-button-32 hk-icon-button-ghost" aria-label="Copy" title="Copy"><span class="hk-icon-button-icon"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M19,21H8V7H19M19,5H8A2,2 0 0,0 8,23H19A2,2 0 0,0 21,21V7A2,2 0 0,0 19,5M16,1H4A2,2 0 0,0 2,3V17H4V3H16V1Z"/></svg></span></button></div></div>'
       + '<div class="hk-code-highlight-content"><pre class="hk-code-highlight-code"><code class="language-toml">rustls = 1</code></pre></div>'
       + '</div>',
   };
