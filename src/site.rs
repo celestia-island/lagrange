@@ -366,8 +366,11 @@ fn build_with_webui_policy(opts: &BuildOptions, webui_strict: bool) -> Result<()
             // else the site title for THE language landing — the page that
             // folds to the bare `index.html`, i.e. README/index at the
             // language root (`page_path_of` is the one shared fold rule; a
-            // subdirectory's guides/README.md folds to guides/index.html
-            // and stays a section index) — else the crate name.
+            // subdirectory's guides/index.md — or guides/README.md — folds
+            // to guides/index.html and stays a section index). This
+            // presupposes `rel` is language-relative, as the only caller
+            // guarantees by stripping the language directory — else the
+            // fallback would silently stop firing. — else the crate name.
             let is_landing = page_path_of(rel.to_string_lossy().as_ref()) == "index.html";
             let title = fm
                 .title
