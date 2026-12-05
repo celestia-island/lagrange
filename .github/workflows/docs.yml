@@ -10,11 +10,6 @@ on:
       # (src/comments/*.js, src/diagram.js) from its .ts sources — a change
       # there changes the bytes cargo embeds on the next `just embedded`.
       - 'tools/**'
-      # styles/layout.scss is scss!-embedded into the built binary
-      # (src/theme.rs) — it IS deployed chrome, so a styles-only change
-      # must redeploy. Omitting it is the silent-staleness class this
-      # workflow exists to catch (review round 2 of #120).
-      - 'styles/**'
       - 'packages/webui/src/**'
       - 'packages/webui/scripts/**'
       - 'packages/webui/package.json'
@@ -59,16 +54,14 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
-      # The hikari webui lane: hydration client + Node SSR renderer, then
-      # the Rust build consumes them (packages/webui/dist-docs). Without
-      # this step the site falls back to the legacy chrome lane.
+      # The hikari webui lane: hydration client + Node SSR renderer. The
+      # renderer is a build input like the docs tree itself — a build
+      # without it is not a site, so the Rust build fails hard when it is
+      # missing (it happened to hikari's docs, 2026-12-04, which shipped a
+      # fallback chrome under a green run; the fallback is since deleted).
       - run: pnpm --dir packages/webui install --no-frozen-lockfile
       - run: pnpm --dir packages/webui build:docs:all
-      # STRICT: this site's surface is the hikari shell. A lane that is
-      # skipped or fails must fail the build — the legacy chrome shipping
-      # under a green run is the silent-staleness class this workflow
-      # exists to catch (it happened to hikari's docs, 2026-12-04).
-      - run: LAGRANGE_SKIP_LIVE=1 LAGRANGE_WEBUI_STRICT=1 cargo run --release -- build --src docs --out _site
+      - run: LAGRANGE_SKIP_LIVE=1 cargo run --release -- build --src docs --out _site
       - uses: actions/upload-pages-artifact@v5
         with:
           path: _site

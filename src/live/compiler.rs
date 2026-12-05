@@ -104,9 +104,8 @@ impl LiveSettings {
 }
 
 /// A boolean environment switch: set, and not one of the explicit "off"
-/// spellings. An unset variable and `=0` both mean off. Shared with the
-/// webui lane's `LAGRANGE_WEBUI_STRICT`, so every `LAGRANGE_*` switch reads
-/// the same way.
+/// spellings. An unset variable and `=0` both mean off. Shared shape with
+/// the other `LAGRANGE_*` switches, so every one reads the same way.
 pub(crate) fn flag_is_on(name: &str) -> bool {
     std::env::var(name)
         .map(|value| flag_value_is_on(&value))
@@ -685,9 +684,9 @@ fn run_with_timeout(executable: &Path, timeout: Duration) -> Result<Output, Stri
 mod tests {
     use super::*;
 
-    // MUT:flag-off-spelling — the table `LAGRANGE_WEBUI_STRICT` and
-    // `LAGRANGE_LIVE_STRICT` both stand on. Dropping "0" from it makes
-    // `LAGRANGE_WEBUI_STRICT=0` turn strict ON, and nothing else goes red.
+    // MUT:flag-off-spelling — the table `LAGRANGE_LIVE_STRICT` stands on.
+    // Dropping "0" from it makes `LAGRANGE_LIVE_STRICT=0` turn strict ON,
+    // and nothing else goes red.
     #[test]
     fn a_switch_is_off_unless_set_to_something_other_than_an_off_spelling() {
         for off in ["", "0", "false", "FALSE", " 0 ", "False\t"] {

@@ -274,7 +274,7 @@ enum ImageScheme {
 }
 
 impl ImageScheme {
-    /// The class `styles/layout.scss` hides in the opposite scheme.
+    /// The class `docsContent.scss` hides in the opposite scheme.
     fn class(self) -> &'static str {
         match self {
             ImageScheme::Light => "lg-img-only-light",
@@ -297,9 +297,10 @@ impl ImageScheme {
 ///
 /// The fragment is stripped from the emitted `src` — left on, the browser
 /// would request the file with a bogus fragment appended — and the rendered
-/// `<img>` carries the matching `.lg-img-only-*` class, which the layout
-/// stylesheet hides under the opposite `prefers-color-scheme`. A markdown
-/// image without the tag keeps the plain hikari `Image` and shows in both
+/// `<img>` carries the matching `.lg-img-only-*` class, which the body
+/// stylesheet (`docsContent.scss`) hides under the opposite
+/// `prefers-color-scheme`. A markdown image without the tag keeps the plain
+/// hikari `Image` and shows in both
 /// schemes, so existing documentation is unaffected.
 fn split_image_theme_fragment(url: &str) -> (&str, Option<ImageScheme>) {
     const SUFFIXES: [(&str, ImageScheme); 4] = [
@@ -348,8 +349,7 @@ fn copy_button() -> VNode {
 /// (the Rust SSR form of Vue `HkTabs variant="segmented"` — same sheet, same
 /// pre-measurement DOM, no second hand-written pill for the boot pass to swap
 /// away). Each trigger carries its `data-pane` hook: the webui hydration
-/// re-parents the panes and keys off it, and the legacy lane's delegated
-/// runtime clicks it.
+/// re-parents the panes and keys off it.
 fn pane_switch() -> VNode {
     SegmentedTabs(SegmentedTabsProps {
         items: vec![
@@ -405,8 +405,8 @@ const HIDDEN: &str = "display:none";
 ///
 /// The card's state IS its attributes: `data-live-active` names the language
 /// on show, `data-view` the pane. Every pane's inline `style` agrees with them
-/// as shipped, so the page is correct before any script runs, and the legacy
-/// lane's runtime / the webui shell only has to keep them in step.
+/// as shipped, so the page is correct before any script runs, and the webui
+/// shell only has to keep them in step.
 ///
 /// `<!--lg-live-tsx:<key>-->` is the anchor the docs shell's SSR step
 /// replaces with the rendered component; `pre.lg-live-raw` carries each
@@ -415,7 +415,7 @@ const HIDDEN: &str = "display:none";
 ///
 /// The captions (`Preview` / `Source` / `Copy code`) and the two notes are
 /// ENGLISH on purpose: the build has no locale and they are the no-JS
-/// fallback. Both lanes re-label the chrome on the client from their own i18n
+/// fallback. The shell re-labels the chrome on the client from its i18n
 /// table (see `render_diagram_block`); the language names `TSX` / `Rust` are
 /// never translated.
 fn render_live_card(demo: live::Demo, live_html: &LiveHtml) -> VNode {
@@ -601,14 +601,11 @@ fn pre_text(source: &str) -> String {
 ///
 /// The toggle captions (`Preview`/`Source`) and the copy button's
 /// `aria-label`/`title` (`Copy code`) are hard-coded ENGLISH on purpose: the
-/// build has no locale at this point and they are the no-JS fallback. Both
-/// lanes re-label them on the client from their own i18n table — the legacy
-/// lane's inline runtime (the toggle in `src/diagram.ts`, the copy label in
-/// `src/site.rs`'s `rL()`, both through `lgUI.t`) and the webui lane's boot
-/// pass (`localizeStaticChrome`:
-/// packages/webui/src/docsShell/docsMain.ts, keys
+/// build has no locale at this point and they are the no-JS fallback. The
+/// shell re-labels them on the client from its i18n table
+/// (`localizeStaticChrome` in packages/webui/src/docsShell/docsMain.ts, keys
 /// `lagrange::docs.preview|source|copyCode`). Adding a language here instead
-/// would fork the wording in three places.
+/// would fork the wording in two places.
 fn render_diagram_block(kind: DiagramKind, source: &str) -> VNode {
     let lang = kind.source_lang();
     let highlighted = highlight::highlight(source, lang);

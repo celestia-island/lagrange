@@ -131,10 +131,8 @@ fn deploy_triggers() -> Vec<String> {
 }
 
 /// Every input whose change alters the deployed bytes, with the reason it
-/// cannot be dropped. `styles/**` is compiled INTO the binary
-/// (`tairitsu_macros::scss!` in src/theme.rs) and is what the LEGACY lane
-/// inlines; the workspace file decides which hikari resolves for the SSR
-/// renderer; the vite config owns the output shape and the
+/// cannot be dropped. The workspace file decides which hikari resolves for
+/// the SSR renderer; the vite config owns the output shape and the
 /// `/assets/docs/` base; `LICENSE` is copied into the output by
 /// `copy_root_assets`.
 ///
@@ -153,10 +151,6 @@ const REQUIRED: &[(&str, &str)] = &[
     (
         "tools/**",
         "the compiler that emits the embedded runtime .js from its .ts sources",
-    ),
-    (
-        "styles/**",
-        "scss!-embedded chrome (legacy lane inlines it)",
     ),
     (
         "packages/webui/src/**",
@@ -256,16 +250,15 @@ fn the_parser_reads_only_the_push_event() {
     );
 }
 
-/// The build step REQUIRES its webui lane. This site's surface is the
-/// hikari shell: a lane that is skipped or fails must fail the build, not
-/// ship the legacy chrome under a green run (hikari's docs did, 2026-12-04).
-/// The switch is read by the engine (`webui_lane::strict_requested`) and its
-/// verdict is tested there; this gate pins the one place that sets it, which
-/// no Rust test can see.
-/// MUT: strict-switch-dropped — deleting `LAGRANGE_WEBUI_STRICT=1` from the
-/// build step's command turns this red and nothing else in the tree.
+/// The build step must NOT carry `LAGRANGE_WEBUI_STRICT=1`: the switch
+/// is gone — the hikari shell lane is the ONLY surface and a skipped or
+/// failing renderer fails the build by construction (`webui_lane::run`
+/// returns an error; there is no fallback to opt out of). A stale env on
+/// the step would advertise a fallback posture that no longer exists.
+/// MUT: strict-switch-resurrected — re-adding the env to the build step's
+/// command turns this red.
 #[test]
-fn the_site_build_step_requires_its_webui_lane() {
+fn the_site_build_step_carries_no_dead_lane_switch() {
     let doc = workflow();
     let steps = doc
         .get("jobs")
@@ -280,7 +273,7 @@ fn the_site_build_step_requires_its_webui_lane() {
         .find(|run| run.contains("cargo run --release -- build"))
         .expect("one step must run the site build");
     assert!(
-        command.contains("LAGRANGE_WEBUI_STRICT=1"),
-        "the build must fail when its webui lane does not run; got: {command}"
+        !command.contains("LAGRANGE_WEBUI_STRICT"),
+        "the lane switch is gone; a build cannot require what has no fallback: {command}"
     );
 }

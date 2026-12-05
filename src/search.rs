@@ -174,7 +174,7 @@ pub fn write_index(out: &Path, docs: &[SearchDoc], base: &str) -> anyhow::Result
         }
         // First chunk's head — the no-query landing view, in FLAT text (the
         // markdown previews are for match-centred windows; this cut has
-        // always been prose and the legacy lane still renders it as text).
+        // always been prose and the shell renders it as text).
         let snippet = doc
             .chunks
             .first()
@@ -1066,12 +1066,6 @@ mod tests {
         assert_eq!(shard_for("lagrange"), 12);
         assert_eq!(shard_for("dir"), 4);
         assert_eq!(shard_for("anchor"), 1);
-        // Charged against the JS half: it must be charCodeAt(0) % 16.
-        let js = include_str!("site.rs");
-        assert!(
-            js.contains("charCodeAt(0)%16") || js.contains("charCodeAt(0) % 16"),
-            "the embedded JS must shard on the FIRST character modulo 16"
-        );
         // Every shard index a real token can produce stays in range.
         for probe in ["a", "z", "9", "_", "运"] {
             assert!(shard_for(probe) < SHARD_COUNT);
@@ -1842,12 +1836,9 @@ mod tests {
 
     #[test]
     fn shard_count_is_literally_sixteen_because_the_frontend_hardcodes_it() {
-        assert_eq!(SHARD_COUNT, 16, "src/site.rs JS computes `% 16`");
-        let js = include_str!("site.rs");
-        assert!(
-            js.contains("%16") || js.contains("% 16"),
-            "the embedded search JS must agree with SHARD_COUNT"
-        );
+        // The shell's search box (`docsShell/search.ts`) computes
+        // `charCodeAt(0) % SHARD_COUNT` — this constant is its backend half.
+        assert_eq!(SHARD_COUNT, 16);
     }
 
     /// Review round 3 (B-S2): a posting is `[doc_id, chunk_idx]` in that

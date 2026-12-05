@@ -16,6 +16,59 @@ use serde_json::{json, Value};
 
 /// Spawn the dev server with `--mcp` over a fresh tree.
 fn spawn_dev(tree: &std::path::Path) -> Child {
+    // A FAKE shell renderer: the e2e's subject is the MCP surface (which
+    // reads build_status.json + docs-manifest.json), not the rendered
+    // pages, so the fixture renderer writes one stub page per (page,
+    // language) — the same contract the real `ssr-docs.js` fulfils — and
+    // the crate stays hermetic (no pnpm build needed to run this test).
+    let renderer = tree.join("renderer");
+    let ssr = renderer.join("dist-docs/ssr");
+    std::fs::create_dir_all(&ssr).unwrap();
+    std::fs::write(
+        ssr.join("ssr-docs.js"),
+        r#"const fs = require("node:fs"), path = require("node:path");
+const args = process.argv.slice(2);
+const get = (n) => args[args.indexOf("--" + n) + 1];
+const manifest = JSON.parse(fs.readFileSync(get("manifest"), "utf8"));
+const out = get("out");
+const base = manifest.site.base || "";
+const defaultLang = manifest.site.default_lang || manifest.site.defaultLang || "en";
+// Real contract: flat paths (page paths AND redirect `from`s) become
+// language-negotiated `location.replace` stubs; the per-language pages are
+// the real documents. The stub lands on the reader's language when the
+// page exists there, else the default language's page.
+const stub = (langs, target) => `<!doctype html><html><head><meta charset="utf-8">
+<script>var m=${JSON.stringify(Object.fromEntries(langs))};
+location.replace(m[navigator.language]||${JSON.stringify(target)});</script></head></html>`;
+const pageLangs = (p) => Object.keys(p.langs).map((l) => [l, `${base}/${l}/${p.path}`]);
+for (const page of manifest.pages) {
+  const langs = pageLangs(page);
+  const def = `${base}/${defaultLang}/${page.path}`;
+  for (const [lang, v] of Object.entries(page.langs)) {
+    const file = path.join(out, lang, page.path);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(
+      file,
+      `<!doctype html><html lang="${lang}"><title>${v.title}</title><script id="lagrange-page-data">{}</script></html>`,
+    );
+  }
+  fs.mkdirSync(path.dirname(path.join(out, page.path)), { recursive: true });
+  fs.writeFileSync(path.join(out, page.path), stub(langs, def));
+}
+for (const r of manifest.redirects || []) {
+  const t = r.to.replace(/#.*/, "");
+  const owner = manifest.pages.find((p) => p.path === t);
+  const langs = owner ? pageLangs(owner) : [];
+  const def = owner ? `${base}/${defaultLang}/${t}` : `${base}/${defaultLang}/`;
+  fs.mkdirSync(path.dirname(path.join(out, r.from)), { recursive: true });
+  fs.writeFileSync(path.join(out, r.from), stub(langs, def));
+}
+fs.mkdirSync(path.join(out, "assets", "docs"), { recursive: true });
+fs.writeFileSync(path.join(out, "assets", "docs", "docsMain-e2e.js"), "// fake hydration bundle");
+process.exit(0);
+"#,
+    )
+    .unwrap();
     let bin = env!("CARGO_BIN_EXE_lagrange");
     Command::new(bin)
         .args([
@@ -29,6 +82,7 @@ fn spawn_dev(tree: &std::path::Path) -> Child {
             "--mcp",
         ])
         .env("LAGRANGE_SKIP_LIVE", "1")
+        .env("LAGRANGE_WEBUI_DIR", &renderer)
         .env("RUST_LOG", "lagrange_library=info")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -292,15 +346,6 @@ fn dev_mcp_full_chain_search_fetch_write_trigger_status() {
     let status = dev.call_tool("docs.status", json!({}));
     assert_eq!(status["result"]["isError"], false, "raw: {status}");
     assert_eq!(status["result"]["structuredContent"]["build"]["ok"], true);
-    // The lane must be OBSERVABLE through MCP too (round 10): the
-    // silent-fallback signal one layer up from build_status.json.
-    let lane = status["result"]["structuredContent"]["build"]["lane"]
-        .as_str()
-        .unwrap_or("");
-    assert!(
-        lane == "webui" || lane == "legacy",
-        "lane must be reported, got {lane:?}"
-    );
     // Per-language URL scheme: the flat root becomes a language-negotiation
     // stub BY DESIGN, and each language's landing page is the real page —
     // pin both so the collision can never silently flip (round 10 S2).

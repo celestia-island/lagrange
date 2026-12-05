@@ -70,11 +70,9 @@ Entries whose page is missing in one language link to the default language's
 page. On sites with a long sidebar, `[layout] sidebar_expand = "auto"` opens
 only the chain of groups holding the current page (`all`, the default, keeps
 every group open); `[[redirects]]` in `lagrange.toml` (`from` / `to`,
-language-relative paths) emits redirect stubs for moved pages: this crate
-writes a meta-refresh
-jump page on the legacy lane and carries the table in the manifest; the webui
-lane's SSR step (the hikari shell) turns that table into language-negotiated
-stubs. A table whose target is neither a page nor another redirect, or that
+language-relative paths) emit language-negotiated redirect stubs for moved
+pages: this crate resolves and validates the table into the manifest, and
+the SSR step (the hikari shell) writes the stubs. A table whose target is neither a page nor another redirect, or that
 leads back into itself, fails the build.
 
 ## Directory layout

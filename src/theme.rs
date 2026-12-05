@@ -1,23 +1,8 @@
-//! Layout CSS — compiled from SCSS at build time via `tairitsu_macros::scss!`.
-//! Source: `styles/layout.scss` (SCSS).
-
-use crate::config::ThemeConfig;
-
-pub fn build_css(theme: &ThemeConfig) -> String {
-    fn compile_scss() -> (
-        &'static str,
-        std::collections::HashMap<&'static str, &'static str>,
-    ) {
-        tairitsu_macros::scss! {
-            file: "styles/layout.scss",
-            no_hash
-        }
-    }
-    let core = compile_scss().0;
-    let components = hikari_component_css();
-    let overrides = theme_overrides(theme);
-    format!("{HIKARI_VARS}\n{core}\n{components}\n{overrides}")
-}
+//! The docs shell's component stylesheet — `--hi-*` tokens bridged onto
+//! hikari's own, plus the sheets for the component classes lagrange's
+//! rendered body HTML carries. The SCSS lives in the webui package
+//! (`packages/webui/src/docsShell/*.scss`, vite-packed); what this module
+//! adds is the token bridge and the sheet assembly.
 
 /// CSS for the hikari component markup lagrange emits (Tag, Link, Badge,
 /// Divider, the hi-code-highlight scaffolding, ...). tairitsu SSR does not
@@ -28,11 +13,11 @@ pub fn build_css(theme: &ThemeConfig) -> String {
 /// Output is sorted by component name so builds are reproducible.
 /// The COMPONENT sheets the webui lane actually emits markup for.
 ///
-/// Narrower than [`hikari_component_css`]'s `register_available()` set on
-/// purpose: that one also pulls the card / drawer / modal / table sheets
-/// (the legacy site's page chrome), which the hikari lane neither emits
-/// nor needs — 270KB of dead rules. The classes below are the ones the
-/// renderer's body HTML carries (tags, links, code-highlight scaffolding).
+/// Narrower than the library's `register_available()` set on purpose:
+/// that one also pulls the card / drawer / modal / table sheets (a full
+/// console's page chrome), which the docs shell neither emits nor needs —
+/// 270KB of dead rules. The classes below are the ones the renderer's
+/// body HTML carries (tags, links, code-highlight scaffolding).
 fn webui_component_css() -> String {
     use hikari_components::styled::StyleRegistry;
     use hikari_components::StyledComponent as _;
@@ -62,74 +47,14 @@ fn webui_component_css() -> String {
     css
 }
 
-fn hikari_component_css() -> String {
-    use hikari_components::styled::StyleRegistry;
-    use hikari_components::StyledComponent as _;
-
-    let mut registry = StyleRegistry::default();
-    registry.register_available();
-    hikari_components::basic::link::LinkComponent::register(&mut registry);
-    hikari_components::production::code_highlight::CodeHighlightComponent::register(&mut registry);
-    // The diagram cards' copy control carries the family's ghost IconButton
-    // classes (`hk-icon-button*`) — its sheet must ship or the button is an
-    // unstyled default box again.
-    hikari_components::basic::icon_button::IconButtonComponent::register(&mut registry);
-    hikari_components::feedback::spinner::SpinnerComponent::register(&mut registry);
-    hikari_components::navigation::segmented_tabs::SegmentedTabsComponent::register(&mut registry);
-    // The layout group is NOT covered by register_available — but the site
-    // top bar renders hikari's header grammar (.hk-header*), so its sheet
-    // must ship too.
-    hikari_components::layout::HeaderComponent::register(&mut registry);
-
-    let all = registry.get_all();
-    let mut names: Vec<&'static str> = all.keys().copied().collect();
-    names.sort_unstable();
-    let css = names.iter().map(|n| all[n]).collect::<Vec<_>>().join("\n");
-
-    css
-}
-const HIKARI_VARS: &str = r#":root {
---hi-radius-sm: 4px; --hi-radius-md: 8px; --hi-radius-lg: 12px; --hi-radius-full: 9999px;
---hi-blur-sm: 8px; --hi-blur-md: 16px;
---hi-ease-out-expo: cubic-bezier(.16, 1, .3, 1);
---hi-shadow-panel: 0 2px 12px rgba(0, 0, 0, .06);
---hi-shadow-elevated: 0 4px 20px rgba(0, 0, 0, .08);
---hi-shadow-focus: 0 0 0 3px rgba(58, 110, 165, .12);
---hi-z-modal: 1000; --hi-z-toast: 9999; --hi-z-tooltip: 10000;
---hi-scroll-size: 8px; --hi-scroll-thumb: 4px;
-/* hikari component color tokens, mapped onto lagrange's palette so hi-*
-   markup (code blocks, alerts, tags, ...) renders on-palette even though
-   hikari-theme's own stylesheet is not shipped. The component CSS also
-   carries fallbacks, but they are light-scheme only. */
---hi-color-primary: var(--accent);
---hi-color-primary-glow: color-mix(in srgb, var(--accent) 35%, transparent);
---hi-color-bg-container: var(--code-bg);
---hi-color-bg-elevated: var(--bg-subtle);
---hi-color-border: var(--border);
---hi-surface: var(--bg-subtle);
---hi-border: var(--border);
---hi-color-text-primary: var(--fg);
---hi-color-text-secondary: var(--fg-sec);
---hi-color-text-tertiary: var(--fg-sec);
---hi-color-info: var(--accent);
---hi-color-success: #3fb950;
---hi-color-warning: #d29922;
---hi-color-danger: #f85149;
-}
-.hi-glass { background: var(--bg-subtle); backdrop-filter: blur(16px); }
-.hi-glass-panel { background: var(--bg-subtle); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--hi-shadow-panel); }
-.hi-scroll-container { overflow: auto; scrollbar-width: none; }
-"#;
-
 /// The bridge the **hikari webui lane** needs, and only that.
 ///
-/// The legacy sheet ([`build_css`]) is a whole-page stylesheet: its
-/// `:root`, `body` and `.content` rules fight a real hikari shell when
-/// both are loaded (PR #119 round 6, measured in Chrome: the shell sized
-/// to content and light mode went illegible). This emits the component
-/// half alone — `--hi-*` mapped onto **hikari's own** tokens (so `hi-*`
-/// markup follows the live theme instead of a second palette) plus the
-/// component sheets for the classes lagrange's renderer emits.
+/// A whole-page stylesheet's `:root`, `body` and `.content` rules fight
+/// a real hikari shell when both are loaded (PR #119 round 6, measured in
+/// Chrome: the shell sized to content and light mode went illegible) — so
+/// this is the component half alone: `--hi-*` mapped onto **hikari's own**
+/// tokens (so `hi-*` markup follows the live theme instead of a second
+/// palette) plus the sheets for the classes lagrange's renderer emits.
 pub fn build_webui_css() -> String {
     format!("{WEBUI_HIKARI_VARS}\n{}", webui_component_css())
 }
@@ -160,32 +85,6 @@ const WEBUI_HIKARI_VARS: &str = r#":root {
 .hi-scroll-container { overflow: auto; scrollbar-width: none; }
 "#;
 
-fn theme_overrides(theme: &ThemeConfig) -> String {
-    let mut s = String::new();
-    if let Some(v) = &theme.accent {
-        s.push_str(&format!(":root{{--accent:{v}}}\n"));
-    }
-    if let Some(v) = &theme.bg {
-        s.push_str(&format!(":root{{--bg:{v}}}\n"));
-    }
-    if let Some(v) = &theme.bg_subtle {
-        s.push_str(&format!(":root{{--bg-subtle:{v}}}\n"));
-    }
-    if let Some(v) = &theme.fg {
-        s.push_str(&format!(":root{{--fg:{v}}}\n"));
-    }
-    if let Some(v) = &theme.fg_sec {
-        s.push_str(&format!(":root{{--fg-sec:{v}}}\n"));
-    }
-    if let Some(v) = &theme.code_bg {
-        s.push_str(&format!(":root{{--code-bg:{v}}}\n"));
-    }
-    if let Some(v) = &theme.border {
-        s.push_str(&format!(":root{{--border:{v}}}\n"));
-    }
-    s
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -199,10 +98,8 @@ mod tests {
     /// that component unstyled — the assertions below never pass then.
     #[test]
     fn sheets_carry_the_component_rules_they_render() {
-        for (label, css) in [
-            ("legacy", build_css(&ThemeConfig::default())),
-            ("webui", build_webui_css()),
-        ] {
+        let css = build_webui_css();
+        {
             for needle in [
                 ".hk-code-highlight-code",
                 ".hk-code-highlight-content",
@@ -213,18 +110,18 @@ mod tests {
             ] {
                 assert!(
                     css.contains(needle),
-                    "{label} sheet is missing {needle} (a component is unregistered)"
+                    "sheet is missing {needle} (a component is unregistered)"
                 );
             }
             assert!(
                 !css.contains(".hi-code-highlight-content {"),
-                "{label} sheet still emits the retired hi- alias"
+                "sheet still emits the retired hi- alias"
             );
         }
     }
 
-    /// The webui lane's sheet is the COMPONENT half only — the legacy
-    /// page stylesheet's global rules must never ride along (round 6's S1).
+    /// The shell's sheet is the COMPONENT half only — a whole-page
+    /// stylesheet's global rules must never ride along (round 6's S1).
     #[test]
     fn webui_sheet_is_component_scoped_only() {
         let css = build_webui_css();
@@ -237,11 +134,11 @@ mod tests {
             css.contains(".hk-code-highlight-code"),
             "the component rule is present"
         );
-        assert!(!css.contains(".lg-topbar"), "no legacy page chrome");
+        assert!(!css.contains(".lg-topbar"), "no whole-page chrome rules");
         assert!(!css.contains("body {"), "no page-global rules");
         assert!(
             !css.contains(".content {"),
-            "no legacy content column rules"
+            "no whole-page content column rules"
         );
     }
 
@@ -250,23 +147,12 @@ mod tests {
     /// navigation: Chromium 126+/Safari 18.2+ keep the old page alive while
     /// the new one renders and cross-fade, killing the white flash) and the
     /// reduced-motion opt-out (the default cross-fade is still motion).
-    /// The two lanes ship STYLESHEETS DIFFERENTLY: the legacy sheet is
-    /// compiled here (build_css), the webui shell's is vite-packed from
-    /// packages/webui/src/docsShell/docsShell.scss — so the second leg reads
-    /// that source file (a presence pin; the browser behavior itself is
-    /// verified live on the deployed sites).
+    /// The shell's stylesheet is vite-packed from
+    /// packages/webui/src/docsShell/docsShell.scss — this leg reads that
+    /// source file (a presence pin; the browser behavior itself is verified
+    /// live on the deployed sites).
     #[test]
-    fn both_lanes_carry_the_view_transition_opt_in() {
-        let legacy = build_css(&ThemeConfig::default());
-        assert!(
-            legacy.contains("@view-transition") && legacy.contains("navigation: auto"),
-            "legacy sheet lost the @view-transition opt-in"
-        );
-        assert!(
-            legacy.contains("::view-transition-group(*)"),
-            "legacy sheet lost the reduced-motion opt-out"
-        );
-
+    fn the_shell_sheet_carries_the_view_transition_opt_in() {
         let scss = std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/packages/webui/src/docsShell/docsShell.scss"
