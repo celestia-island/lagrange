@@ -360,11 +360,25 @@ fn build_with_webui_policy(opts: &BuildOptions, webui_strict: bool) -> Result<()
             let body_raw = render::render_to_html_with_live(&blocks, &live_html);
             // The TSX bodies this page mounts, for the docs shell's build.
             let page_demos = page_tsx_keys(&blocks);
-            // Title: explicit frontmatter wins, else first heading, else default.
+            // Title: explicit frontmatter wins, else the first LEVEL-1
+            // heading (an `<h1 align="center">…</h1>` lands in an HTML
+            // block, so the first markdown heading may be an unrelated h2),
+            // else the site title for a language landing (README/index IS
+            // the site entry), else the crate name.
+            let is_landing = md_path
+                .file_name()
+                .is_some_and(|f| f == "README.md" || f == "index.md");
             let title = fm
                 .title
                 .clone()
                 .or_else(|| first_heading(&blocks))
+                .or_else(|| {
+                    if is_landing {
+                        config.site.title.clone()
+                    } else {
+                        None
+                    }
+                })
                 .unwrap_or_else(|| "Lagrange".to_string());
 
             // Compute output page path (README/index → index.html).
@@ -1661,9 +1675,14 @@ fn page_tsx_keys(blocks: &[markdown::SpannedBlock]) -> Vec<String> {
     keys
 }
 
+/// The first LEVEL-1 markdown heading, or `None`. A heading of any other
+/// level is not a page title: the devtools landing keeps its h1 inside a
+/// centered HTML block, and taking any level would name the page after the
+/// first h2 below it (the "Quick start" landing-title bug). Mirrors the
+/// `level: 1` filter the knowledge.json collector already applies.
 fn first_heading(blocks: &[markdown::SpannedBlock]) -> Option<String> {
     for b in blocks {
-        if let markdown::Block::Heading { text, .. } = &b.block {
+        if let markdown::Block::Heading { level: 1, text } = &b.block {
             return Some(collect_text(text));
         }
     }
@@ -2529,6 +2548,101 @@ mod tests {
         assert_eq!(ja_leaves[0]["href"], "quickstart.html");
         // Both languages export the same post-fallback tree.
         assert_eq!(json["navs"]["en"], json["navs"]["ja"]);
+    }
+
+    /// The title fallback used to take the first heading of ANY level, so a
+    /// README whose h1 lives inside a centered HTML block (the fleet's
+    /// landing house style) fell through to its first markdown heading —
+    /// an unrelated h2. Only a level-1 markdown heading may name a page;
+    /// an `<h1 align="center">…</h1>` parses as [`markdown::Block::Html`]
+    /// and must not leak the h2 into the title either.
+    #[test]
+    fn first_heading_accepts_only_a_level_1_markdown_heading() {
+        let h2_only = markdown::parse_doc("## Quick start\n\nbody\n");
+        assert_eq!(
+            first_heading(&h2_only),
+            None,
+            "an h2 is not a page title — the old any-level fallback picked it"
+        );
+        let h1_first = markdown::parse_doc("# Real title\n\n## Sub\n\nbody\n");
+        assert_eq!(first_heading(&h1_first), Some("Real title".to_string()));
+    }
+
+    /// The devtools language landing (`en/README.md` → `index.html`) opens
+    /// with `<h1 align="center">Celestia Devtools</h1>` inside an HTML block
+    /// and carries no frontmatter title, so the first markdown heading in
+    /// the file is its own `## Quick start` h2 — the landing's manifest
+    /// title used to become "Quick start" and the docs shell rendered
+    /// `<title>Quick start · Celestia Devtools</title>`
+    /// (dev.docs.celestia.world/en/, 2026-12-05). An index page IS the site
+    /// entry: with no frontmatter title and no markdown h1 it must take the
+    /// site title, while deep pages keep their own titles.
+    #[test]
+    fn html_embedded_h1_landing_gets_the_site_title_not_the_first_summary_child() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        let out = dir.path().join("out");
+        std::fs::create_dir_all(src.join("en").join("getting-started")).unwrap();
+        std::fs::write(
+            src.join("lagrange.toml"),
+            "[site]\ntitle = \"My Site\"\n[languages]\ndefault = \"en\"\norder = [\"en\"]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            src.join("en").join("SUMMARY.md"),
+            "# Summary\n\n[Home](./README.md)\n\n# Getting started\n\n\
+             - [Quick start](./getting-started/quick-start.md)\n",
+        )
+        .unwrap();
+        // The landing's exact shape: centered HTML h1, no markdown h1, and
+        // an h2 further down — plus a SUMMARY whose first section child is
+        // also called "Quick start", so a nav-derived title would fail here
+        // too.
+        std::fs::write(
+            src.join("en").join("README.md"),
+            "<p align=\"center\"><img src=\"logo.webp\" alt=\"logo\" width=\"120\" /></p>\n\n\
+             <h1 align=\"center\">My Site</h1>\n\n\
+             intro\n\n\
+             ## Quick start\n\n\
+             body\n",
+        )
+        .unwrap();
+        std::fs::write(
+            src.join("en")
+                .join("getting-started")
+                .join("quick-start.md"),
+            "# Quick start\n\nbody\n",
+        )
+        .unwrap();
+
+        build(&BuildOptions {
+            src: src.clone(),
+            out: out.clone(),
+            site_url: None,
+            default_lang: Some("en".to_string()),
+        })
+        .expect("build");
+
+        let raw = std::fs::read_to_string(out.join("docs-manifest.json")).expect("manifest");
+        let json: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let pages = json["pages"].as_array().expect("pages");
+        let page_title = |path: &str| -> String {
+            pages
+                .iter()
+                .find(|p| p["path"] == path)
+                .map(|p| p["langs"]["en"]["title"].as_str().unwrap().to_string())
+                .unwrap_or_else(|| panic!("no manifest page {path}: {raw}"))
+        };
+        assert_eq!(
+            page_title("index.html"),
+            "My Site",
+            "the landing takes the site title, never its stray h2 or the first SUMMARY child: {raw}"
+        );
+        assert_eq!(
+            page_title("getting-started/quick-start.html"),
+            "Quick start",
+            "deep pages keep their own titles: {raw}"
+        );
     }
 
     /// The process cwd is shared by every test in this binary: two tests
