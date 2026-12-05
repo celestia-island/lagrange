@@ -1,7 +1,7 @@
 // Docs-site SSR renderer — the build-time half of the hikari docs lane.
 //
-// `lagrange build` (Rust) walks the docs tree, writes the legacy lane,
-// and emits `docs-manifest.json`. This script (bundled to
+// `lagrange build` (Rust) walks the docs tree and emits
+// `docs-manifest.json`. This script (bundled to
 // dist-docs/ssr/ssr-docs.js by `vite build --ssr`) then:
 //
 //   1. reads the manifest (site meta, per-language navs, pages with
@@ -11,7 +11,7 @@
 //      the page exists in → `<out>/<lang>/<path>.html` (per-language
 //      URLs: SEO, caching and stable citations) — after rendering each
 //      page's TSX examples into their stages (SPEC §3.2);
-//   3. replaces each legacy flat page with a redirect stub (JS
+//   3. replaces each flat page path with a redirect stub (JS
 //      language-negotiated, meta-refresh + canonical fallback to the
 //      default language) so every pre-existing URL keeps resolving, and
 //      writes the same stub for every CONFIGURED redirect (SPEC §2.5);
@@ -31,8 +31,8 @@
 // calls `requestAnimationFrame`, …) is not a failure: its stage keeps the
 // no-JS fallback in BOTH modes and the client mounts it; the run reports
 // each such example once, at the end. The Rust caller treats a non-zero
-// exit as "webui lane failed" and keeps the legacy chrome — which is why
-// a lane that must ship runs under `LAGRANGE_WEBUI_STRICT` on that side.
+// exit as a BUILD FAILURE (the renderer is a build input; nothing is
+// published from a failed run).
 //
 // WASM is never evaluated here: hikari's guest components are lazy, and in
 // the browser they load a frame after the first render. The SSR bundle
@@ -226,7 +226,7 @@ async function main(): Promise<void> {
       result.rendered = demosRendered;
     }
 
-    // The legacy flat page becomes a language-negotiated redirect stub.
+    // The flat page path becomes a language-negotiated redirect stub.
     const langUrls = buildRedirectTargets(manifest, page.path);
     await mkdir(dirname(join(args.out, page.path)), { recursive: true });
     await writeFile(join(args.out, page.path), redirectStub({
@@ -287,8 +287,8 @@ main().then(
   () => finish(0),
   (err: unknown) => {
     // A strict failure is a build failure: say which example, on which
-    // page, and stop — the Rust caller keeps the legacy chrome for the
-    // whole site, or fails itself under LAGRANGE_WEBUI_STRICT.
+    // page, and stop — the Rust caller fails the build; nothing is
+    // published from a failed run.
     console.error(err instanceof Error ? err.message : String(err));
     finish(1);
   },

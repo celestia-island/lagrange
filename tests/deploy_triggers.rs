@@ -131,10 +131,8 @@ fn deploy_triggers() -> Vec<String> {
 }
 
 /// Every input whose change alters the deployed bytes, with the reason it
-/// cannot be dropped. `styles/**` is compiled INTO the binary
-/// (`tairitsu_macros::scss!` in src/theme.rs) and is what the LEGACY lane
-/// inlines; the workspace file decides which hikari resolves for the SSR
-/// renderer; the vite config owns the output shape and the
+/// cannot be dropped. The workspace file decides which hikari resolves for
+/// the SSR renderer; the vite config owns the output shape and the
 /// `/assets/docs/` base; `LICENSE` is copied into the output by
 /// `copy_root_assets`.
 ///

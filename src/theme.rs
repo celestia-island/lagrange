@@ -1,7 +1,8 @@
 //! The docs shell's component stylesheet — `--hi-*` tokens bridged onto
 //! hikari's own, plus the sheets for the component classes lagrange's
-//! rendered body HTML carries. Compiled from SCSS at build time via
-//! `tairitsu_macros::scss!`.
+//! rendered body HTML carries. The SCSS lives in the webui package
+//! (`packages/webui/src/docsShell/*.scss`, vite-packed); what this module
+//! adds is the token bridge and the sheet assembly.
 
 /// CSS for the hikari component markup lagrange emits (Tag, Link, Badge,
 /// Divider, the hi-code-highlight scaffolding, ...). tairitsu SSR does not
@@ -133,11 +134,11 @@ mod tests {
             css.contains(".hk-code-highlight-code"),
             "the component rule is present"
         );
-        assert!(!css.contains(".lg-topbar"), "no legacy page chrome");
+        assert!(!css.contains(".lg-topbar"), "no whole-page chrome rules");
         assert!(!css.contains("body {"), "no page-global rules");
         assert!(
             !css.contains(".content {"),
-            "no legacy content column rules"
+            "no whole-page content column rules"
         );
     }
 

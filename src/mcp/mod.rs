@@ -303,7 +303,12 @@ mod tool_tests {
             site_url: None,
             default_lang: Some("en".to_string()),
         };
-        crate::site::tests::build_with_fake_renderer(&opts).expect("fixture build ok");
+        // The renderer guard is leaked deliberately: `ops::trigger` rebuilds
+        // through `LAGRANGE_WEBUI_DIR` for as long as this McpState lives,
+        // and the fixture script is manifest-driven (any caller's dir works).
+        let (_renderer_guard, built) = crate::site::tests::build_with_fake_renderer(&opts);
+        std::mem::forget(_renderer_guard);
+        built.expect("fixture build ok");
         let state = McpState {
             activity: Some(Arc::new(crate::mcp::activity::ActivityLog::default())),
             src,
@@ -316,6 +321,10 @@ mod tool_tests {
     }
 
     fn call(state: &McpState, name: &str, args: Value) -> Value {
+        // build.trigger / docs.write rebuild the site, which reads
+        // LAGRANGE_WEBUI_DIR — serialized against the site tests'
+        // env-mutation windows (see site::tests::test_env_lock).
+        let _env_guard = crate::site::tests::test_env_lock();
         tools::call(state, &json!({"name": name, "arguments": args})).unwrap()
     }
 

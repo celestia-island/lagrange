@@ -17,9 +17,6 @@ pub struct Config {
     /// Layout configuration (sidebar, header, hero page defaults).
     #[serde(default)]
     pub layout: LayoutConfig,
-    /// Theme customisation (colour overrides for code blocks, etc.).
-    #[serde(default)]
-    pub theme: ThemeConfig,
     /// Legacy live-preview setting (`[live]` in `lagrange.toml`). Nothing
     /// reads it any more — a `hikari tsx` demo is mounted by the docs shell,
     /// not loaded from a preview server — but it stays parsed so an older
@@ -142,36 +139,6 @@ impl LayoutConfig {
     }
 }
 
-/// Theme colour overrides (`[theme]` in `lagrange.toml`).
-#[derive(Deserialize, Default)]
-pub struct ThemeConfig {
-    /// Primary accent colour (links, active nav, etc.). CSS colour value.
-    pub accent: Option<String>,
-    /// Page background colour.
-    pub bg: Option<String>,
-    /// Subtle background (sidebar, code blocks).
-    pub bg_subtle: Option<String>,
-    /// Foreground / text colour.
-    pub fg: Option<String>,
-    /// Secondary foreground (muted text).
-    pub fg_sec: Option<String>,
-    /// Code block background.
-    pub code_bg: Option<String>,
-    /// Border colour.
-    pub border: Option<String>,
-}
-
-/// One top-bar menu entry (a `[[site.menu]]` row in lagrange.toml).
-#[derive(Deserialize)]
-pub struct MenuEntry {
-    /// Visible label (rendered verbatim — localization is the site
-    /// author's job).
-    pub label: String,
-    /// Link target, absolute URL or site-relative (rewritten like nav
-    /// links: `README.html` → `index.html`, `.md` → `.html`).
-    pub href: String,
-}
-
 /// Site-wide settings (title, description, custom domain).
 #[derive(Deserialize, Default)]
 pub struct SiteConfig {
@@ -186,23 +153,11 @@ pub struct SiteConfig {
     /// When set, a `<link rel="icon">` is emitted in every page's `<head>`.
     pub favicon: Option<String>,
     /// Path to the site logo (relative to src root, e.g. `logo.webp`).
-    /// The hikari webui lane renders it in the admin header's brand slot
-    /// (top-left, the avatar's spot on account-bearing surfaces); the
-    /// legacy lane ignores it. The file is copied to the output root like
-    /// any other non-markdown src-root asset.
+    /// The shell renderer puts it in the admin header's brand slot
+    /// (top-left, the avatar's spot on account-bearing surfaces). The file
+    /// is copied to the output root like any other non-markdown src-root
+    /// asset.
     pub logo: Option<String>,
-    /// Title template. `{title}` is replaced with the current page title.
-    /// Default: `{title}` (page title only). Example: `{title} — My Site`.
-    #[serde(default = "default_title_template")]
-    pub title_template: String,
-    /// Top-bar menu entries (the "top menu"): rendered left-to-right in the
-    /// header's center nav on every page. Optional.
-    #[serde(default)]
-    pub menu: Vec<MenuEntry>,
-}
-
-fn default_title_template() -> String {
-    "{title}".to_string()
 }
 
 /// Language ordering and default selection.

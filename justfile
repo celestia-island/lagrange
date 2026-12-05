@@ -75,9 +75,9 @@ embedded:
 
     def digests():
         paths = [
-            os.path.join(root, "src", "comments", name)
-            for name in ("scrollbar.js", "modal.js", "clipboard.js", "ui.js", "runtime.js")
-        ] + [os.path.join(root, "src", "diagram.js")]
+            os.path.join(root, "src", "comments", "runtime.js"),
+            os.path.join(root, "src", "diagram.js"),
+        ]
         return {
             os.path.relpath(p, root): hashlib.sha256(open(p, "rb").read()).hexdigest() for p in paths
         }
@@ -94,9 +94,9 @@ embedded:
         print(f"  {digest}  {path}")
 
 # Build lagrange's own documentation with lagrange itself (closed loop).
-# Output goes to dist/. The hikari webui lane (per-language pages on the
-# real hikari component tree) is built first when pnpm is available;
-# without it the build warns and keeps the legacy chrome.
+# Output goes to dist/. The shell renderer (per-language pages on the
+# real hikari component tree) is built first; without it the build fails
+# by design — the renderer is a build input, not an optional extra.
 # [script('python')]: bash is banned from justfile recipes (#66).
 [script('python')]
 docs:
@@ -107,7 +107,7 @@ docs:
         subprocess.run(["pnpm", "--dir", webui, "install", "--no-frozen-lockfile"], check=True)
         subprocess.run(["pnpm", "--dir", webui, "build:docs:all"], check=True)
     else:
-        print("docs: pnpm or packages/webui missing — legacy chrome only", file=sys.stderr)
+        print("docs: pnpm or packages/webui missing — the build will fail (the renderer is a required build input)", file=sys.stderr)
     env = dict(os.environ, LAGRANGE_SKIP_LIVE="1")
     subprocess.run(["cargo", "run", "--release", "--", "build", "--src", "docs", "--out", "dist"], check=True, env=env)
 

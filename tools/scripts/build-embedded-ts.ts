@@ -74,10 +74,9 @@ interface Asset {
  * so an asset can be neither forgotten nor smuggled in.
  */
 export const ASSETS: readonly Asset[] = [
-  { source: "src/comments/scrollbar.ts", artifact: "src/comments/scrollbar.js" },
-  { source: "src/comments/modal.ts", artifact: "src/comments/modal.js" },
-  { source: "src/comments/clipboard.ts", artifact: "src/comments/clipboard.js" },
-  { source: "src/comments/ui.ts", artifact: "src/comments/ui.js" },
+  // The comment runtime ships as a site asset (`assets/lagrange-comments.js`,
+  // written by the build when a comment mode needs it); the legacy page's
+  // inline helpers (scrollbar/modal/clipboard/ui) were deleted with that lane.
   { source: "src/comments/runtime.ts", artifact: "src/comments/runtime.js" },
   { source: "src/diagram.ts", artifact: "src/diagram.js" },
 ];

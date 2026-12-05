@@ -1722,18 +1722,59 @@ pub(crate) mod tests {
     /// the shared test lock. The crate-test builder for every module whose
     /// fixture needs a built site (mcp::tests included).
     /// MUT:fake-renderer-pages applies here too.
-    pub(crate) fn build_with_fake_renderer(options: &BuildOptions) -> Result<()> {
-        let _guard = TEST_LOCK
+    pub(crate) fn build_with_fake_renderer(
+        options: &BuildOptions,
+    ) -> (tempfile::TempDir, Result<(), anyhow::Error>) {
+        // No lock, no env cleanup: the CALLER (mcp::tests::fixture) keeps the
+        // env pointing here for later rebuilds (`ops::trigger` runs the build
+        // again after the fixture returns). The fixture's script is
+        // manifest-driven and byte-identical across callers, so a concurrent
+        // fixture overwriting the env is harmless — every dir works for
+        // every manifest.
+        ensure_process_renderer();
+        let fixture = fake_renderer_dir();
+        std::env::set_var("LAGRANGE_WEBUI_DIR", fixture.path());
+        let result = build(options);
+        (fixture, result)
+    }
+
+    /// The env-mutation lock for every test that touches
+    /// `LAGRANGE_WEBUI_DIR` (or needs the env to name a LIVE renderer):
+    /// the no-renderer posture tests set the var to a dead path BY DESIGN,
+    /// and a concurrent trigger-style rebuild reading that window must not
+    /// happen - so build-running tests (mcp::tests included) hold this too.
+    pub(crate) fn test_env_lock() -> std::sync::MutexGuard<'static, ()> {
+        TEST_LOCK
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The PROCESS-LIFETIME fake renderer: initialized once, its env var
+    /// set and never unset. `ops::trigger`-style rebuilds read the env at
+    /// arbitrary later moments, so the var must always name a live dir —
+    /// per-test set/restore cycles (or removals) are what made the suite
+    /// order-dependent (the flake the R2 round caught).
+    pub(crate) fn ensure_process_renderer() -> &'static std::path::Path {
+        static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+        let path = DIR.get_or_init(|| {
+            let dir = fake_renderer_dir();
+            let path = dir.path().to_path_buf();
+            std::mem::forget(dir); // process-lifetime: the env must stay valid
+            std::env::set_var("LAGRANGE_WEBUI_DIR", &path);
+            path
+        });
+        path.as_path()
+    }
+
+    /// A fresh fixture dir carrying the fake renderer at the layout
+    /// `find_webui_dir` expects (`dist-docs/ssr/ssr-docs.js`). The caller
+    /// holds the TempDir for as long as the env points at it.
+    pub(crate) fn fake_renderer_dir() -> tempfile::TempDir {
         let fixture = tempfile::tempdir().unwrap();
         let ssr = fixture.path().join("dist-docs").join("ssr");
         std::fs::create_dir_all(&ssr).unwrap();
         std::fs::write(ssr.join("ssr-docs.js"), fake_renderer_script()).unwrap();
-        std::env::set_var("LAGRANGE_WEBUI_DIR", fixture.path());
-        let result = build(options);
-        std::env::remove_var("LAGRANGE_WEBUI_DIR");
-        result
+        fixture
     }
 
     pub(crate) fn fake_renderer_script() -> &'static str {
@@ -1765,20 +1806,86 @@ process.exit(0);
     /// at once would race. Every build() test below holds this lock.
     static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+    /// MUT:lane-mandatory-build — softening `webui_lane::run`'s
+    /// missing-renderer bail into warn-and-continue lets a NO-PAGE site
+    /// ship under `ok:true` (the exact defect hikari.docs shipped on
+    /// 2026-12-04). This is the end-to-end posture pin: the build fails,
+    /// and the failure record names the missing renderer and the remedy.
+    #[test]
+    fn a_build_without_a_renderer_fails_and_persists_the_record() {
+        let _guard = test_env_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        let out = dir.path().join("dist");
+        std::fs::create_dir_all(src.join("en")).unwrap();
+        std::fs::write(src.join("en/index.md"), "# Home\n\nbody\n").unwrap();
+        std::fs::write(
+            src.join("lagrange.toml"),
+            "[site]\ntitle = \"T\"\n[languages]\ndefault = \"en\"\norder = [\"en\"]\n",
+        )
+        .unwrap();
+        // Run from an empty cwd so the package-relative `./packages/webui`
+        // probe cannot find a real checkout, with the override pointing at
+        // a directory that has no renderer.
+        let process_cwd = std::env::current_dir().unwrap();
+        let empty = tempfile::tempdir().unwrap();
+        std::env::set_current_dir(&empty).unwrap();
+        let nowhere = tempfile::tempdir().unwrap();
+        // RESTORE, not remove — the process renderer must stay the fallback
+        // for every later rebuild in this process.
+        ensure_process_renderer();
+        let prev = std::env::var("LAGRANGE_WEBUI_DIR").ok();
+        std::env::set_var("LAGRANGE_WEBUI_DIR", nowhere.path().join("nowhere"));
+        let result = build_with_status(&BuildOptions {
+            src: src.clone(),
+            out: out.clone(),
+            site_url: None,
+            default_lang: None,
+        });
+        match prev {
+            Some(v) => std::env::set_var("LAGRANGE_WEBUI_DIR", v),
+            None => std::env::remove_var("LAGRANGE_WEBUI_DIR"),
+        }
+        std::env::set_current_dir(process_cwd).unwrap();
+
+        let err = result.expect_err("a build with no renderer must fail");
+        let message = format!("{err:#}");
+        assert!(
+            message.contains("the hikari shell renderer is missing"),
+            "the failure names the missing renderer: {message}"
+        );
+        // The failure record: ok:false with the same story, persisted where
+        // the MCP surface reads it.
+        let raw = std::fs::read_to_string(out.join("build_status.json")).expect("failure record");
+        let status: BuildStatus = serde_json::from_str(&raw).unwrap();
+        assert!(!status.ok, "{raw}");
+        assert!(
+            status
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("renderer is missing"),
+            "{raw}"
+        );
+    }
+
     /// Run `build` with the FAKE renderer wired in, and assert it succeeded.
     fn build_with_test_webui(
         options: &BuildOptions,
     ) -> (tempfile::TempDir, Result<(), anyhow::Error>) {
-        let _guard = TEST_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let fixture = tempfile::tempdir().unwrap();
-        let ssr = fixture.path().join("dist-docs").join("ssr");
-        std::fs::create_dir_all(&ssr).unwrap();
-        std::fs::write(ssr.join("ssr-docs.js"), fake_renderer_script()).unwrap();
+        let _guard = test_env_lock();
+        ensure_process_renderer();
+        let fixture = fake_renderer_dir();
+        // RESTORE, not remove: the process renderer (or another caller's
+        // live fixture) stays the fallback for later rebuilds — removing
+        // the var here is what made the suite order-dependent.
+        let prev = std::env::var("LAGRANGE_WEBUI_DIR").ok();
         std::env::set_var("LAGRANGE_WEBUI_DIR", fixture.path());
         let result = build(options);
-        std::env::remove_var("LAGRANGE_WEBUI_DIR");
+        match prev {
+            Some(v) => std::env::set_var("LAGRANGE_WEBUI_DIR", v),
+            None => std::env::remove_var("LAGRANGE_WEBUI_DIR"),
+        }
         // The fixture dir must outlive the result's consumer — it is bound
         // by the caller, not dropped here.
         (fixture, result)
@@ -1841,17 +1948,6 @@ process.exit(0);
         assert_eq!(json["navs"]["en"], json["navs"]["ja"]);
     }
 
-    /// The process cwd is shared by every test in this binary: two tests
-    /// that move it at once restore each other into directories the other
-    /// has already deleted. Every cwd-moving helper below holds this lock
-    /// for its whole move.
-    /// Build from a cwd where no webui bundle can be found — `./packages/webui`
-    /// cannot resolve from an empty temp dir and no override is set, so the
-    /// lane is skipped even when this checkout has a built bundle on disk.
-    /// Assertions about the LEGACY chrome (its flat pages, its jump pages)
-    /// are only valid through this: with a bundle present the lane rewrites
-    /// those pages, and such a test goes red on every machine that has
-    /// built one.
     #[test]
     fn build_emits_the_hikari_component_sheet_for_the_webui_lane() {
         let dir = tempfile::tempdir().unwrap();
@@ -1892,7 +1988,7 @@ process.exit(0);
         );
         assert!(
             css.contains("--hi-color-primary: rgb(var(--color-primary))"),
-            "the bridge must map onto hikari's own token, not the legacy palette"
+            "the bridge must map onto hikari's own token, not a second palette"
         );
         // The COMPONENTS' own rules, not a `hi-` alias: the renderer emits the
         // library classes, so an alias would duplicate rules nothing matches.
@@ -1920,7 +2016,7 @@ process.exit(0);
         );
         assert!(
             !css.contains(".content {"),
-            "no legacy content column rules"
+            "no whole-page content column rules"
         );
     }
 
@@ -2180,10 +2276,10 @@ process.exit(0);
         }
     }
 
-    /// A group heading's `{icon=…}` reaches the manifest and the legacy
-    /// sidebar; a translation without a page falls back to the default
-    /// language's page and is not a broken link; a translation without an
-    /// `icon` inherits the default language's.
+    /// A group heading's `{icon=…}` reaches the manifest; a translation
+    /// without a page falls back to the default language's page and is not
+    /// a broken link; a translation without an `icon` inherits the default
+    /// language's.
     #[test]
     fn nav_icons_and_fallbacks_reach_the_manifest() {
         let (_dir, mut options) = fixture(
@@ -2435,13 +2531,6 @@ process.exit(0);
         );
     }
 
-    // ── the legacy lane's runtime for the new card ──────────────────────
-
-    /// The copy handler reaches the live card's button and copies the ACTIVE
-    /// language's body; the re-label pass reaches it too.
-    ///
-    /// MUT:live-copy-active-lang — dropping the live branch leaves the copy
-    /// inert and turns these red.
     #[test]
     fn build_status_round_trips_through_json() {
         let status = BuildStatus {

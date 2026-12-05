@@ -38,8 +38,8 @@ body {
 }
 
 .lagrange-docs-body {
-  // The legacy body HTML ships its own typographic classes; keep the
-  // reading measure stable while those rules still apply.
+  // The body HTML ships its own typographic classes; keep the reading
+  // measure stable.
   line-height: 1.7;
 }
 
@@ -479,14 +479,13 @@ body {
  * flash between unload and first paint) disappears entirely on those
  * engines. `navigation: auto` covers same-origin traversals only; browsers
  * without support ignore the block and keep the plain MPA behavior.
- * (Mirrors the legacy lane's block in styles/layout.scss — each lane ships
- * its own stylesheet, so the block is duplicated by design.)
+ * (The block ships once, in this stylesheet.)
  *
  * Reduced motion: the default cross-fade is still motion, so an explicit
  * opt-out keeps the navigation instant (the page swap itself, minus the
  * animation) for readers who asked for that.
  *
- * MUT:smooth-nav-transitions — theme.rs's both_lanes_carry_the_view_transition_opt_in
+ * MUT:smooth-nav-transitions — theme.rs's the_shell_sheet_carries_the_view_transition_opt_in
  * reads THIS file and pins the block's presence (the engine rendering is
  * verified live on the deployed sites). */
 @view-transition {

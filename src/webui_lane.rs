@@ -238,6 +238,42 @@ pub fn run(out: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
+
+    /// MUT:lane-mandatory — softening `run`'s missing-renderer bail into a
+    /// warn-and-continue turns this red (and nothing else in the tree: the
+    /// build() tests all run WITH the fake renderer wired, so they cannot
+    /// see this branch).
+    #[test]
+    fn a_missing_renderer_is_a_named_build_failure() {
+        // Run from an empty cwd: the package-relative `./packages/webui`
+        // probe must not accidentally find a real checkout. The env+cwd
+        // dance is serialized with the site tests (same lock).
+        let _env_guard = crate::site::tests::test_env_lock();
+        let cwd = std::env::current_dir().unwrap();
+        let empty = tempfile::tempdir().unwrap();
+        std::env::set_current_dir(&empty).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let prev = std::env::var("LAGRANGE_WEBUI_DIR").ok();
+        std::env::set_var("LAGRANGE_WEBUI_DIR", dir.path().join("nowhere"));
+        let result = run(&dir.path().join("out"));
+        match prev {
+            Some(v) => std::env::set_var("LAGRANGE_WEBUI_DIR", v),
+            None => std::env::remove_var("LAGRANGE_WEBUI_DIR"),
+        }
+        std::env::set_current_dir(cwd).unwrap();
+        let err = result.expect_err("a missing renderer must fail the build");
+        let message = format!("{err:#}");
+        assert!(
+            message.contains("the hikari shell renderer is missing")
+                && message.contains("build:docs:all"),
+            "the operator is told what is missing and the remedy: {message}"
+        );
+        // The manifest diagnostic stays in the output for post-mortem even
+        // though nothing was published.
+        let probe = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let _ = probe; // manifest written by emit_manifest, not run(); nothing to assert here
+    }
 
     /// The site meta every test builds on.
     fn site() -> ManifestSite {

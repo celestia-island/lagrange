@@ -3,16 +3,15 @@
 // blocks). Everything is scoped under `.lagrange-docs-body` on purpose.
 //
 // HISTORY (PR #119 round 6, an S1 caught in a real browser): the lane
-// used to link the Rust `theme::build_css` output — the LEGACY lane's
-// whole page sheet, `:root`/`body`/`.content` rules included. Loaded
-// beside hikari's bundle its page-global rules won: `body{display:flex}`
-// made `.s-admin-shell` size to content (a 913px viewport got a 1972px
-// shell that never scrolled internally), the `:root` `--hi-*` bridges
-// re-pointed the component palette at the legacy one, and
-// `body{background:var(--bg)}` broke light mode (the old sheet's palette
-// is a different family, and it painted a light canvas under hikari's
-// dark text). Load ORDER cannot fix same-specificity clashes, so the fix
-// is scope: this file styles the body, hikari styles the shell.
+// A whole-page sheet (page-global `:root`/`body`/`.content` rules, since
+// deleted) used to load beside hikari's bundle, and its page-global rules
+// won: `body{display:flex}` made `.s-admin-shell` size to content (a
+// 913px viewport got a 1972px shell that never scrolled internally), the
+// `:root` `--hi-*` bridges re-pointed the component palette at a second
+// family, and `body{background:var(--bg)}` broke light mode (that
+// palette painted a light canvas under hikari's dark text). Load ORDER
+// cannot fix same-specificity clashes, so the fix is scope: this file
+// styles the body, hikari styles the shell.
 //
 // Tokens are hikari's (`--color-*`, triplets — always wrapped in
 // `rgb(…)`), so the body follows the live theme instead of a second
@@ -361,9 +360,9 @@
   // The preview band. `min-width: 0` on the stages: a wide example (a table,
   // a canvas) must scroll inside the card instead of widening the page.
   .lg-live-preview {
-    // The inset lives on the STAGE, at the value the engine's own lane
-    // carries (`styles/layout.scss` gives `.lg-live-stage` 1rem) — the two
-    // lanes must inset an example identically, and the pin compares them.
+    // The inset lives on the STAGE, at the value the renderer's own
+    // emission carries (1rem on `.lg-live-stage`) — inset an example
+    // identically at both steps.
     padding: 0;
     background:
       // A dotted grid, faint, so an example with no visible box of its own
