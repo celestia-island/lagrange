@@ -121,3 +121,4 @@ minimumReleaseAgeExclude:
   # docs build without it leaked every server-rendered surface until the
   # process died.
   - '@celestia-island/hikari@0.55.546'
+  - '@celestia-island/kirino@0.13.0'
