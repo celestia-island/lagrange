@@ -32,8 +32,8 @@ build:
     cargo build --release
 
 # ── embedded browser runtime ────────────────────────────────────────────────
-# src/comments/*.ts and src/diagram.ts are the SOURCES of the six assets Rust
-# embeds with include_str!; the .js beside each one is committed build output
+# src/comments/runtime.ts is the SOURCE of the one asset Rust embeds with
+# include_str!; the .js beside it is committed build output
 # (cargo builds, and the crates.io tarball, consume the .js — see
 # docs.yml / the hub's ci.yml, which never install this repo's toolchain).
 # `just test` (cargo test) holds the two-sided drift lock:
@@ -74,10 +74,7 @@ embedded:
         subprocess.run(["node", script], check=True)
 
     def digests():
-        paths = [
-            os.path.join(root, "src", "comments", "runtime.js"),
-            os.path.join(root, "src", "diagram.js"),
-        ]
+        paths = [os.path.join(root, "src", "comments", "runtime.js")]
         return {
             os.path.relpath(p, root): hashlib.sha256(open(p, "rb").read()).hexdigest() for p in paths
         }

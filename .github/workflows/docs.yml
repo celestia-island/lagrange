@@ -7,7 +7,7 @@ on:
       - 'docs/**'
       - 'src/**'
       # tools/ holds the compiler that emits the embedded runtime .js
-      # (src/comments/*.js, src/diagram.js) from its .ts sources — a change
+      # (src/comments/runtime.js) from its .ts source — a change
       # there changes the bytes cargo embeds on the next `just embedded`.
       - 'tools/**'
       - 'packages/webui/src/**'

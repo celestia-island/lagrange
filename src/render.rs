@@ -9,15 +9,11 @@ use hikari_components::basic::{
     IconButton, IconButtonProps, IconButtonSize, IconButtonVariant, Image, ImageProps, Link,
     LinkProps,
 };
-use hikari_components::display::{
-    Skeleton, SkeletonProps, Tag, TagProps, TagVariant, Timeline, TimelineProps,
-};
+use hikari_components::display::{Tag, TagProps, TagVariant};
 use hikari_components::feedback::{Spinner, SpinnerProps, SpinnerSize};
 use hikari_components::layout::divider::{DividerOrientation, DividerVariant};
-use hikari_components::layout::{Col, ColProps, Divider, DividerProps};
-use hikari_components::navigation::{
-    Menu, MenuProps, SegmentedTabOption, SegmentedTabs, SegmentedTabsProps,
-};
+use hikari_components::layout::{Divider, DividerProps};
+use hikari_components::navigation::{SegmentedTabOption, SegmentedTabs, SegmentedTabsProps};
 use hikari_components::production::{CodeHighlight, CodeHighlightProps};
 use tairitsu_vdom::{el, txt, VNode};
 
@@ -594,7 +590,8 @@ fn pre_text(source: &str) -> String {
 
 /// Render a mermaid/math fence as a demo card: header with badge, segmented
 /// preview/source toggle and copy button; a preview pane the client-side
-/// runtime (diagram.js + vendored mermaid/KaTeX) renders into; and the
+/// hydration (hikari's own mermaid engine; KaTeX from the vendor pair)
+/// renders into; and the
 /// syntax-highlighted source one toggle away. The raw source travels in a
 /// hidden <pre> — text nodes are escaped at serialization, so JS reads the
 /// exact source back via textContent.
@@ -773,39 +770,6 @@ fn rewrite_link(url: &str) -> String {
         Some(f) => format!("{rewritten}#{f}"),
         None => rewritten,
     }
-}
-
-// ── decorative component renders ───────────────────────────────────────────
-// These functions render hikari components that don't map to specific markdown
-// nodes but are used by the site template (site.rs) and auxiliary UI.
-
-/// Render a loading skeleton for async content.
-pub fn render_skeleton() -> VNode {
-    Skeleton(SkeletonProps {
-        ..Default::default()
-    })
-}
-
-/// Render a menu.
-pub fn render_menu() -> VNode {
-    Menu(MenuProps {
-        ..Default::default()
-    })
-}
-
-/// Render a column.
-pub fn render_col(children: VNode) -> VNode {
-    Col(ColProps {
-        children: Some(children),
-        ..Default::default()
-    })
-}
-
-/// Render a Timeline container.
-pub fn render_timeline() -> VNode {
-    Timeline(TimelineProps {
-        ..Default::default()
-    })
 }
 
 #[cfg(test)]

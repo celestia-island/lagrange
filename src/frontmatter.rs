@@ -33,12 +33,6 @@ pub enum FrontMatterKind {
     Toml,
 }
 
-impl FrontMatterKind {
-    pub fn is_present(self) -> bool {
-        !matches!(self, FrontMatterKind::None)
-    }
-}
-
 /// Split a markdown document into its frontmatter (if any) and body.
 ///
 /// The returned `&str` body borrows from `input` so no allocation is needed
