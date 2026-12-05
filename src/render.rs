@@ -728,6 +728,13 @@ fn el_pre_code(lang_class: &str, code: &str) -> VNode {
         code_html: Some(highlight::highlight(code, lang)),
         label: Some(display_lang.to_string()),
         copyable: true,
+        // The ICON form (user report 2026-12-05: the docs code cards showed a
+        // bare "Copy" text chip in the corner while every other copy control
+        // on the page — the diagram/live cards' — is the family ghost icon
+        // button). The card's icon face carries no text, so nothing on it is
+        // left untranslated; the shell's boot pass re-labels `title` /
+        // `aria-label` from the page locale (`localizeStaticChrome`).
+        copy_as_icon: true,
         ..Default::default()
     })
 }
@@ -811,6 +818,42 @@ mod tests {
         );
         // The label slot carries the language, not the raw token.
         assert!(html.contains(">rust<"), "language label missing: {html}");
+    }
+
+    /// The fenced card's copy control IS the family icon button — the same
+    /// face the diagram/live cards' copy controls wear — NOT the text chip.
+    /// The text face reads as untranslated chrome on a localized page (user
+    /// report 2026-12-05: a bare "Copy" in the corner of every code card);
+    /// the icon face carries no words, and the shell's boot pass re-labels
+    /// `title`/`aria-label` from the page locale.
+    ///
+    /// MUT:fence-copy-is-icon-button — flipping `copy_as_icon` back off
+    /// resurrects the text button (`.hk-code-highlight-copy`) and drops the
+    /// icon-button classes, turning every assertion here red.
+    #[test]
+    fn the_fence_copy_control_is_the_family_icon_button() {
+        let html = render_to_html(&parse("```toml\nrustls = 1\n```\n"));
+        // The family ghost IconButton (the component's icon-form default, 28px).
+        assert!(
+            html.contains("hk-icon-button-28") && html.contains("hk-icon-button-ghost"),
+            "icon copy button missing: {html}"
+        );
+        // Its glyph is the family ContentCopy icon.
+        assert!(
+            html.contains("M19,21H8V7H19M19,5H8A2,2"),
+            "ContentCopy glyph missing: {html}"
+        );
+        // The English no-JS fallback label rides title/aria-label (the shell
+        // re-labels both on the client); the FACE carries no text node.
+        assert!(
+            html.contains("aria-label=\"Copy\"") && html.contains("title=\"Copy\""),
+            "fallback labels missing: {html}"
+        );
+        // The old text chip never comes back.
+        assert!(
+            !html.contains("hk-code-highlight-copy"),
+            "text copy button resurfaced: {html}"
+        );
     }
 
     /// The pane switch IS the family's segmented control, NOT a hand-written

@@ -86,7 +86,16 @@ function fixture(): void {
       + '<div class="lg-diagram-source" data-pane="source" style="display:none">'
       + '<div class="hk-code-highlight" data-framed="false">'
       + '<div class="hk-code-highlight-content"><pre class="hk-code-highlight-code"><code class="language-mermaid">graph TD; A--&gt;B</code></pre></div></div>'
-      + '</div></div>',
+      + '</div></div>'
+      // A PLAIN fenced card beside the diagram card: the boot pass's
+      // localization and the code scroll shells both walk the body, so the
+      // fixture carries the icon-form copy control the renderer now emits
+      // (copy_as_icon, 2026-12-05) — the shape those passes must find.
+      + '<div class="hk-code-highlight">'
+      + '<div class="hk-code-highlight-header"><div class="hk-code-highlight-label">toml</div>'
+      + '<div class="hk-code-highlight-actions"><button type="button" class="hk-icon-button hk-icon-button-28 hk-icon-button-ghost" aria-label="Copy" title="Copy"><span class="hk-icon-button-icon"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M19,21H8V7H19M19,5H8A2,2 0 0,0 8,23H19A2,2 0 0,0 21,21V7A2,2 0 0,0 19,5M16,1H4A2,2 0 0,0 2,3V17H4V3H16V1Z"/></svg></span></button></div></div>'
+      + '<div class="hk-code-highlight-content"><pre class="hk-code-highlight-code"><code class="language-toml">rustls = 1</code></pre></div>'
+      + '</div>',
   };
   document.body.innerHTML =
     `<div id="app"><div class="s-admin-shell"><p>server html</p></div></div>`
@@ -226,7 +235,7 @@ describe("docsMain boot — pane switching", () => {
     // MUT:diagram-single-header — restoring CodeHighlight's default header or
     // copy control catches the duplicated MERMAID/Copy row in the source pane.
     expect(pane!.querySelector(".hk-code-highlight-header")).toBeNull();
-    expect(pane!.querySelector(".hk-code-highlight-copy")).toBeNull();
+    expect(pane!.querySelector(".hk-code-highlight-actions .hk-icon-button")).toBeNull();
 
     clickPane("Preview");
     await new Promise((r) => setTimeout(r, 80));
@@ -416,6 +425,42 @@ describe("docsMain boot — diagram chrome localization", () => {
     const copyBtn = document.querySelector<HTMLElement>(".lg-diagram-actions .hk-icon-button");
     expect(copyBtn!.getAttribute("title")).toBe("复制代码");
     expect(copyBtn!.getAttribute("aria-label")).toBe("复制代码");
+    // The fenced card's copy control is the ICON form (no words on its face):
+    // its accessible name and hover tip re-paint from the same table — this
+    // is the i18n half of the 2026-12-05 icon-button flip.
+    const fenceCopyBtn = document.querySelector<HTMLElement>(".hk-code-highlight-actions .hk-icon-button");
+    expect(fenceCopyBtn, "the fence card's icon copy control exists").not.toBeNull();
+    expect(fenceCopyBtn!.getAttribute("title")).toBe("复制代码");
+    expect(fenceCopyBtn!.getAttribute("aria-label")).toBe("复制代码");
+    vi.unstubAllGlobals();
+  });
+});
+
+describe("docsMain boot — code card scroll shells", () => {
+  /// MUT:code-scroll-boot — the upgrade list runs `mountCodeScrollShells`
+  /// over the real docs body; dropping it from the list (or scoping the pass
+  /// so the body never matches) leaves the fenced card unwrapped and turns
+  /// this red. This is the boot-level counterpart of the unit pins in
+  /// codeScrollShell.test.ts: the wrapper must appear on the REAL page
+  /// markup, not only on hand-built fixtures.
+  it("wraps the body's fenced card in the overlay rail host during boot", { timeout: 15000 }, async () => {
+    fixture();
+    vi.stubGlobal("location", { assign: vi.fn(), replace: vi.fn() });
+    vi.stubGlobal("navigator", {
+      clipboard: { writeText: async () => {} },
+      language: "en",
+      languages: ["en"],
+      userAgent: "vitest",
+    });
+    await boot();
+
+    const wrapper = document.querySelector<HTMLElement>(
+      ".lagrange-docs-body .lagrange-docs-code-scroll",
+    );
+    expect(wrapper, "the boot pass wraps the body's fenced card").not.toBeNull();
+    expect(wrapper!.getAttribute("data-overlay")).toBe("1");
+    expect(wrapper!.querySelector("pre.hk-code-highlight-code")).toBeTruthy();
+    expect(wrapper!.querySelectorAll(".hk-scrollbar-track[data-axis='horizontal']").length).toBe(1);
     vi.unstubAllGlobals();
   });
 });

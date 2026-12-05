@@ -153,6 +153,20 @@
     font-size: 0.88em;
   }
 
+  // Inline code chips: the renderer emits the hikari Tag with the
+  // `hi-tag-code` hook (render.rs). The Tag sheet pins font-size at
+  // 0.75rem and pads in rem — an absolute size that never scales with its
+  // context, so a chip inside a heading read a third the heading's size
+  // (user report 2026-12-05). em keeps the chip proportional to whatever
+  // surrounds it: a heading chip follows the heading, a paragraph chip
+  // matches the `code` rule above (0.88em of the same text). Two classes
+  // outrank the Tag sheet's one, so this wins without touching the
+  // component for every other host.
+  .hi-tag-code {
+    font-size: 0.88em;
+    padding: 0.12em 0.35em;
+  }
+
   table {
     width: 100%;
     border-collapse: collapse;

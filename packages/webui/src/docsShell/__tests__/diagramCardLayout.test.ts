@@ -180,6 +180,29 @@ describe("diagram embedded content spacing", () => {
 });
 
 /**
+ * Inline code chips: the renderer emits the hikari Tag with the
+ * `hi-tag-code` hook, and the body sheet is what keeps the chip
+ * PROPORTIONAL to its context — the Tag sheet pins font-size at an absolute
+ * 0.75rem, which read a third the heading's size (user report 2026-12-05).
+ * The whole subject of that fix is the `em` unit: a rem value here would
+ * compile, ship and look right in paragraphs while silently re-breaking
+ * every heading chip, so the unit itself is the pinned fact.
+ *
+ * MUT: changing `0.88em` to any absolute value (or dropping the rule) turns
+ * this red.
+ */
+describe("inline code chip scale", () => {
+  it("sizes the hi-tag-code hook in em so a chip follows its context", () => {
+    const rule = ruleBody(sheet, ".hi-tag-code");
+    expect(rule, "the body sheet must size the hi-tag-code hook").not.toBeNull();
+    expect(rule).toMatch(/font-size:\s*0\.88em/);
+    // The padding scales with the chip too (the Tag sheet's rem padding is
+    // what made heading chips read as a thin band around small text).
+    expect(rule).toMatch(/padding:\s*0\.12em 0\.35em/);
+  });
+});
+
+/**
  * Code blocks need breathing room. The `.hk-code-highlight*` rules the card
  * bridges in from hikari's component sheet give the box no margin, and the
  * generic `pre` rule in this sheet deliberately skips

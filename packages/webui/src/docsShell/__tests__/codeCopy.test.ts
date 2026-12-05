@@ -17,18 +17,26 @@ function clearToasts(): void {
   for (const slot of [...toasts]) remove(slot.id);
 }
 
+/** The family IconButton face the renderer emits for the fence card's copy
+ *  control (`copy_as_icon`, 2026-12-05): an icon-only ghost button in the
+ *  header's actions cluster. The click delegate keys off that shape. */
+const FENCE_COPY_MARKUP =
+  '<button type="button" class="hk-icon-button hk-icon-button-28 hk-icon-button-ghost" aria-label="Copy" title="Copy">'
+  + '<span class="hk-icon-button-icon"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M19,21H8V7H19M19,5H8A2,2 0 0,0 8,23H19A2,2 0 0,0 21,21V7A2,2 0 0,0 19,5M16,1H4A2,2 0 0,0 2,3V17H4V3H16V1Z"/></svg></span>'
+  + '</button>';
+
 function fixture(): HTMLElement {
   document.body.innerHTML = `
     <div class="hk-code-highlight">
       <div class="hk-code-highlight-header">
         <div class="hk-code-highlight-label">bash</div>
-        <button class="hk-code-highlight-copy">copy</button>
+        <div class="hk-code-highlight-actions">${FENCE_COPY_MARKUP}</div>
       </div>
       <div class="hk-code-highlight-content">
         <pre class="hk-code-highlight-code"><code class="language-bash">cargo run --release</code></pre>
       </div>
     </div>`;
-  return document.querySelector<HTMLElement>("button.hk-code-highlight-copy")!;
+  return document.querySelector<HTMLElement>(".hk-code-highlight-actions .hk-icon-button")!;
 }
 
 let writes: string[] = [];
@@ -43,26 +51,25 @@ afterEach(() => {
 
 describe("the library code card's copy button", () => {
   /** The card markup the Rust renderer now emits (`hk-code-highlight*`):
-   *  the button carries NO payload — the code text beside it is the target. */
+   *  the icon button carries NO payload — the code text beside it is the
+   *  target. */
   function cardFixture(): HTMLElement {
     document.body.innerHTML = `
       <div class="hk-code-highlight">
         <div class="hk-code-highlight-header">
           <div class="hk-code-highlight-label">rust</div>
-          <div class="hk-code-highlight-actions">
-            <button aria-label="Copy" title="Copy" class="hk-code-highlight-copy">Copy</button>
-          </div>
+          <div class="hk-code-highlight-actions">${FENCE_COPY_MARKUP}</div>
         </div>
         <div class="hk-code-highlight-content">
           <pre class="hk-code-highlight-code"><code class="language-rust"><span class="k">fn</span> main() {}</code></pre>
         </div>
       </div>`;
-    return document.querySelector<HTMLElement>("button.hk-code-highlight-copy")!;
+    return document.querySelector<HTMLElement>(".hk-code-highlight-actions .hk-icon-button")!;
   }
 
-  /// MUT: dropping the `.hk-code-highlight-copy` arm from installCodeCopy
-  /// never passes — every fence copy button stays inert, and this test
-  /// catches it (the button writes nothing).
+  /// MUT: dropping the `.hk-code-highlight-actions .hk-icon-button` arm from
+  /// installCodeCopy never passes — every fence copy button stays inert, and
+  /// this test catches it (the button writes nothing).
   it("copies the card's own code text, not a payload attribute", async () => {
     const button = cardFixture();
     vi.stubGlobal("navigator", {
