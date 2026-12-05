@@ -460,6 +460,14 @@ interface CodeScrollHandle {
 
 const codeScrollHandles: CodeScrollHandle[] = [];
 
+/** The reconcile registry size — a TEST SEAM, not public API (the
+ *  `diagramSubAppCount` precedent): a dead pane's entry is invisible in the
+ *  DOM once its wrapper leaves the document, so only this accessor can pin
+ *  the prune. */
+export function codeScrollHandleCount(): number {
+  return codeScrollHandles.length;
+}
+
 /**
  * Code-card scroll shells (the boot upgrade for every body code card).
  *
@@ -480,11 +488,16 @@ const codeScrollHandles: CodeScrollHandle[] = [];
  *   so the no-JS baseline keeps its native scroller — the table shell's
  *   progressive-enhancement contract.
  *
- * Diagram/live source panes re-render from the server HTML on every toggle
+ * Diagram source panes re-render from the server HTML on every toggle
  * (the swap carries the panes as innerHTML strings), so this pass
  * RECONCILES: handles whose pre left the DOM are detached, un-upgraded pres
  * are wrapped and attached. The diagram pane's ref callback invokes it per
- * source render (`mountPreview` is the precedent for that hook).
+ * source render (`mountPreview` is the precedent for that hook). Live
+ * example panes are the other shape: their toggle only flips inline
+ * visibility (`applyLiveCardState`), so a pane's wrapper and rail survive
+ * every switch and need no re-arm — a hidden pane attaches with zero
+ * geometry and the engine's ResizeObserver re-derives the thumb when the
+ * pane is shown.
  */
 export function mountCodeScrollShells(root: ParentNode = document): void {
   for (let i = codeScrollHandles.length - 1; i >= 0; i--) {
@@ -495,15 +508,23 @@ export function mountCodeScrollShells(root: ParentNode = document): void {
   }
   for (const pre of root.querySelectorAll<HTMLElement>("pre.hk-code-highlight-code")) {
     // Body scope: the hikari shell's own markup never carries this class, so
-    // the docs body is the only surface this pass may re-parent. `closest`
-    // (not a descendant selector) keeps the scope check honest for a root
-    // narrower than the body — the diagram pane's ref callback passes a pane.
+    // the docs body is the only surface this pass may re-parent. Per-element
+    // `closest`, not a descendant selector, because this pass is also called
+    // with a root NARROWER than the body (the diagram pane's ref callback
+    // passes a pane), and happy-dom resolves a selector's ancestor parts
+    // inside the root's subtree — `.lagrange-docs-body pre` would match
+    // nothing from there. Browsers and happy-dom agree on `closest`, which
+    // walks real ancestry; for any root the two forms accept the same set.
     if (!pre.closest(".lagrange-docs-body")) continue;
     if (codeScrollHandles.some((c) => c.el === pre)) continue;
     const content = pre.parentElement;
     if (!content) continue;
-    // Already wrapped (a re-run against a surviving wrapper): keep the box,
-    // re-arm the rail on the fresh pre.
+    // Already inside a wrapper WITHOUT a registered handle: the first pass
+    // crashed between the wrap and the attach (the upgrade list isolates a
+    // throw, so the next pass meets this half-upgraded card). Re-arm the
+    // rail on the surviving box instead of nesting a second wrapper — and
+    // the box then carries exactly one rail again (the pinned recovery case
+    // in codeScrollShell.test.ts).
     let host = content.classList.contains("lagrange-docs-code-scroll")
       ? content
       : null;
@@ -516,6 +537,10 @@ export function mountCodeScrollShells(root: ParentNode = document): void {
       // Keyboard-reachable scrolling, matching the table shell's viewport
       // (a bare pre scroller is otherwise unreachable by Tab).
       pre.tabIndex = 0;
+    } else {
+      // A crashed attach may have left orphan rails in the box — start
+      // clean, so the re-arm below yields exactly one.
+      host.querySelectorAll(".hk-scrollbar-track").forEach((t) => t.remove());
     }
     codeScrollHandles.push({
       el: pre,

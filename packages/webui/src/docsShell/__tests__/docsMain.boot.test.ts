@@ -436,6 +436,35 @@ describe("docsMain boot — diagram chrome localization", () => {
   });
 });
 
+describe("docsMain boot — code card scroll shells", () => {
+  /// MUT:code-scroll-boot — the upgrade list runs `mountCodeScrollShells`
+  /// over the real docs body; dropping it from the list (or scoping the pass
+  /// so the body never matches) leaves the fenced card unwrapped and turns
+  /// this red. This is the boot-level counterpart of the unit pins in
+  /// codeScrollShell.test.ts: the wrapper must appear on the REAL page
+  /// markup, not only on hand-built fixtures.
+  it("wraps the body's fenced card in the overlay rail host during boot", { timeout: 15000 }, async () => {
+    fixture();
+    vi.stubGlobal("location", { assign: vi.fn(), replace: vi.fn() });
+    vi.stubGlobal("navigator", {
+      clipboard: { writeText: async () => {} },
+      language: "en",
+      languages: ["en"],
+      userAgent: "vitest",
+    });
+    await boot();
+
+    const wrapper = document.querySelector<HTMLElement>(
+      ".lagrange-docs-body .lagrange-docs-code-scroll",
+    );
+    expect(wrapper, "the boot pass wraps the body's fenced card").not.toBeNull();
+    expect(wrapper!.getAttribute("data-overlay")).toBe("1");
+    expect(wrapper!.querySelector("pre.hk-code-highlight-code")).toBeTruthy();
+    expect(wrapper!.querySelectorAll(".hk-scrollbar-track[data-axis='horizontal']").length).toBe(1);
+    vi.unstubAllGlobals();
+  });
+});
+
 describe("docsMain boot — empty diagram fences", () => {
   /// An empty mermaid fence has nothing to render, so `mountPreview` returns
   /// before it mounts anything. The SSR placeholder must not survive that
