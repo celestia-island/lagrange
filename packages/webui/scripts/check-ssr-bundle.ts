@@ -363,6 +363,18 @@ export function runRecordProblems(name: string, run: BundleRun, manifest: Manife
  */
 export function strictExpectation(key: string, report: RunReport | null): StrictExpectation {
   if (report === null) return { injected: true, problems: [`the strict run left no ${RUN_REPORT} of its own beside the bundle`] };
+  // A report without the client-only contract is a STALE BUNDLE's output —
+  // written before the contract existed and fresh enough (the run just
+  // happened) to pass the age gate. Judge nothing from it: the operator
+  // rebuilds the bundle and re-runs.
+  if (!Array.isArray(report.clientOnly)) {
+    return {
+      injected: true,
+      problems: [
+        `the ${RUN_REPORT} predates the client-only contract — this bundle was built from older sources; rebuild it (pnpm --dir packages/webui build:docs:all) and re-run the check`,
+      ],
+    };
+  }
   return { injected: !report.clientOnly.includes(key), problems: [] };
 }
 

@@ -42,10 +42,10 @@ pub struct LangPage {
     /// Pre-rendered comment mount-point HTML for this page (empty when comments
     /// are inactive or opted out). Appended verbatim after the article body.
     pub comments_mount: String,
-    /// Diagram runtimes this language variant needs (mermaid/KaTeX). All
-    /// language variants ship in one HTML file, so page assembly unions
-    /// these flags before deciding which vendor tags to inject. Build-time
-    /// only — never serialized into lg-data.
+    /// Vendor-runtime needs for this language variant (KaTeX). All
+    /// language variants ship in one manifest, so page assembly unions
+    /// these flags before deciding whether the vendor assets are written.
+    /// The math flag is serialized into the manifest for the shell.
     pub diagrams: crate::diagram::DiagramNeeds,
     /// `tsxKey` of every TSX demo the body mounts, deduplicated in order of
     /// appearance — the docs shell's SSR step resolves each to its component.
@@ -477,9 +477,9 @@ pub fn build(opts: &BuildOptions) -> Result<()> {
         })
         .collect();
 
-    // 2b. Vendored diagram runtimes (mermaid.js / KaTeX + fonts) — one
-    //     emission for the whole build, only when some page in some
-    //     language actually uses a ```mermaid / ```math fence.
+    // 2b. Vendored KaTeX runtime (JS/CSS + fonts) — one emission for the
+    //     whole build, only when some page in some language uses a ```math
+    //     fence (mermaid renders through hikari's own engine).
     if site_diagram_needs.any() {
         crate::diagram::write_vendor_assets(&opts.out)?;
     }

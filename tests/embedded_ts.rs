@@ -1,7 +1,7 @@
 //! The drift lock for the TypeScript sources Rust embeds at compile time.
 //!
-//! `src/comments/{scrollbar,modal,clipboard,ui,runtime}.ts` and `src/diagram.ts`
-//! are the SOURCES; the `.js` beside each one is compiled output that
+//! `src/comments/runtime.ts`
+//! is the SOURCE; the `.js` beside it is compiled output that
 //! `include_str!` embeds into the binary. Committing emitted bytes is what makes
 //! a bare `cargo build` (and the crates.io tarball) work, and it is exactly the
 //! arrangement that rots: somebody edits a source and forgets to compile, or

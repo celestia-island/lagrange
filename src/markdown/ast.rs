@@ -89,9 +89,9 @@ pub enum Block {
         lang: Option<String>,
     },
     /// A ```` ```mermaid ```` / ```` ```math ```` (alias `latex`/`katex`)
-    /// fenced block — rendered client-side by the vendored mermaid.js /
-    /// KaTeX runtime into the preview pane of a demo block, with the source
-    /// one toggle away. Never syntax-highlighted as plain code.
+    /// fenced block — rendered as a preview/source-toggle card. Mermaid
+    /// renders through hikari's own engine at hydration; math through the
+    /// vendored KaTeX pair. Never syntax-highlighted as plain code.
     Diagram { kind: DiagramKind, source: String },
     /// A list. `ordered` distinguishes `-`/`*`/`+` from `1.`; `start` is the
     /// first item's number for an ordered list (the `<ol start>` attribute),

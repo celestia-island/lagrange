@@ -137,7 +137,7 @@ fn deploy_triggers() -> Vec<String> {
 /// `copy_root_assets`.
 ///
 /// `src/**` also covers the TypeScript sources of the embedded browser
-/// runtime (`src/comments/*.ts`, `src/diagram.ts`): editing one and running
+/// runtime (`src/comments/runtime.ts`): editing it and running
 /// `just embedded` changes the emitted `.js` the binary embeds, so a source
 /// change ships different bytes. `tools/**` holds the compiler that turns
 /// them into the embedded `.js` — a change there changes the artifacts on the

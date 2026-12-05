@@ -1,14 +1,9 @@
 // Compile the TypeScript sources Rust embeds into the JavaScript artifacts the
 // binary carries.
 //
-// Six assets are `include_str!`-embedded at `cargo build` time:
+// One asset is `include_str!`-embedded at `cargo build` time:
 //
-//     src/comments/scrollbar.ts   -> src/comments/scrollbar.js
-//     src/comments/modal.ts       -> src/comments/modal.js
-//     src/comments/clipboard.ts   -> src/comments/clipboard.js
-//     src/comments/ui.ts          -> src/comments/ui.js
 //     src/comments/runtime.ts     -> src/comments/runtime.js
-//     src/diagram.ts              -> src/diagram.js
 //
 // `src/**/*.ts` is the SOURCE; the sibling `.js` is BUILD OUTPUT, committed
 // because the Rust build is the consumer and has to work from a bare checkout
@@ -75,10 +70,9 @@ interface Asset {
  */
 export const ASSETS: readonly Asset[] = [
   // The comment runtime ships as a site asset (`assets/lagrange-comments.js`,
-  // written by the build when a comment mode needs it); the legacy page's
-  // inline helpers (scrollbar/modal/clipboard/ui) were deleted with that lane.
+  // written by the build when a comment mode needs it). The legacy page's
+  // inline helpers and the diagram bootstrap were deleted with that lane.
   { source: "src/comments/runtime.ts", artifact: "src/comments/runtime.js" },
-  { source: "src/diagram.ts", artifact: "src/diagram.js" },
 ];
 
 /**
@@ -155,8 +149,8 @@ export async function compileAll(): Promise<Map<string, string>> {
 
 /**
  * The files living beside an embedded source that claim to be its artifact.
- * `src/comments/*.js` must be exactly {scrollbar, modal, clipboard, ui,
- * runtime}.js — a stray `foo.js` with no `.ts` is either dead weight or a
+ * `src/comments/*.js` must be exactly {runtime}.js — a stray `foo.js`
+ * with no `.ts` is either dead weight or a
  * source someone forgot to convert, and either way it breaks the contract that
  * the directory is compiled output. Directories are derived from ASSETS, so a
  * new asset's neighbourhood is covered without a second list to forget.

@@ -95,6 +95,23 @@ describe("strictExpectation", () => {
     expect(strictExpectation(UNKNOWN_KEY, report([UNKNOWN_KEY]))).toEqual({ injected: false, problems: [] });
   });
 
+  it("MUT:stale-report-guard — refuses to judge a report from BEFORE the client-only contract", () => {
+    // A stale bundle renders fine and writes a fresh-looking report with
+    // only the old three fields; the freshness gate accepts it, but the
+    // report does not say anything about client-only — the guard never
+    // judges such a report: it names the rebuild instead.
+    // comment-gate-ok: the MUT:stale-report-guard anchor is the it() title
+    // directly above this block (within ten lines); this comment restates
+    // the same mutation contract for the reader, no second mutation exists.
+    const stale = strictExpectation(UNKNOWN_KEY, {
+      at: new Date().toISOString(),
+      lenient: false,
+      pages: 2,
+    } as unknown as RunReport);
+    expect(stale.problems[0]).toContain("predates the client-only contract");
+    expect(stale.problems[0]).toContain("build:docs:all");
+  });
+
   it("refuses to judge a run that left no report", () => {
     const expectation = strictExpectation(UNKNOWN_KEY, null);
     expect(expectation.injected).toBe(true);
