@@ -232,6 +232,7 @@ async function main(): Promise<void> {
     await writeFile(join(args.out, page.path), redirectStub({
       defaultUrl: defaultRedirectUrl(langUrls, manifest.site.defaultLang),
       langUrls,
+      favicon: manifest.site.favicon,
     }));
   }
 
@@ -256,6 +257,7 @@ async function main(): Promise<void> {
   await writeFile(join(args.out, "index.html"), redirectStub({
     defaultUrl: defaultRedirectUrl(rootLangs, manifest.site.defaultLang),
     langUrls: rootLangs,
+    favicon: manifest.site.favicon,
   }));
 
   // Language roots: `<lang>/` must open too (a visitor typing it, a

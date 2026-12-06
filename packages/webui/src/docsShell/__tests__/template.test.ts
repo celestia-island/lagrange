@@ -547,3 +547,55 @@ describe("speculation rules (smooth in-site navigation)", () => {
     }
   });
 });
+
+/** The site icon rides EVERY emitted head: full pages (long-standing) and
+ * now the redirect stubs too — a visitor who only ever sees a stub (a
+ * typed flat path, the site root, a language root) keeps the site icon in
+ * the tab instead of the browser default. */
+describe("favicon passthrough", () => {
+  const ICON = "https://celestia.world/logos/hikari.webp";
+
+  it("pageTemplate emits the icon link from the manifest value", () => {
+    const html = render({ favicon: ICON });
+    expect(html).toContain(`<link rel="icon" href="${ICON}">`);
+  });
+
+  it("pageTemplate omits the link when the site has no icon", () => {
+    expect(render({ favicon: null })).not.toContain('rel="icon"');
+  });
+
+  it("escapeAttr neutralizes a hostile favicon value", () => {
+    const html = render({ favicon: 'x" onerror="y' });
+    expect(html).toContain('href="x&quot; onerror=&quot;y"');
+  });
+
+  it("MUT:stub-favicon — configured redirects carry the icon in their head", () => {
+    const variant: ManifestPageLang = { title: "T", html: "", math: false };
+    const manifest: Manifest = {
+      site: site({ base: "/repo", favicon: ICON }),
+      pages: [{ path: "real.html", langs: { en: variant } }],
+      navs: {},
+      redirects: [{ from: "legacy.html", to: "real.html" }],
+    };
+    const { stubs } = redirectStubs(manifest);
+    expect(stubs).toHaveLength(1);
+    expect(stubs[0].html).toContain(`<link rel="icon" href="${ICON}">`);
+    // And a site without an icon keeps the stub head bare, as before.
+    const bare = redirectStubs({ ...manifest, site: site({ base: "/repo", favicon: null }) });
+    expect(bare.stubs[0].html).not.toContain('rel="icon"');
+  });
+
+  it("MUT:stub-favicon — language root stubs carry the icon too", () => {
+    const variant: ManifestPageLang = { title: "T", html: "", math: false };
+    const manifest: Manifest = {
+      site: site({ base: "", favicon: ICON }),
+      pages: [
+        { path: "intro.html", langs: { en: variant, "zh-Hans": variant } },
+      ],
+      navs: {},
+    };
+    for (const stub of languageRootStubs(manifest)) {
+      expect(stub.html, stub.path).toContain(`<link rel="icon" href="${ICON}">`);
+    }
+  });
+});

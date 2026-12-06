@@ -383,7 +383,10 @@ export function redirectStubs(manifest: Manifest): {
     // (`normalize_redirect_target`), and treating it as a site path here
     // rewrote it into `/en/cdn.example.org/x` (R6, 2026-12-03).
     if (/^(https?:)?\/\//i.test(target)) {
-      stubs.push({ path: from, html: redirectStub({ defaultUrl: withFrag(target), langUrls: [] }) });
+      stubs.push({
+        path: from,
+        html: redirectStub({ defaultUrl: withFrag(target), langUrls: [], favicon: manifest.site.favicon }),
+      });
       continue;
     }
     if (!to) {
@@ -409,6 +412,7 @@ export function redirectStubs(manifest: Manifest): {
       html: redirectStub({
         defaultUrl: withFrag(defaultRedirectUrl(langUrls, manifest.site.defaultLang)),
         langUrls: langUrls.map(fragTarget),
+        favicon: manifest.site.favicon,
       }),
     });
   }
@@ -476,7 +480,11 @@ export function languageRootStubs(
     const url = `${base}/${lang.code}/${entry}`;
     out.push({
       path: `${lang.code}/index.html`,
-      html: redirectStub({ defaultUrl: url, langUrls: [{ code: lang.code, url }] }),
+      html: redirectStub({
+        defaultUrl: url,
+        langUrls: [{ code: lang.code, url }],
+        favicon: manifest.site.favicon,
+      }),
     });
   }
   return out;

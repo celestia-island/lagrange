@@ -522,13 +522,22 @@ pub fn build(opts: &BuildOptions) -> Result<()> {
         .map(ToOwned::to_owned)
         .or_else(|| auto_detect_asset(&opts.src, LOGO_CANDIDATES))
         .map(|path| root_asset_url(&path, &base));
+    // Favicon resolution: explicit config → an auto-detected src-root
+    // favicon file → the site LOGO. The brand image is the natural site
+    // icon, and a site that already configures (or is detected to have) a
+    // logo should never ship an empty browser tab just because it named no
+    // `favicon` — the family docs sites all fall through this arm once
+    // their `[site] logo` points at the hub's logo copy. WebP favicons
+    // render in the Chromium/Firefox family; Safari ignores the link and
+    // keeps its default — no harm, no fallback sheet needed.
     let favicon_url = config
         .site
         .favicon
         .as_deref()
         .map(ToOwned::to_owned)
         .or_else(|| auto_detect_asset(&opts.src, FAVICON_CANDIDATES))
-        .map(|path| root_asset_url(&path, &base));
+        .map(|path| root_asset_url(&path, &base))
+        .or_else(|| logo_url.clone());
     let manifest_inputs = crate::webui_lane::ManifestInputs {
         site: crate::webui_lane::ManifestSite {
             title: config
@@ -1658,8 +1667,17 @@ fn auto_detect_asset(src: &Path, candidates: &[&str]) -> Option<String> {
         .map(|c| (*c).to_string())
 }
 
-/// A src-root asset name → its root-absolute served URL.
+/// A src-root asset reference → its served URL. A local file name becomes
+/// root-absolute under the site base; an absolute http(s) URL passes
+/// through untouched — the family keeps ONE copy of every brand asset on
+/// the hub site (celestia-island.github.io `res/logos/<slug>.webp`, served
+/// at `celestia.world/logos/…`) and repos reference it cross-origin, so
+/// mangling a configured URL into `{base}/<file name>` would 404 the icon
+/// on every page.
 fn root_asset_url(path: &str, base: &str) -> String {
+    if path.starts_with("http://") || path.starts_with("https://") {
+        return path.to_string();
+    }
     let name = std::path::Path::new(path)
         .file_name()
         .map(|f| f.to_string_lossy().to_string())
@@ -2799,5 +2817,146 @@ process.exit(0);
         let status: BuildStatus = serde_json::from_str(&raw).unwrap();
         assert!(!status.ok);
         assert!(status.error.as_deref().unwrap().contains("language"));
+    }
+
+    // ── site icon resolution (favicon chain + remote asset URLs) ────────
+
+    #[test]
+    fn root_asset_url_passes_absolute_urls_through_verbatim() {
+        // The family keeps one copy of every brand asset on the hub site;
+        // a configured URL must never be stripped to its file name and
+        // re-joined under the site base (that 404s on every page).
+        assert_eq!(
+            root_asset_url("https://celestia.world/logos/kirino.webp", ""),
+            "https://celestia.world/logos/kirino.webp"
+        );
+        assert_eq!(
+            root_asset_url("https://celestia.world/logos/kirino.webp", "/devtools"),
+            "https://celestia.world/logos/kirino.webp",
+            "the base must not be joined onto an absolute URL either"
+        );
+        assert_eq!(
+            root_asset_url("http://cdn.example.org/x/y.png", ""),
+            "http://cdn.example.org/x/y.png"
+        );
+    }
+
+    #[test]
+    fn root_asset_url_still_folds_local_paths_under_the_base() {
+        assert_eq!(root_asset_url("logo.webp", ""), "/logo.webp");
+        assert_eq!(
+            root_asset_url("logo.webp", "/devtools"),
+            "/devtools/logo.webp"
+        );
+        assert_eq!(
+            root_asset_url("./nested/dir/logo.webp", "/site"),
+            "/site/logo.webp",
+            "directory prefixes are stripped; only the file name is served"
+        );
+    }
+
+    /// One-page build fixture carrying the given `[site]` TOML lines, so
+    /// each icon-resolution test reads `site.favicon` straight out of the
+    /// emitted manifest.
+    fn build_manifest_site_icon(site_lines: &str) -> serde_json::Value {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        let out = dir.path().join("out");
+        std::fs::create_dir_all(src.join("en")).unwrap();
+        std::fs::write(
+            src.join("lagrange.toml"),
+            format!("[site]\ntitle = \"S\"\n{site_lines}\n[languages]\ndefault = \"en\"\norder = [\"en\"]\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            src.join("en").join("SUMMARY.md"),
+            "# Summary\n\n[Home](./README.md)\n",
+        )
+        .unwrap();
+        std::fs::write(src.join("en").join("README.md"), "# Home\n\nbody\n").unwrap();
+        let (_fixture, result) = build_with_test_webui(&BuildOptions {
+            src,
+            out: out.clone(),
+            site_url: None,
+            default_lang: Some("en".to_string()),
+        });
+        result.expect("build ok");
+        let raw = std::fs::read_to_string(out.join("docs-manifest.json")).expect("manifest");
+        let json: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        json["site"].clone()
+    }
+
+    #[test]
+    fn favicon_falls_back_to_the_configured_logo_url() {
+        let site = build_manifest_site_icon("logo = \"https://celestia.world/logos/kirino.webp\"");
+        assert_eq!(
+            site["favicon"].as_str().unwrap(),
+            "https://celestia.world/logos/kirino.webp",
+            "a site that names only a logo must not ship an empty tab: {site}"
+        );
+        assert_eq!(
+            site["logo"].as_str().unwrap(),
+            "https://celestia.world/logos/kirino.webp"
+        );
+    }
+
+    #[test]
+    fn favicon_falls_back_to_an_auto_detected_local_logo() {
+        // (Write into a fresh dir: the helper consumes its own tempdir, so
+        // this test inlines the fixture to plant a logo FILE for detection.)
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        let out = dir.path().join("out");
+        std::fs::create_dir_all(src.join("en")).unwrap();
+        std::fs::write(
+            src.join("lagrange.toml"),
+            "[site]\ntitle = \"S\"\n[languages]\ndefault = \"en\"\norder = [\"en\"]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            src.join("en").join("SUMMARY.md"),
+            "# Summary\n\n[Home](./README.md)\n",
+        )
+        .unwrap();
+        std::fs::write(src.join("en").join("README.md"), "# Home\n\nbody\n").unwrap();
+        std::fs::write(src.join("logo.webp"), b"fake").unwrap();
+        let (_fixture, result) = build_with_test_webui(&BuildOptions {
+            src,
+            out: out.clone(),
+            site_url: None,
+            default_lang: Some("en".to_string()),
+        });
+        result.expect("build ok");
+        let raw = std::fs::read_to_string(out.join("docs-manifest.json")).expect("manifest");
+        let json: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let site = json["site"].clone();
+        assert_eq!(site["logo"].as_str().unwrap(), "/logo.webp", "{site}");
+        assert_eq!(
+            site["favicon"].as_str().unwrap(),
+            "/logo.webp",
+            "the detected logo doubles as the icon: {site}"
+        );
+    }
+
+    #[test]
+    fn explicit_favicon_outranks_the_logo_fallback() {
+        let site = build_manifest_site_icon(
+            "logo = \"https://celestia.world/logos/kirino.webp\"\nfavicon = \"/favicon.svg\"",
+        );
+        assert_eq!(
+            site["favicon"].as_str().unwrap(),
+            "/favicon.svg",
+            "an explicit favicon must never be overridden by the logo: {site}"
+        );
+    }
+
+    #[test]
+    fn site_without_any_icon_asset_keeps_a_null_favicon() {
+        let site = build_manifest_site_icon("");
+        assert!(
+            site["favicon"].is_null(),
+            "no config, no detected file, no logo → no link at all: {site}"
+        );
+        assert!(site["logo"].is_null(), "{site}");
     }
 }
