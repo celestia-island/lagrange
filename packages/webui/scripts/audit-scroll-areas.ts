@@ -152,7 +152,7 @@ export const ALLOWLIST: AllowEntry[] = [
     mode: "family",
     value: ".xterm",
     reason:
-      "a THIRD-PARTY sheet: hikari's HkTerminal imports @xterm/xterm/css/xterm.css statically, so every bundle that renders the terminal demo carries `.xterm .xterm-viewport { overflow-y: scroll }` (xterm drives that viewport itself — its own chrome, its own scroll position, no overlay hook). Not a host surface this audit can upgrade, and not ours to restyle; the terminal's outer box is the host's and does take the family bar. Pinned by the demo build (HkTerminal.tsx:16) — if xterm ever ships a managed bar this entry is what --tighten drops.",
+      "a THIRD-PARTY sheet: hikari's HkTerminal (packages/vue/src/components/HkTerminal.tsx:16) imports @xterm/xterm/css/xterm.css statically, so every bundle that renders the terminal demo carries `.xterm .xterm-viewport { overflow-y: scroll }` (xterm drives that viewport itself — its own chrome, its own scroll position, no overlay hook). Not a host surface this audit can upgrade and not ours to restyle: the host owns the terminal's OUTER box (`.hk-terminal` is `overflow: hidden` and paints no bar of its own), the inner viewport is xterm's. Pinned by the selftest + vitest twins (MUT:allow-xterm) — if xterm ever ships a managed bar this entry is what --tighten drops.",
   },
   {
     mode: "family",
