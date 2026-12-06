@@ -7,6 +7,10 @@ allowBuilds:
 # trap, _ledger/toolchain-pnpm.md).
 minimumReleaseAge: 1440
 minimumReleaseAgeExclude:
+  # Same-day pickup (2026-12-07): the scroll scope + natural wheel arbitration
+  # (hikari#1791, 0.55.551) — the family docs shell redirects a trackpad gesture
+  # over the sidebar to the reading pane until that pane is exhausted.
+  - '@celestia-island/hikari@0.55.552'
   # Exact pins, not chest's bare-name shape: this repo commits no
   # lockfile and CI installs with --no-frozen-lockfile, so a bare-name
   # exemption would let every deploy re-resolve to the newest hikari in
