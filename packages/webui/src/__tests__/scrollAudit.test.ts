@@ -446,22 +446,41 @@ describe("the IO shell's ratchet wiring", () => {
     }
   });
 
-  it("refuses --tighten that would widen the baseline, leaving the file untouched", () => {
-    const out = scratchOut({ "assets/docs/style-x.css": ".known { overflow: auto; } .fresh { overflow-y: scroll; }" });
+  it("refuses --tighten that would widen, and refuses to retire closed entries without --accept-closed", () => {
+    const out = scratchOut({
+      "assets/docs/style-x.css": ".known { overflow: auto; } .fresh { overflow-y: scroll; } .unknown { overflow: auto; }",
+    });
     const baselinePath = join(out, "baseline.json");
-    const before = JSON.stringify({ $comment: [], entries: [{ kind: "css", lane: "client", target: ".known", declaration: "overflow: auto" }] }, null, 2);
-    writeFileSync(baselinePath, `${before}\n`, "utf8");
+    const seeded = JSON.stringify({ $comment: [], entries: [
+      { kind: "css", lane: "client", target: ".known", declaration: "overflow: auto" },
+      { kind: "css", lane: "client", target: ".fresh", declaration: "overflow-y: scroll" },
+    ] }, null, 2);
+    writeFileSync(baselinePath, `${seeded}\n`, "utf8");
     const lines: string[] = [];
     try {
-      const code = runScrollAudit({ out, baselinePath, tighten: true, log: (l) => lines.push(l), warn: (l) => lines.push(l) });
-      expect(code).toBe(1);
-      expect(lines.some((l) => l.includes("NEW"))).toBe(true);
-      expect(readFileSync(baselinePath, "utf8")).toBe(`${before}\n`);
-      // The shrink direction still works: with the fresh surface gone the
-      // same tighten rewrites.
+      // Widen direction: the shipped CSS carries a surface the baseline
+      // does not know (.unknown) — the tighten refuses and the file stays put.
+      const widenCode = runScrollAudit({ out, baselinePath, tighten: true, log: (l) => lines.push(l), warn: (l) => lines.push(l) });
+      expect(widenCode).toBe(1);
+      expect(lines.some((l) => l.includes(".unknown") && l.includes("NEW"))).toBe(true);
+      expect(readFileSync(baselinePath, "utf8")).toBe(`${seeded}\n`);
+      // Retirement direction: the fresh surface is GONE from the shipped
+      // CSS, so .fresh is judged closed — the tighten REFUSES until
+      // --accept-closed names the drop (253f-r3: it used to retire the
+      // entry silently).
       writeFileSync(join(out, "assets", "docs", "style-x.css"), ".known { overflow: auto; }", "utf8");
-      expect(runScrollAudit({ out, baselinePath, tighten: true, log: (l) => lines.push(l), warn: (l) => lines.push(l) })).toBe(0);
-      expect(JSON.parse(readFileSync(baselinePath, "utf8")).entries).toHaveLength(1);
+      const seededBefore = readFileSync(baselinePath, "utf8");
+      const refuseCode = runScrollAudit({ out, baselinePath, tighten: true, log: (l) => lines.push(l), warn: (l) => lines.push(l) });
+      expect(refuseCode).toBe(1);
+      expect(lines.some((l) => l.includes(".fresh") && l.includes("retired"))).toBe(true);
+      expect(readFileSync(baselinePath, "utf8")).toBe(seededBefore);
+      // Confirmed: the drop lands, .known survives with its fingerprint.
+      expect(
+        runScrollAudit({ out, baselinePath, tighten: true, acceptClosed: true, log: (l) => lines.push(l), warn: (l) => lines.push(l) }),
+      ).toBe(0);
+      const after = JSON.parse(readFileSync(baselinePath, "utf8"));
+      expect(after.entries).toHaveLength(1);
+      expect(after.entries[0]!.target).toBe(".known");
     } finally {
       rmSync(out, { recursive: true, force: true });
     }

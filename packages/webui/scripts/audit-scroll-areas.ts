@@ -759,8 +759,8 @@ export const BASELINE_COMMENT = [
   "CSS or landed HTML creates WITHOUT a hikari-managed scrollbar in the same",
   "rule and WITHOUT an allowlist reason — a bare surface accepted for now, each",
   "with its own `reason` (reach, why accepted, the wave that will fix it).",
-  "Reasons name files and rules, never line numbers: lines drift, names are",
-  "findable.",
+  "Reasons name files and rules (line numbers are optional hints: lines",
+  "drift, names are findable).",
   "",
   "Semantics:",
   "  - a finding OUTSIDE this file reds `build:docs:all` (new native-bar risk);",
@@ -768,8 +768,10 @@ export const BASELINE_COMMENT = [
   "    compile-time nag);",
   "  - an entry whose finding disappeared from a lane this run SCANNED is",
   "    reported with `ratchet:` — review it, then run",
-  "    `node scripts/audit-scroll-areas.ts --tighten` to rewrite this file;",
-  "    --tighten refuses when findings would be ADDED;",
+  "    `node scripts/audit-scroll-areas.ts --tighten --accept-closed` to",
+  "    rewrite this file; --tighten refuses when findings would be ADDED,",
+  "    and refuses to retire disappeared entries until --accept-closed",
+  "    names that decision (retirement is never silent);",
   "  - entries this run could not judge (their lane was not scanned: the",
   "    engine sheet is absent from a fixture-only out directory, or a",
   "    stylesheet-only run scanned no pages) are neither closed nor tightened",
@@ -805,6 +807,10 @@ export const BASELINE_COMMENT = [
 export interface AuditOptions {
   out?: string;
   tighten?: boolean;
+  /** Confirm dropping closed baseline entries on --tighten. Without it a
+   *  tighten that would retire judged-but-vanished entries refuses (exit 1)
+   *  and prints them — the retirement of real accounting is never silent. */
+  acceptClosed?: boolean;
   selftest?: boolean;
   /** Baseline path override — the seam the tests use to exercise missing /
    *  refused-widen ratchet behavior without touching the real file. */
@@ -871,10 +877,20 @@ export function runScrollAudit(opts: AuditOptions = {}): number {
     return 1;
   }
   if (opts.tighten) {
-    const closedCount = report.ratchet?.closed.length ?? 0;
+    const closed = report.ratchet?.closed ?? [];
+    // Retirement of real accounting is never silent: a tighten that would
+    // drop judged-but-vanished entries refuses until --accept-closed names
+    // the decision (the baseline's own $comment promises this review step).
+    if (closed.length > 0 && opts.acceptClosed !== true) {
+      for (const entry of closed) {
+        log(`  retired: ${entryFingerprint(entry)} — run again with --accept-closed to drop it`);
+      }
+      log(`audit-scroll-areas: ${closed.length} baseline entr(y/ies) no longer occur; rerun with --accept-closed to confirm the drop`);
+      return 1;
+    }
     const entries = tightenedEntries(report.findings, baseline ?? undefined, report.lanes);
     writeFileSync(baselinePath, baselineJson({ $comment: BASELINE_COMMENT, entries }), "utf8");
-    log(`audit-scroll-areas: baseline ${baseline === undefined ? "seeded" : "rewritten"} — ${report.findings.length} finding(s), ${closedCount} closed entr(y/ies) dropped, ${entries.length - report.findings.length} unscanned-lane entr(y/ies) carried`);
+    log(`audit-scroll-areas: baseline ${baseline === undefined ? "seeded" : "rewritten"} — ${report.findings.length} finding(s), ${closed.length} closed entr(y/ies) dropped, ${entries.length - report.findings.length} unscanned-lane entr(y/ies) carried`);
     return 0;
   }
   log(`audit-scroll-areas: OK (${report.ratchet?.persistent.length ?? 0} baseline surface(s) nagged, nothing new)`);
@@ -1047,7 +1063,7 @@ export function selftest(log: (line: string) => void, warn: (line: string) => vo
 // Self-execute only as a script: the test file imports the helpers.
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const argv = process.argv.slice(2).filter((a, i, all) => !(i > 0 && all[i - 1] === "--out"));
-  const unknown = argv.filter((a) => a !== "--selftest" && a !== "--tighten" && a !== "--out");
+  const unknown = argv.filter((a) => a !== "--selftest" && a !== "--tighten" && a !== "--accept-closed" && a !== "--out");
   if (unknown.length > 0) {
     console.error(`usage: node scripts/audit-scroll-areas.ts [--out <dir>] [--tighten] [--selftest] (unknown: ${unknown.join(", ")})`);
     process.exit(2);
@@ -1056,6 +1072,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
   process.exitCode = runScrollAudit({
     out: outAt >= 0 ? process.argv[outAt + 1] : undefined,
     tighten: process.argv.includes("--tighten"),
+    acceptClosed: process.argv.includes("--accept-closed"),
     selftest: process.argv.includes("--selftest"),
   });
 }
