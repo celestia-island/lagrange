@@ -505,7 +505,14 @@ const CLASS_ATTR_RE = (quote: string): RegExp => new RegExp(`\\bclass\\s*=\\s*${
  *  file (see fingerprintOf), so duplicates only widen the report. The first
  *  sighting's file and line are kept as the example; pass `seen` across a
  *  whole run to keep that sighting stable. */
+/** Inline findings of THIS page only: `seen` carries the run-wide
+ *  deduplication state (the same shell element repeats on every page and
+ *  the ratchet fingerprints without the file), but the return value is
+ *  the findings THIS call created — so a caller accumulating across
+ *  pages grows by exactly the new ones instead of re-collecting every
+ *  earlier page's findings each time. */
 export function htmlScrollFindings(html: string, file: string, allowlist: AllowEntry[] = ALLOWLIST, seen: Map<string, ScrollFinding> = new Map()): ScrollFinding[] {
+  const fresh: ScrollFinding[] = [];
   for (const match of html.matchAll(TAG_RE)) {
     const tag = match[1]!.toLowerCase();
     const attrs = match[2] ?? "";
@@ -524,17 +531,19 @@ export function htmlScrollFindings(html: string, file: string, allowlist: AllowE
       if (seen.has(fingerprint)) continue;
       const allow = classTokens.map((t) => allowlistedClass(t, allowlist)).find((hit) => hit !== null) ?? null;
       if (allow !== null) continue;
-      seen.set(fingerprint, {
+      const finding: ScrollFinding = {
         file,
         kind: "inline",
         target: label,
         declaration,
         line: lineOf(html, match.index ?? 0),
         reason: `inline style makes this element a scroll container; its classes (${classTokens.join(", ") || "none"}) hit no allowlist entry — may render a browser-native scrollbar`,
-      });
+      };
+      seen.set(fingerprint, finding);
+      fresh.push(finding);
     }
   }
-  return [...seen.values()];
+  return fresh;
 }
 
 // ── ratchet ─────────────────────────────────────────────────────────────────
@@ -1008,7 +1017,9 @@ export function selftest(log: (line: string) => void, warn: (line: string) => vo
   ok("selftest: classless pre reported", f5.some((f) => f.target === "pre" && f.declaration === "overflow: scroll"));
   const seenA = new Map(f5.map((f) => [fingerprintOf(f), f]));
   const again = htmlScrollFindings(html, "en/b.html", ALLOWLIST, seenA);
-  ok("selftest: same element on another page not re-reported", again.length === f5.length && !again.some((f) => f.file === "en/b.html"));
+  ok("selftest: same element on another page yields no NEW finding", again.length === 0);
+  const otherPage = htmlScrollFindings('<div class="other-page-only" style="overflow-x:scroll">x</div>', "en/b.html", ALLOWLIST, seenA);
+  ok("selftest: a different element on another page yields exactly that one", otherPage.length === 1 && otherPage[0]!.target === "div.other-page-only");
 
   // 6. fingerprints are formatting- and case-stable (minified == pretty).
   const pretty = cssScrollFindings(".diag-preview {\n  overflow: auto;\n}", "a.css")[0]!;

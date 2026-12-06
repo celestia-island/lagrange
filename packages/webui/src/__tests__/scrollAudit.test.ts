@@ -31,6 +31,7 @@ import {
   selectorSegments,
   stripCssComments,
   tightenedEntries,
+  type ScrollFinding,
 } from "../../scripts/audit-scroll-areas.ts";
 
 describe("css findings", () => {
@@ -158,6 +159,31 @@ describe("allowlist", () => {
     const seen = new Map(first.map((f) => [fingerprintOf(f), f]));
     const second = htmlScrollFindings(html, "zh-Hans/a.html", ALLOWLIST, seen);
     expect(second.filter((f) => f.file === "zh-Hans/a.html")).toHaveLength(0);
+  });
+
+  // MUT:inline-accumulate — htmlScrollFindings returns THIS call's new
+  // findings only, never the whole accumulated seen map: a run that
+  // accumulates across pages must grow by exactly the new findings, or a
+  // single inline element on a many-page site floods the report (the
+  // reviewer's 10-page probe printed one NEW finding six times).
+  it("returns each call's new findings only, accumulating across pages without duplication", () => {
+    const pageA = '<div class="pane-a" style="overflow:auto">x</div>';
+    const pageB = '<div class="pane-b" style="overflow-y:scroll">x</div>';
+    const seen = new Map<string, ScrollFinding>();
+    const fromA = htmlScrollFindings(pageA, "en/a.html", ALLOWLIST, seen);
+    const fromB = htmlScrollFindings(pageB, "zh-Hans/a.html", ALLOWLIST, seen);
+    expect(fromA).toHaveLength(1);
+    expect(fromB).toHaveLength(1);
+    expect(fromB[0]!.file).toBe("zh-Hans/a.html");
+    const againOnB = htmlScrollFindings(pageB, "ko/a.html", ALLOWLIST, seen);
+    expect(againOnB).toHaveLength(0);
+    const run = auditOutDir(scratchAuditFiles({
+      "assets/docs/style-x.css": ".managed { overflow: auto; scrollbar-width: none; }",
+      "en/a.html": pageA,
+      "zh-Hans/a.html": pageB,
+    }), { entries: [] });
+    expect(run.findings.filter((f) => f.kind === "inline")).toHaveLength(2);
+    expect(new Set(run.findings.filter((f) => f.kind === "inline").map(fingerprintOf)).size).toBe(2);
   });
 });
 
@@ -291,6 +317,18 @@ describe("fingerprints", () => {
     expect(fingerprintOf(engine)).toBe("css | engine | .stage | overflow: auto");
     expect(fingerprintOf(htmlScrollFindings('<div class="p" style="overflow:auto">', "en/x.html")[0]!)).toBe("inline | div.p | overflow: auto");
     expect(fingerprintOf(htmlScrollFindings('<div class="p" style="overflow:auto">', "ko/deep/x.html")[0]!)).toBe("inline | div.p | overflow: auto");
+  });
+
+  // MUT:lane-wide — the engine sheet is recognized by BASENAME EQUALITY,
+  // not a substring: a client file whose name merely CONTAINS
+  // "hikari-components" is a client sheet, and a laneOfSheet mutant using
+  // includes() would mislabel every finding in it as engine.
+  it("labels a lookalike sheet name as client — basename equality, not substring", () => {
+    const lookalike = cssScrollFindings(".s { overflow: auto; }", "assets/docs/my-hikari-components-notes.css")[0]!;
+    expect(fingerprintOf(lookalike)).toBe("css | client | .s | overflow: auto");
+    expect(findingToEntry(lookalike).lane).toBe("client");
+    const engine = cssScrollFindings(".s { overflow: auto; }", "assets/docs/hikari-components.css")[0]!;
+    expect(findingToEntry(engine).lane).toBe("engine");
   });
 });
 
@@ -575,6 +613,17 @@ describe("the committed baseline", () => {
     expect(found.filter((f) => !held.has(f))).toEqual([]);
   });
 });
+
+/** A throwaway out directory from a name→content map. */
+function scratchAuditFiles(files: Record<string, string>): string {
+  const dir = mkdtempSync(join(tmpdir(), "scroll-audit-files-"));
+  for (const [name, content] of Object.entries(files)) {
+    const file = join(dir, name);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, content, "utf8");
+  }
+  return dir;
+}
 
 /** readBaseline against an ad-hoc string: the validator is path-bound, so
  *  the malformed-baseline behavior is exercised through a temp file — the
