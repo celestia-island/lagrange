@@ -1668,14 +1668,20 @@ fn auto_detect_asset(src: &Path, candidates: &[&str]) -> Option<String> {
 }
 
 /// A src-root asset reference → its served URL. A local file name becomes
-/// root-absolute under the site base; an absolute http(s) URL passes
-/// through untouched — the family keeps ONE copy of every brand asset on
-/// the hub site (celestia-island.github.io `res/logos/<slug>.webp`, served
-/// at `celestia.world/logos/…`) and repos reference it cross-origin, so
-/// mangling a configured URL into `{base}/<file name>` would 404 the icon
-/// on every page.
+/// root-absolute under the site base; an absolute http(s) URL (any case —
+/// the same case-fold rule the site's own absolute-HREF lanes live under,
+/// `HTTPS://X` in a hand-written toml is the same URL) and a
+/// protocol-relative `//host/x` pass through untouched — the family keeps
+/// ONE copy of every brand asset on the hub site (celestia-island.github.io
+/// `res/logos/<slug>.webp`, served at `celestia.world/logos/…`) and repos
+/// reference it cross-origin, so mangling a configured URL into
+/// `{base}/<file name>` would 404 the icon on every page.
 fn root_asset_url(path: &str, base: &str) -> String {
-    if path.starts_with("http://") || path.starts_with("https://") {
+    let scheme_form = path.to_ascii_lowercase();
+    if scheme_form.starts_with("http://")
+        || scheme_form.starts_with("https://")
+        || scheme_form.starts_with("//")
+    {
         return path.to_string();
     }
     let name = std::path::Path::new(path)
@@ -2839,6 +2845,22 @@ process.exit(0);
             root_asset_url("http://cdn.example.org/x/y.png", ""),
             "http://cdn.example.org/x/y.png"
         );
+        // Hand-written tomls do not agree on protocol case, and the
+        // site's own absolute-HREF lanes case-fold before the scheme
+        // check (site.rs, the R8 note) — this helper is not the one
+        // exception.
+        assert_eq!(
+            root_asset_url("HTTPS://celestia.world/logos/kirino.webp", ""),
+            "HTTPS://celestia.world/logos/kirino.webp",
+            "an upper-case scheme is the same URL and passes through"
+        );
+        // Protocol-relative form: the engine already declares it external
+        // for redirects; an icon or logo configured this way is off-site
+        // just the same.
+        assert_eq!(
+            root_asset_url("//celestia.world/logos/kirino.webp", "/devtools"),
+            "//celestia.world/logos/kirino.webp"
+        );
     }
 
     #[test]
@@ -2958,5 +2980,43 @@ process.exit(0);
             "no config, no detected file, no logo → no link at all: {site}"
         );
         assert!(site["logo"].is_null(), "{site}");
+    }
+
+    // MUT:favicon-detection-order — reordering the chain to
+    // `config → logo → auto-detect` leaves every other icon test green
+    // (this fixture is the only one that plants BOTH candidates), so
+    // this test is the sole pin on "a detected favicon outranks the
+    // logo fallback".
+    #[test]
+    fn auto_detected_favicon_outranks_the_detected_logo() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        let out = dir.path().join("out");
+        std::fs::create_dir_all(src.join("en")).unwrap();
+        std::fs::write(
+            src.join("lagrange.toml"),
+            "[site]\ntitle = \"S\"\n[languages]\ndefault = \"en\"\norder = [\"en\"]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            src.join("en").join("SUMMARY.md"),
+            "# Summary\n\n[Home](./README.md)\n",
+        )
+        .unwrap();
+        std::fs::write(src.join("en").join("README.md"), "# Home\n\nbody\n").unwrap();
+        std::fs::write(src.join("favicon.png"), b"fake").unwrap();
+        std::fs::write(src.join("logo.webp"), b"fake").unwrap();
+        let (_fixture, result) = build_with_test_webui(&BuildOptions {
+            src,
+            out: out.clone(),
+            site_url: None,
+            default_lang: Some("en".to_string()),
+        });
+        result.expect("build ok");
+        let raw = std::fs::read_to_string(out.join("docs-manifest.json")).expect("manifest");
+        let json: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let site = &json["site"];
+        assert_eq!(site["favicon"].as_str().unwrap(), "/favicon.png", "{site}");
+        assert_eq!(site["logo"].as_str().unwrap(), "/logo.webp", "{site}");
     }
 }

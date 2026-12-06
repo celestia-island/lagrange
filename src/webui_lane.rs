@@ -364,6 +364,26 @@ mod tests {
         }
         assert!(!json.contains("default_lang"), "snake_case leaked: {json}");
         assert!(!json.contains("build_stamp"), "snake_case leaked: {json}");
+
+        // The site icon rides the same camelCase contract; None
+        // serializes as null — the TS seam test (manifestSeam.test.ts)
+        // pins the URL form from its side, so a rename or a
+        // null-vs-absent drift cannot blank every page's tab icon while
+        // both gates stay green.
+        assert!(
+            json.contains("\"favicon\":null"),
+            "missing null favicon: {json}"
+        );
+        let mut icon_site = site();
+        icon_site.favicon = Some("https://celestia.world/logos/lagrange.webp".into());
+        let icon_json = serialize(&ManifestInputs {
+            site: icon_site,
+            ..inputs
+        });
+        assert!(
+            icon_json.contains("\"favicon\":\"https://celestia.world/logos/lagrange.webp\""),
+            "manifest missing the favicon URL: {icon_json}"
+        );
         // Empty section hrefs must serialize (the shell keys groups off
         // them), and math flags must be present explicitly.
         assert!(json.contains("\"math\":false"), "{json}");

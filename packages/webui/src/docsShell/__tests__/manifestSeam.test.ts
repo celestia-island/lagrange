@@ -8,7 +8,7 @@
 // redirects landed on the wrong language.
 import { describe, expect, it } from "vitest";
 import { defaultRedirectUrl, redirectStub } from "../redirect";
-import type { Manifest } from "../template";
+import { languageRootStubs, pageTemplate, type Manifest } from "../template";
 
 /** EXACT Rust-emitted shape (serde camelCase). Keep in lockstep with
  *  the Rust test's structs. The live-example additions — a page variant's
@@ -28,7 +28,7 @@ const RUST_MANIFEST_JSON = `{
       { "code": "zh-Hans", "label": "简体中文" }
     ],
     "buildStamp": "0.2.12 · 2026-11-22",
-    "favicon": null,
+    "favicon": "https://celestia.world/logos/lagrange.webp",
     "sidebarExpand": "auto"
   },
   "pages": [
@@ -62,9 +62,48 @@ describe("docs-manifest Rust→TS seam", () => {
     // The two fields the snake_case regression blanked.
     expect(m.site.defaultLang).toBe("zh-Hans");
     expect(m.site.buildStamp).toBe("0.2.12 · 2026-11-22");
+    // The site icon: pinned on the Rust side by webui_lane.rs's
+    // serialization test (same URL form) — a rename or a null-vs-absent
+    // drift here must not be able to blank every page's tab icon while
+    // both gates stay green.
+    expect(m.site.favicon).toBe("https://celestia.world/logos/lagrange.webp");
     expect(m.site.langs).toHaveLength(2);
     expect(m.pages[0]?.langs["zh-Hans"]?.math).toBe(true);
     expect(m.navs["en"]?.[0]?.children?.[0]?.href).toBe("guides/architecture.html");
+  });
+
+  // MUT: M-manifest-favicon-seam — the Rust-emitted icon value must
+  // reach EVERY emitted head through the parsed manifest (page heads and
+  // redirect stubs alike). Breaking either pass — dropping the field on
+  // the way into pageTemplate, or losing it between the manifest and a
+  // stub — turns this test red while every unit-level fixture (which
+  // builds Manifest objects by hand) stays green.
+  it("carries the Rust-emitted favicon into page heads and redirect stubs", () => {
+    const m = JSON.parse(RUST_MANIFEST_JSON) as Manifest;
+    const assets = { entryJs: "docsMain-abc.js", cssFiles: ["docsMain-abc.css"] };
+    const page = pageTemplate({
+      site: m.site,
+      lang: "en",
+      title: "Architecture",
+      url: "/en/guides/architecture.html",
+      body: "<p>x</p>",
+      dataJson: "{}",
+      assets,
+      base: "",
+      math: false,
+    });
+    expect(page).toContain(
+      '<link rel="icon" href="https://celestia.world/logos/lagrange.webp">',
+    );
+    const stubs = languageRootStubs(m);
+    // The fixture has no authored index, so BOTH languages must yield a
+    // root stub — a zero-iteration loop would silently pass the tail.
+    expect(stubs.map((s) => s.path)).toEqual(["en/index.html", "zh-Hans/index.html"]);
+    for (const stub of stubs) {
+      expect(stub.html, stub.path).toContain(
+        '<link rel="icon" href="https://celestia.world/logos/lagrange.webp">',
+      );
+    }
   });
 
   it("parses the live-example additions under their camelCase names", () => {
