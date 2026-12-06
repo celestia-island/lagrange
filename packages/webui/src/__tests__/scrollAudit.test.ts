@@ -14,6 +14,7 @@ import { describe, expect, it } from "vitest";
 import {
   ALLOWLIST,
   allowlistedClass,
+  BASELINE_COMMENT,
   allowlistedSelector,
   auditOutDir,
   BASELINE,
@@ -601,6 +602,18 @@ describe("the IO shell's ratchet wiring", () => {
 });
 
 describe("the committed baseline", () => {
+  // MUT:comment-drift — the script's BASELINE_COMMENT generator and the
+  // committed JSON's $comment must stay byte-identical: the generator
+  // rewrites $comment on every --tighten, so a drift means the committed
+  // copy teaches readers a stale usage contract (the --accept-closed gate
+  // shipped once with exactly this drift, caught in review round 253g).
+  it("keeps the committed $comment in lockstep with the script's generator", () => {
+    const baselinePath = resolve(dirname(fileURLToPath(import.meta.url)), "../../scripts/scroll-audit-baseline.json");
+    const committed = JSON.parse(readFileSync(baselinePath, "utf8"));
+    expect(committed.$comment).toBe(BASELINE_COMMENT);
+  });
+
+
   it("exists, shape-checks, and carries the known bare surfaces with curated reasons", () => {
     const { baseline, problem } = readBaseline(BASELINE);
     expect(problem).toBeUndefined();
