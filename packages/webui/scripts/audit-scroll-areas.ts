@@ -771,7 +771,9 @@ export const BASELINE_COMMENT = [
   "    `node scripts/audit-scroll-areas.ts --tighten --accept-closed` to",
   "    rewrite this file; --tighten refuses when findings would be ADDED,",
   "    and refuses to retire disappeared entries until --accept-closed",
-  "    names that decision (retirement is never silent);",
+  "    names that decision (retirement is never silent); unjudged entries",
+  "    (a lane this run did NOT scan) never emit the `ratchet:` line —",
+  "    they need a real --out run of that lane to be judged at all;",
   "  - entries this run could not judge (their lane was not scanned: the",
   "    engine sheet is absent from a fixture-only out directory, or a",
   "    stylesheet-only run scanned no pages) are neither closed nor tightened",
@@ -852,7 +854,7 @@ export function runScrollAudit(opts: AuditOptions = {}): number {
     log(`  · ${unjudged.length} baseline entr(y/ies) in lanes this run did not scan (scanned: ${[...report.lanes].join(", ") || "none"}) — carried, not judged`);
   }
   for (const entry of report.ratchet?.closed ?? []) {
-    log(`  ratchet: ${entryFingerprint(entry)} no longer occurs — run --tighten to drop it from the baseline`);
+    log(`  ratchet: ${entryFingerprint(entry)} no longer occurs — review it, then run --tighten --accept-closed to drop it from the baseline`);
   }
   const heldReasons = new Map<string, string>();
   for (const entry of (baseline ?? { entries: [] }).entries) {

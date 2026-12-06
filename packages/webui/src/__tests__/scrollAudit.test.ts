@@ -249,6 +249,21 @@ describe("css nesting is fail-visible", () => {
   // unparsed-nesting accounting, with NEITHER its own declarations NOR the
   // nested ones judged: a scrollbar-width sitting only in the nested block
   // must not launder an outer overflow into silence.
+  // MUT:bare-reset-guard — `base.length > 0` in webkitHiddenSelectors keeps
+  // a BARE `::-webkit-scrollbar { display: none }` (no selector prefix, so
+  // its stripped base is "") out of the exemption set; deleting the guard
+  // let the bare reset swallow every finding in the file (253g-r3). This
+  // negative test pins that the bare form exempts nothing.
+  it("does not let a bare webkit reset exempt anything", () => {
+    const findings = cssScrollFindings(
+      "::-webkit-scrollbar { display: none; } .k { overflow-x: auto; } .j { overflow-y: scroll; }",
+      "x.css",
+    );
+    expect(fingerprintOf(findings[0]!)).toBe("css | client | .k | overflow-x: auto");
+    expect(fingerprintOf(findings[1]!)).toBe("css | client | .j | overflow-y: scroll");
+    expect(findings).toHaveLength(2);
+  });
+
   it("reports a nested rule as unparsed-nesting and skips its body", () => {
     const findings = cssScrollFindings(".outer { overflow: auto; .inner { overflow: hidden; } }", "x.css");
     expect(findings).toHaveLength(1);
