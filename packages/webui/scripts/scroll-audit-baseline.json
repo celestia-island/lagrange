@@ -1,0 +1,47 @@
+{
+  "$comment": "Ratchet baseline of the scroll-overflow audit (scripts/audit-scroll-areas.ts).\nEvery entry is a scroll container (overflow: auto|scroll|overlay) the shipped\nCSS or landed HTML creates WITHOUT a hikari-managed scrollbar in the same\nrule and WITHOUT an allowlist reason — a bare surface accepted for now, each\nwith its own `reason` (reach, why accepted, the wave that will fix it).\nReasons name files and rules (line numbers are optional hints: lines\ndrift, names are findable).\n\nSemantics:\n  - a finding OUTSIDE this file reds `build:docs:all` (new native-bar risk);\n  - an entry still present warns on every build, quoting its reason (the\n    compile-time nag);\n  - an entry whose finding disappeared from a lane this run SCANNED is\n    reported with `ratchet:` — review it, then run\n    `node scripts/audit-scroll-areas.ts --tighten --accept-closed` to\n    rewrite this file; --tighten refuses when findings would be ADDED,\n    and refuses to retire disappeared entries until --accept-closed\n    names that decision (retirement is never silent); unjudged entries\n    (a lane this run did NOT scan) never emit the `ratchet:` line —\n    they need a real --out run of that lane to be judged at all;\n  - entries this run could not judge (their lane was not scanned: the\n    engine sheet is absent from a fixture-only out directory, or a\n    stylesheet-only run scanned no pages) are neither closed nor tightened\n    away — they are carried verbatim until a run scans that lane;\n  - fingerprints carry a lane (client/engine) + selector/element +\n    declaration — never a content-hashed filename or a page path (both\n    churn; see fingerprintOf in the script);\n  - curated `reason` fields survive --tighten (carried over by fingerprint);\n  - CSS nesting inside a rule is not parsed: the outer rule lands as an\n    `unparsed-nesting` accounting entry covering the whole nested subtree,\n    and nested selectors are never judged as their own rules (so no\n    prelude, garbage or real, can be absorbed by the allowlist);\n  - the artifact walk skips symlinks (same rule as the bundle scan): a\n    linked-out stylesheet or page is not this build's to judge.\n\nExemption policy (R1/R3): no blanket .hk-/.hi- prefixes — the install tree\nships no scrollbar contract to trust, so this audit observes the landed CSS.\nAllowlist entries are the lagrange runtime upgrade shells (which the boot\npass re-writes in place) and the search panel; a ::-webkit-scrollbar hide\nrule exempts only its own single-compound selector (overflow does not\ninherit — a descendant renders its own bar and needs its own hide). Every\nother bare surface (hikari's own sheets included) is accounted here and\nconverges via --tighten.\n\nCoverage boundary of the seeded baseline: taken from this package's own\nbuild (the check-ssr-bundle fixture site: full client CSS + shell HTML).\nThe `css | engine` entries name the engine-written sheet (generated in\ntheme.rs, written out by site.rs beside the other webui assets) and can\nonly be JUDGED by a real engine `--out` run; a fixture run carries them\nunjudged.",
+  "entries": [
+    {
+      "kind": "css",
+      "lane": "client",
+      "target": ".hk-scroll-container[data-axis=horizontal]>.hk-scroll-container-viewport",
+      "declaration": "overflow: auto hidden",
+      "reason": "hikari HkScrollContainer 横向视口的轴特化规则。元素级受管：同文件基规则 .hk-scroll-container-viewport{scrollbar-width:none} 对同一元素生效（产物 CSS 实证），该复合规则只是没带自己的副本；上游把 scrollbar-width 折进复合规则即可收敛。"
+    },
+    {
+      "kind": "css",
+      "lane": "client",
+      "target": ".lagrange-docs-body .lg-diagram-preview",
+      "declaration": "overflow: auto",
+      "reason": "真裸：图卡预览区（mermaid/数学画布）原生条。已接受面，后续 UI 波次立项。"
+    },
+    {
+      "kind": "css",
+      "lane": "client",
+      "target": ".lagrange-docs-body .lg-live-stage",
+      "declaration": "overflow: auto",
+      "reason": "真裸：示例舞台 70vh 内滚动原生条。已接受面，后续 UI 波次立项。"
+    },
+    {
+      "kind": "css",
+      "lane": "client",
+      "target": ".lagrange-docs-body pre:not(.hk-code-highlight-code)",
+      "declaration": "overflow: auto",
+      "reason": "正文通用 pre 兜底规则。渲染器自产的可达 pre 全部是 hikari 卡（pre.hk-code-highlight-code，被 :not() 排除；live 源码视图也是 CodeHighlight 卡，render.rs 的 live_source_pane），本规则实际触达 = (a) 永不显示的复制载荷 raw pre（.lg-live-raw：liveDemos.ts「The raw panes are never shown」+ docsContent.scss 的 .lg-live-raw 兜底规则 display:none 双保险 + 引擎内联隐藏；.lg-diagram-raw：引擎内联隐藏）与 (b) 作者手写的字面 <pre>（渲染器从不产裸 pre，但页面源码写得出——那是一个真原生条，已接受，后续 UI 波次一并立项）。另：.lg-live-source pre 只有 margin/border 声明无 overflow（docsContent.scss 的 .lg-live-source pre 规则），不构成裸面。"
+    },
+    {
+      "kind": "css",
+      "lane": "client",
+      "target": ".lagrange-docs-search-hit-snippet table",
+      "declaration": "overflow-x: auto",
+      "reason": "真裸：搜索摘要卡里的 markdown 表格横向原生条。已接受面，后续 UI 波次立项（可 --tighten 收敛）。"
+    },
+    {
+      "kind": "css",
+      "lane": "engine",
+      "target": ".hk-code-highlight-code",
+      "declaration": "overflow-x: auto",
+      "reason": "引擎 sheet（theme.rs 生成、site.rs 落盘）里代码卡 pre 的滚动声明（R1 复核实证）。boot 后被 mountCodeScrollShells 包进 .lagrange-docs-code-scroll[data-overlay]，docsShell.scss 的该状态规则给这个 pre 补 scrollbar-width:none + ::-webkit-scrollbar{display:none}；no-JS 原生条为文档化降级形态。进基线不进 allowlist：上游 sheet 自身修复即可 --tighten 收敛。client lane 的 style-*.css 对该类只有 scrollbar-width:none（无 overflow 声明），不产生 client finding。"
+    }
+  ]
+}

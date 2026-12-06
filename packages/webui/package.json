@@ -12,7 +12,8 @@
     "build:docs": "vite build --mode docs-client",
     "build:docs:ssr": "vite build --mode docs-ssr",
     "check:ssr-bundle": "node scripts/check-ssr-bundle.ts",
-    "build:docs:all": "pnpm build:demos && pnpm build:docs && pnpm build:docs:ssr && pnpm check:ssr-bundle"
+    "audit:scroll-areas": "node scripts/audit-scroll-areas.ts",
+    "build:docs:all": "pnpm build:demos && pnpm build:docs && pnpm build:docs:ssr && pnpm check:ssr-bundle && pnpm audit:scroll-areas"
   },
   "dependencies": {
     "@celestia-island/hikari": "^0.55",
