@@ -107,8 +107,16 @@ export function fingerprintOf(f: ScrollFinding): string {
   return [f.kind, lane, f.target, f.declaration].filter((part) => part !== null).join(" | ");
 }
 
+/** The lane a stylesheet belongs to: the engine's sheet (site.rs writes
+ *  exactly this one name) or everything else from the client bundle. The
+ *  ONE basename predicate — fingerprinting, baseline entries and the
+ *  scanned-lane set all read it, so none can drift from the others. */
+export function laneOfSheet(file: string): "engine" | "client" {
+  return (file.split("/").pop() ?? file) === ENGINE_SHEET ? "engine" : "client";
+}
+
 function basenameIsEngineSheet(file: string): boolean {
-  return (file.split("/").pop() ?? file) === ENGINE_SHEET;
+  return laneOfSheet(file) === "engine";
 }
 
 // ── allowlist ───────────────────────────────────────────────────────────────
@@ -224,12 +232,15 @@ export interface CssRule {
   open: number;
 }
 
-type ParseFrame = { kind: "at"; prelude: string } | { kind: "rule"; rule: CssRule };
+type ParseFrame = { kind: "at"; prelude: string } | { kind: "rule"; rule: CssRule } | { kind: "skipped" };
 
 /** Every style rule at any brace depth (at-rule blocks descended, not
  *  reported as rules). Strings are skipped so `content: "{"` cannot
  *  desync the brace count. A block opened inside a RULE marks that rule
- *  `nested` — fail-visible, never parsed. */
+ *  `nested` — fail-visible, never parsed: the whole nested subtree is
+ *  covered by the parent's `unparsed-nesting` accounting and none of it
+ *  is judged as its own rules (a garbage or real prelude can never be
+ *  absorbed by the allowlist). */
 export function parseCssRules(text: string): CssRule[] {
   const rules: CssRule[] = [];
   const stack: ParseFrame[] = [];
@@ -248,6 +259,16 @@ export function parseCssRules(text: string): CssRule[] {
         // Any block inside a rule (nested rule or at-rule) is unparsed
         // nesting; the parent rule's body is reported, not scanned.
         parent.rule.nested.push(prelude.length > 0 ? prelude : "(anonymous block)");
+        stack.push({ kind: "skipped" });
+        preludeStart = i + 1;
+        i += 1;
+        continue;
+      }
+      if (parent !== undefined && parent.kind === "skipped") {
+        stack.push({ kind: "skipped" });
+        preludeStart = i + 1;
+        i += 1;
+        continue;
       }
       if (prelude.startsWith("@")) {
         stack.push({ kind: "at", prelude });
@@ -266,9 +287,10 @@ export function parseCssRules(text: string): CssRule[] {
       i += 1;
       continue;
     }
-    if (ch === ";" && stack.length === 0) {
-      // An at-rule header's terminator (@charset/@import): its prelude must
-      // not leak into the next rule's selector.
+    if (ch === ";") {
+      // A declaration terminator — including one right before a nested
+      // block, whose prelude must be the nested selector alone, never
+      // "outer declaration text; nested selector".
       preludeStart = i + 1;
     }
     i += 1;
@@ -376,9 +398,25 @@ export function scrollingAxes(prop: string, value: string): { x: boolean; y: boo
 
 const BARE_WEBKIT_RE = /::-webkit-scrollbar(?![\w-])/;
 
-/** Selectors whose webkit scrollbar a rule in this set hides: the base of
- *  any segment carrying the BARE `::-webkit-scrollbar` pseudo (not
- *  `-thumb`/`-track`) whose body says `display: none`. */
+/** True when the selector is ONE compound (no top-level descendant/child
+ *  combinator); `:not(...)`/`[attr]` internals don't count. */
+function isSingleCompound(selector: string): boolean {
+  let depth = 0;
+  for (let i = 0; i < selector.length; i += 1) {
+    const ch = selector[i];
+    if (ch === "(" || ch === "[") depth += 1;
+    else if (ch === ")" || ch === "]") depth -= 1;
+    else if (depth === 0 && (ch === ">" || ch === "+" || ch === "~" || /\s/.test(ch))) return false;
+  }
+  return depth === 0;
+}
+
+/** Selectors whose webkit scrollbar a rule in this set hides. Narrowed in
+ *  R3: a hide rule exempts ONLY when its base is a single compound and
+ *  equals the overflow rule's segment exactly. Overflow does NOT inherit —
+ *  a descendant (`.y .x`) or differently-scoped compound (`.wrap .x`)
+ *  renders its OWN scrollbar and needs its OWN hide declaration, so
+ *  ancestor and compound forms stay reported. */
 function webkitHiddenSelectors(rules: CssRule[]): Set<string> {
   const hidden = new Set<string>();
   for (const rule of rules) {
@@ -390,7 +428,7 @@ function webkitHiddenSelectors(rules: CssRule[]): Set<string> {
     for (const segment of selectorSegments(rule.selector)) {
       if (!BARE_WEBKIT_RE.test(segment)) continue;
       const base = segment.replace(BARE_WEBKIT_RE, "").replace(/\s+/g, " ").trim();
-      if (base.length > 0) hidden.add(base);
+      if (base.length > 0 && isSingleCompound(base)) hidden.add(base);
     }
   }
   return hidden;
@@ -548,6 +586,18 @@ export interface Ratchet {
  *  A lane-holding entry can only be judged closed when its lane was
  *  scanned; otherwise it is `unjudged` — reporting it closed would let a
  *  fixture-only run retire real engine-lane accounting. */
+/** Whether this run can judge a baseline entry at all. `presentLanes`
+ *  undefined = the legacy judge-everything path (pure-function tests);
+ *  otherwise an inline entry needs the pages lane scanned and a
+ *  lane-carrying entry needs its own lane scanned. ONE predicate for both
+ *  the closed decision and the tighten carry decision — an HTML-only run
+ *  and a CSS-only run stay symmetric. */
+function entryJudged(entry: BaselineEntry, presentLanes?: ReadonlySet<string>): boolean {
+  if (presentLanes === undefined) return true;
+  if (entry.kind === "inline") return presentLanes.has("pages");
+  return entry.lane !== undefined && presentLanes.has(entry.lane);
+}
+
 export function compareFindings(current: ScrollFinding[], baseline: BaselineFile, presentLanes?: ReadonlySet<string>): Ratchet {
   const held = new Map<string, BaselineEntry>();
   for (const entry of baseline.entries) held.set(entryFingerprint(entry), entry);
@@ -560,12 +610,11 @@ export function compareFindings(current: ScrollFinding[], baseline: BaselineFile
     if (held.has(fp)) persistent.push(finding);
     else added.push(finding);
   }
-  const judged = (entry: BaselineEntry): boolean => presentLanes === undefined || entry.kind === "inline" || (entry.lane !== undefined && presentLanes.has(entry.lane));
   const closed: BaselineEntry[] = [];
   const unjudged: BaselineEntry[] = [];
   for (const entry of baseline.entries) {
     if (seen.has(entryFingerprint(entry))) continue;
-    (judged(entry) ? closed : unjudged).push(entry);
+    (entryJudged(entry, presentLanes) ? closed : unjudged).push(entry);
   }
   return { added, persistent, closed, unjudged };
 }
@@ -612,18 +661,16 @@ export function baselineJson(baseline: BaselineFile): string {
 /** Baseline entries for the current findings, carrying each persistent
  *  entry's curated `reason` over from the baseline being rewritten (the
  *  audit's generic finding reason is only the fallback for new entries).
- *  Entries whose lane this run did not scan are carried over verbatim —
- *  a fixture-only run must not retire engine-lane accounting. */
+ *  Entries this run could not judge (their lane was not scanned) are
+ *  carried over verbatim — a fixture-only run must not retire
+ *  engine-lane accounting. Same predicate as the closed decision. */
 export function tightenedEntries(current: ScrollFinding[], previous: BaselineFile | undefined, presentLanes?: ReadonlySet<string>): BaselineEntry[] {
   const curated = new Map<string, string>();
   for (const entry of previous?.entries ?? []) {
     if (typeof entry.reason === "string" && entry.reason.length > 0) curated.set(entryFingerprint(entry), entry.reason);
   }
   const seen = new Set(current.map(fingerprintOf));
-  const kept = (previous?.entries ?? []).filter((entry) => {
-    if (seen.has(entryFingerprint(entry))) return false;
-    return presentLanes !== undefined && entry.kind !== "inline" && entry.lane !== undefined && !presentLanes.has(entry.lane);
-  });
+  const kept = (previous?.entries ?? []).filter((entry) => !seen.has(entryFingerprint(entry)) && !entryJudged(entry, presentLanes));
   const fresh = current.map((finding) => {
     const entry = findingToEntry(finding);
     const reason = curated.get(entryFingerprint(entry));
@@ -674,9 +721,10 @@ export function auditOutDir(out: string, baseline: BaselineFile): AuditReport & 
   const inlineSeen = new Map<string, ScrollFinding>();
   const lanes = new Set<string>();
   for (const file of cssFiles) {
-    lanes.add((file.split("/").pop() ?? file) === ENGINE_SHEET ? "engine" : "client");
+    lanes.add(laneOfSheet(file));
     for (const finding of cssScrollFindings(readFileSync(file, "utf8"), rel(file, out))) findings.push(finding);
   }
+  if (pages.length > 0) lanes.add("pages");
   for (const file of pages) {
     for (const finding of htmlScrollFindings(readFileSync(file, "utf8"), rel(file, out), ALLOWLIST, inlineSeen)) findings.push(finding);
   }
@@ -706,6 +754,8 @@ export const BASELINE_COMMENT = [
   "CSS or landed HTML creates WITHOUT a hikari-managed scrollbar in the same",
   "rule and WITHOUT an allowlist reason — a bare surface accepted for now, each",
   "with its own `reason` (reach, why accepted, the wave that will fix it).",
+  "Reasons name files and rules, never line numbers: lines drift, names are",
+  "findable.",
   "",
   "Semantics:",
   "  - a finding OUTSIDE this file reds `build:docs:all` (new native-bar risk);",
@@ -715,25 +765,36 @@ export const BASELINE_COMMENT = [
   "    reported with `ratchet:` — review it, then run",
   "    `node scripts/audit-scroll-areas.ts --tighten` to rewrite this file;",
   "    --tighten refuses when findings would be ADDED;",
-  "  - entries for lanes the run did not scan (e.g. the engine sheet is absent",
-  "    from a fixture-only out directory) are neither closed nor tightened",
-  "    away — they are carried verbatim until a real engine `--out` runs;",
+  "  - entries this run could not judge (their lane was not scanned: the",
+  "    engine sheet is absent from a fixture-only out directory, or a",
+  "    stylesheet-only run scanned no pages) are neither closed nor tightened",
+  "    away — they are carried verbatim until a run scans that lane;",
   "  - fingerprints carry a lane (client/engine) + selector/element +",
   "    declaration — never a content-hashed filename or a page path (both",
   "    churn; see fingerprintOf in the script);",
-  "  - curated `reason` fields survive --tighten (carried over by fingerprint).",
+  "  - curated `reason` fields survive --tighten (carried over by fingerprint);",
+  "  - CSS nesting inside a rule is not parsed: the outer rule lands as an",
+  "    `unparsed-nesting` accounting entry covering the whole nested subtree,",
+  "    and nested selectors are never judged as their own rules (so no",
+  "    prelude, garbage or real, can be absorbed by the allowlist);",
+  "  - the artifact walk skips symlinks (same rule as the bundle scan): a",
+  "    linked-out stylesheet or page is not this build's to judge.",
   "",
-  "Exemption policy (R1): no blanket .hk-/.hi- prefixes — the install tree",
+  "Exemption policy (R1/R3): no blanket .hk-/.hi- prefixes — the install tree",
   "ships no scrollbar contract to trust, so this audit observes the landed CSS.",
   "Allowlist entries are the lagrange runtime upgrade shells (which the boot",
-  "pass re-writes in place) and the search panel; every other bare surface",
-  "(hikari's own sheets included) is accounted here and converges via --tighten.",
+  "pass re-writes in place) and the search panel; a ::-webkit-scrollbar hide",
+  "rule exempts only its own single-compound selector (overflow does not",
+  "inherit — a descendant renders its own bar and needs its own hide). Every",
+  "other bare surface (hikari's own sheets included) is accounted here and",
+  "converges via --tighten.",
   "",
   "Coverage boundary of the seeded baseline: taken from this package's own",
   "build (the check-ssr-bundle fixture site: full client CSS + shell HTML).",
-  "The `css | engine` entries name the engine-written sheet (theme.rs",
-  "generates, site.rs:586-592 writes) and can only be JUDGED by a real engine",
-  "`--out` run; a fixture run carries them unjudged.",
+  "The `css | engine` entries name the engine-written sheet (generated in",
+  "theme.rs, written out by site.rs beside the other webui assets) and can",
+  "only be JUDGED by a real engine `--out` run; a fixture run carries them",
+  "unjudged.",
 ].join("\n");
 
 export interface AuditOptions {
@@ -777,7 +838,7 @@ export function runScrollAudit(opts: AuditOptions = {}): number {
   log(`audit-scroll-areas: ${report.cssFiles.length} stylesheet(s), ${report.pages.length} page(s) under ${rel(picked.out, pkgRootOfScrollAudit) || "."}`);
   const unjudged = report.ratchet?.unjudged ?? [];
   if (unjudged.length > 0) {
-    log(`  · ${unjudged.length} baseline entr(y/ies) for lanes this input does not carry (${[...report.lanes].join(", ") || "none"} scanned) — carried, not judged`);
+    log(`  · ${unjudged.length} baseline entr(y/ies) in lanes this run did not scan (scanned: ${[...report.lanes].join(", ") || "none"}) — carried, not judged`);
   }
   for (const entry of report.ratchet?.closed ?? []) {
     log(`  ratchet: ${entryFingerprint(entry)} no longer occurs — run --tighten to drop it from the baseline`);

@@ -15,6 +15,7 @@ import {
   ALLOWLIST,
   allowlistedClass,
   allowlistedSelector,
+  auditOutDir,
   BASELINE,
   baselineJson,
   compareFindings,
@@ -157,6 +158,62 @@ describe("allowlist", () => {
     const seen = new Map(first.map((f) => [fingerprintOf(f), f]));
     const second = htmlScrollFindings(html, "zh-Hans/a.html", ALLOWLIST, seen);
     expect(second.filter((f) => f.file === "zh-Hans/a.html")).toHaveLength(0);
+  });
+});
+
+describe("webkit hide exemptions are same-base-name only", () => {
+  // MUT:webkit-wide — R3 narrowed the exemption: the hide rule's base must
+  // be a single compound equal to the overflow rule's segment. Overflow
+  // does NOT inherit, so ancestor and compound shapes stay reported.
+  it("exempts the identical single-compound selector (positive)", () => {
+    const findings = cssScrollFindings(".x { overflow: auto; }\n.x::-webkit-scrollbar { display: none; }", "x.css");
+    expect(findings).toHaveLength(0);
+  });
+
+  it("does not let an ancestor's hide rule exempt a descendant's overflow (negative)", () => {
+    const findings = cssScrollFindings(".y::-webkit-scrollbar { display: none; }\n.y .x { overflow: auto; }", "x.css");
+    expect(findings.map((f) => f.target)).toEqual([".y .x"]);
+  });
+
+  it("does not exempt a compound selector from a bare-name hide rule (negative)", () => {
+    const findings = cssScrollFindings(".x::-webkit-scrollbar { display: none; }\n.wrap .x { overflow: auto; }", "x.css");
+    expect(findings.map((f) => f.target)).toEqual([".wrap .x"]);
+  });
+
+  it("does not exempt via a compound hide rule either — the compound stays reported", () => {
+    const findings = cssScrollFindings(".wrap .x::-webkit-scrollbar { display: none; }\n.wrap .x { overflow: auto; }", "x.css");
+    expect(findings.map((f) => f.target)).toEqual([".wrap .x"]);
+  });
+
+  it("still exempts the file's flat idiom and keeps pseudo-variants meaningless", () => {
+    const findings = cssScrollFindings(
+      ".v { overflow: auto; }\n.v::-webkit-scrollbar { display: none; }\n.t { overflow: auto; }\n.t::-webkit-scrollbar-thumb { display: none; }",
+      "x.css",
+    );
+    expect(findings.map((f) => f.target)).toEqual([".t"]);
+  });
+});
+
+describe("nested preludes are clean and never allowlist-absorbed", () => {
+  // MUT:prelude-reset — a declaration right before a nested block used to
+  // leak into the nested prelude ("padding: 0; .lagrange-docs-table-scroll"),
+  // and that garbage string hit the table-scroll family allowlist,
+  // swallowing a real nested bare surface. The prelude must be the nested
+  // selector alone, and rule-internal nesting is covered ONLY by the
+  // parent's unparsed-nesting accounting — never judged as its own rule.
+  it("reports the accounting with the clean nested selector, and no css finding", () => {
+    const findings = cssScrollFindings(".lagrange-docs-code-scroll { padding: 0; .lagrange-docs-table-scroll { overflow: auto; } }", "x.css");
+    expect(findings).toHaveLength(1);
+    expect(findings[0]).toMatchObject({ kind: "unparsed-nesting", target: ".lagrange-docs-code-scroll" });
+    expect(findings[0]!.declaration).toBe("unparsed nested block(s): .lagrange-docs-table-scroll");
+    expect(cssScrollFindings(findings.map((f) => f.declaration).join(";"), "x.css").filter((f) => f.kind === "css")).toHaveLength(0);
+  });
+
+  it("covers a nested bare surface through the accounting, not through a judged rule", () => {
+    const findings = cssScrollFindings(".outer { margin: 0; .bare-inner { overflow-y: scroll; } }", "x.css");
+    expect(findings).toHaveLength(1);
+    expect(findings[0]!.kind).toBe("unparsed-nesting");
+    expect(findings[0]!.declaration).not.toContain("margin");
   });
 });
 
@@ -324,12 +381,13 @@ describe("ratchet", () => {
 describe("the IO shell's ratchet wiring", () => {
   // MUT:baseline-missing — with no baseline on disk the check must FAIL
   // (fail-closed): a run that cannot judge must never read as a pass.
-  function scratchOut(css: string): string {
+  function scratchOut(files: Record<string, string>): string {
     const dir = mkdtempSync(join(tmpdir(), "scroll-audit-out-"));
-    mkdirSync(join(dir, "assets", "docs"), { recursive: true });
-    mkdirSync(join(dir, "en"), { recursive: true });
-    writeFileSync(join(dir, "assets", "docs", "style-x.css"), css, "utf8");
-    writeFileSync(join(dir, "en", "a.html"), '<div class="stage">x</div>', "utf8");
+    for (const [name, content] of Object.entries(files)) {
+      const file = join(dir, name);
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, content, "utf8");
+    }
     return dir;
   }
 
@@ -337,7 +395,7 @@ describe("the IO shell's ratchet wiring", () => {
     // Discriminating form: an artifact set with ZERO findings. A mutant
     // that drops the fail-closed return would fall through to the
     // nothing-found path and exit 0 — reading "cannot judge" as "clean".
-    const out = scratchOut(".managed { overflow: auto; scrollbar-width: none; }");
+    const out = scratchOut({ "assets/docs/style-x.css": ".managed { overflow: auto; scrollbar-width: none; }" });
     const lines: string[] = [];
     try {
       const code = runScrollAudit({ out, baselinePath: join(out, "nope.json"), log: (l) => lines.push(l), warn: (l) => lines.push(l) });
@@ -349,7 +407,7 @@ describe("the IO shell's ratchet wiring", () => {
   });
 
   it("refuses --tighten that would widen the baseline, leaving the file untouched", () => {
-    const out = scratchOut(".known { overflow: auto; } .fresh { overflow-y: scroll; }");
+    const out = scratchOut({ "assets/docs/style-x.css": ".known { overflow: auto; } .fresh { overflow-y: scroll; }" });
     const baselinePath = join(out, "baseline.json");
     const before = JSON.stringify({ $comment: [], entries: [{ kind: "css", lane: "client", target: ".known", declaration: "overflow: auto" }] }, null, 2);
     writeFileSync(baselinePath, `${before}\n`, "utf8");
@@ -370,12 +428,78 @@ describe("the IO shell's ratchet wiring", () => {
   });
 
   it("judges a clean tree green against a seeded baseline", () => {
-    const out = scratchOut(".known { overflow: auto; }");
+    const out = scratchOut({ "assets/docs/style-x.css": ".known { overflow: auto; }" });
     const baselinePath = join(out, "baseline.json");
     writeFileSync(baselinePath, baselineJson({ entries: [{ kind: "css", lane: "client", target: ".known", declaration: "overflow: auto", reason: "accepted" }] }), "utf8");
     try {
-      const code = runScrollAudit({ out, baselinePath, log: () => {}, warn: () => {} });
+      expect(runScrollAudit({ out, baselinePath, log: () => {}, warn: () => {} })).toBe(0);
+    } finally {
+      rmSync(out, { recursive: true, force: true });
+    }
+  });
+
+  // MUT:M3 — the engine lane is a judgment, not a label a mutant may
+  // relabel to client. Two direct pins, both red under M3:
+  it("judges an engine-sheet finding with lane engine (M3 pin a)", () => {
+    // MUT:M3-a — the finding's OWN lane must be engine: the sheet's name
+    // is what makes it engine, so a laneOfSheet mutant that labels
+    // everything client turns this fingerprint client and goes red.
+    const out = scratchOut({
+      "assets/docs/style-x.css": ".client-surface { overflow: auto; }",
+      "assets/docs/hikari-components.css": ".engine-surface { overflow: auto; }",
+    });
+    const baselinePath = join(out, "baseline.json");
+    writeFileSync(baselinePath, baselineJson({ entries: [{ kind: "css", lane: "client", target: ".client-surface", declaration: "overflow: auto" }] }), "utf8");
+    try {
+      const { findings } = auditOutDir(out, { entries: [] });
+      const engine = findings.map(findingToEntry).find((e) => e.target === ".engine-surface");
+      expect(engine).toEqual({ kind: "css", lane: "engine", target: ".engine-surface", declaration: "overflow: auto" });
+      expect(fingerprintOf(findings.find((f) => f.target === ".engine-surface")!)).toBe("css | engine | .engine-surface | overflow: auto");
+      void baselinePath;
+    } finally {
+      rmSync(out, { recursive: true, force: true });
+    }
+  });
+
+  it("nags a baseline engine entry when the engine sheet is in the input, instead of carrying it (M3 pin b)", () => {
+    const out = scratchOut({ "assets/docs/hikari-components.css": ".known-engine { overflow: auto; }" });
+    const baselinePath = join(out, "baseline.json");
+    writeFileSync(
+      baselinePath,
+      baselineJson({ entries: [{ kind: "css", lane: "engine", target: ".known-engine", declaration: "overflow: auto", reason: "engine-lane accounting" }] }),
+      "utf8",
+    );
+    const warns: string[] = [];
+    const logs: string[] = [];
+    try {
+      const code = runScrollAudit({ out, baselinePath, log: (l) => logs.push(l), warn: (l) => warns.push(l) });
       expect(code).toBe(0);
+      // Judged: the engine entry is nagged like any persistent finding…
+      expect(warns.some((l) => l.includes("css | engine | .known-engine | overflow: auto"))).toBe(true);
+      // …and NOT carried as unjudged: this run scanned its lane.
+      expect(logs.some((l) => l.includes("carried, not judged"))).toBe(false);
+    } finally {
+      rmSync(out, { recursive: true, force: true });
+    }
+  });
+
+  it("carries css entries as unjudged when the input scanned no stylesheets (HTML-only out)", () => {
+    // The engine always writes assets/docs; an out whose sheet dir exists
+    // but is empty (no *.css) with pages present is the HTML-only shape:
+    // lanes = {pages} only, so css-lane baseline entries cannot be judged.
+    const out = scratchOut({ "en/a.html": '<div class="pane">x</div>' });
+    mkdirSync(join(out, "assets", "docs"), { recursive: true });
+    const baselinePath = join(out, "baseline.json");
+    writeFileSync(
+      baselinePath,
+      baselineJson({ entries: [{ kind: "css", lane: "client", target: ".gone", declaration: "overflow: auto" }] }),
+      "utf8",
+    );
+    const logs: string[] = [];
+    try {
+      const code = runScrollAudit({ out, baselinePath, log: (l) => logs.push(l), warn: () => {} });
+      expect(code).toBe(0);
+      expect(logs.some((l) => l.includes("carried, not judged"))).toBe(true);
     } finally {
       rmSync(out, { recursive: true, force: true });
     }
