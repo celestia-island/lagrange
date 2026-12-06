@@ -1,0 +1,23 @@
+{
+  "$comment": "Ratchet baseline of the scroll-overflow audit (scripts/audit-scroll-areas.ts).\nEvery entry is a scroll container (overflow: auto|scroll) the shipped CSS or\nlanded HTML creates WITHOUT a hikari-managed scrollbar and WITHOUT an\nallowlist reason — a known bare surface kept on purpose until a UI wave\nfixes it.\n\nSemantics:\n  - a finding OUTSIDE this file reds `build:docs:all` (new native-bar risk);\n  - an entry still present warns on every build (the compile-time nag);\n  - an entry whose finding disappeared is reported with `ratchet:` — review\n    it, then run `node scripts/audit-scroll-areas.ts --tighten` to rewrite\n    this file; --tighten refuses when findings would be ADDED;\n  - fingerprints carry a lane (client/engine) + selector/element +\n    declaration — never a content-hashed filename or a page path (both\n    churn; see fingerprintOf in the script).\n\nCoverage boundary of the seeded baseline: taken from this package's own\nbuild (the check-ssr-bundle fixture site: full client CSS + shell HTML).\nThe engine-written sheet (hikari-components.css) and real-page inline\nstyles join the audit the first time a real out directory is passed via\n--out; a `css | engine` entry can only appear from such a run.",
+  "entries": [
+    {
+      "kind": "css",
+      "lane": "client",
+      "target": ".lagrange-docs-body .lg-diagram-preview",
+      "declaration": "overflow: auto"
+    },
+    {
+      "kind": "css",
+      "lane": "client",
+      "target": ".lagrange-docs-body .lg-live-stage",
+      "declaration": "overflow: auto"
+    },
+    {
+      "kind": "css",
+      "lane": "client",
+      "target": ".lagrange-docs-search-hit-snippet table",
+      "declaration": "overflow-x: auto"
+    }
+  ]
+}
