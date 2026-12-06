@@ -319,14 +319,16 @@ describe("fingerprints", () => {
     expect(fingerprintOf(htmlScrollFindings('<div class="p" style="overflow:auto">', "ko/deep/x.html")[0]!)).toBe("inline | div.p | overflow: auto");
   });
 
-  // MUT:lane-wide — the engine sheet is recognized by BASENAME EQUALITY,
-  // not a substring: a client file whose name merely CONTAINS
-  // "hikari-components" is a client sheet, and a laneOfSheet mutant using
-  // includes() would mislabel every finding in it as engine.
+  // MUT:lane-wide — the engine sheet is recognized by BASENAME EQUALITY.
+  // The probe must be a SUFFIX form: `hikari-components.cssx` contains the
+  // sheet's name, yet basename equality calls it client while BOTH wide
+  // predicates — includes() and startsWith() — would mislabel it engine.
+  // (A prefix form like `my-hikari-components-notes.css` discriminates
+  // nothing: includes() and === agree on it.)
   it("labels a lookalike sheet name as client — basename equality, not substring", () => {
-    const lookalike = cssScrollFindings(".s { overflow: auto; }", "assets/docs/my-hikari-components-notes.css")[0]!;
-    expect(fingerprintOf(lookalike)).toBe("css | client | .s | overflow: auto");
-    expect(findingToEntry(lookalike).lane).toBe("client");
+    const suffix = cssScrollFindings(".s { overflow: auto; }", "assets/docs/hikari-components.cssx")[0]!;
+    expect(fingerprintOf(suffix)).toBe("css | client | .s | overflow: auto");
+    expect(findingToEntry(suffix).lane).toBe("client");
     const engine = cssScrollFindings(".s { overflow: auto; }", "assets/docs/hikari-components.css")[0]!;
     expect(findingToEntry(engine).lane).toBe("engine");
   });

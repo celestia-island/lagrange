@@ -500,17 +500,13 @@ const TAG_RE = /<([a-zA-Z][a-zA-Z0-9-]*)((?:[^>"']|"[^"]*"|'[^']*')*)>/g;
 const STYLE_ATTR_RE = (quote: string): RegExp => new RegExp(`\\bstyle\\s*=\\s*${quote}([^${quote}]*)${quote}`, "i");
 const CLASS_ATTR_RE = (quote: string): RegExp => new RegExp(`\\bclass\\s*=\\s*${quote}([^${quote}]*)${quote}`, "i");
 
-/** One finding per DISTINCT element + declaration: the same shell element
- *  repeats on every page, and the ratchet compares fingerprints without the
- *  file (see fingerprintOf), so duplicates only widen the report. The first
- *  sighting's file and line are kept as the example; pass `seen` across a
- *  whole run to keep that sighting stable. */
-/** Inline findings of THIS page only: `seen` carries the run-wide
- *  deduplication state (the same shell element repeats on every page and
- *  the ratchet fingerprints without the file), but the return value is
- *  the findings THIS call created — so a caller accumulating across
- *  pages grows by exactly the new ones instead of re-collecting every
- *  earlier page's findings each time. */
+/** One finding per DISTINCT element + declaration, returning THIS call's
+ *  new findings only: the same shell element repeats on every page and the
+ *  ratchet compares fingerprints without the file (see fingerprintOf), so
+ *  `seen` carries the run-wide deduplication state across a whole run —
+ *  the caller grows by exactly each page's new findings instead of
+ *  re-collecting every earlier page's, and the first sighting's file and
+ *  line stay the example. */
 export function htmlScrollFindings(html: string, file: string, allowlist: AllowEntry[] = ALLOWLIST, seen: Map<string, ScrollFinding> = new Map()): ScrollFinding[] {
   const fresh: ScrollFinding[] = [];
   for (const match of html.matchAll(TAG_RE)) {
