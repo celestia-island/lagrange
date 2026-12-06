@@ -150,6 +150,12 @@ export const ALLOWLIST: AllowEntry[] = [
   },
   {
     mode: "family",
+    value: ".xterm",
+    reason:
+      "a THIRD-PARTY sheet: hikari's HkTerminal (packages/vue/src/components/HkTerminal.tsx:16) imports @xterm/xterm/css/xterm.css statically, so every bundle that renders the terminal demo carries `.xterm .xterm-viewport { overflow-y: scroll }` (xterm drives that viewport itself — its own chrome, its own scroll position, no overlay hook). Not a host surface this audit can upgrade and not ours to restyle: the host owns the terminal's OUTER box (`.hk-terminal` is `overflow: hidden` and paints no bar of its own), the inner viewport is xterm's. Pinned by the selftest + vitest twins (MUT:allow-xterm) — if xterm ever ships a managed bar this entry is what --tighten drops.",
+  },
+  {
+    mode: "family",
     value: ".lagrange-docs-search-panel",
     reason:
       "the search modal panel: the modal BODY is the one scroll container and already carries the family's overlay bar, so a rule nested under the panel selector is a deliberate panel-design decision, pinned at source level by docsSearchBox.test.tsx (docsShell.scss search-results comment)",
@@ -1016,6 +1022,24 @@ export function selftest(log: (line: string) => void, warn: (line: string) => vo
   const laundered = ".clean { overflow: auto; .ghost { scrollbar-width: none; } }";
   const f4d2 = cssScrollFindings(laundered, "x.css");
   ok("selftest: nested scrollbar-width cannot exempt the outer rule", f4d2.length === 1 && f4d2[0]!.kind === "unparsed-nesting");
+
+  // 4b. The THIRD-PARTY allowlist entry (`.xterm`): xterm drives its own
+  // viewport, so its sheet must stay exempt — and the class-token boundary
+  // must keep `.xterm-something` / `.my-xterm` REPORTED, or the family match
+  // would widen into "any selector containing the letters". MUT:allow-xterm —
+  // deleting the entry turns the first assertion red in BOTH the selftest and
+  // the vitest twin, which is the whole point: the exemption was correct but
+  // unpinned until this pair existed.
+  const xtermOwn = cssScrollFindings(".xterm .xterm-viewport { overflow-y: scroll; }", "xterm.css");
+  ok("selftest: xterm's own viewport stays exempt (third-party sheet)", xtermOwn.length === 0);
+  const xtermLookalikes = cssScrollFindings(
+    ".xterm-something { overflow: auto; } .my-xterm { overflow-y: scroll; }",
+    "lookalike.css",
+  );
+  ok(
+    "selftest: the xterm exemption is a class token, not a substring",
+    xtermLookalikes.length === 2 && xtermLookalikes.every((f) => f.target !== ".xterm"),
+  );
 
   // 5. inline HTML findings + class allowlist + cross-page dedupe.
   const html = [

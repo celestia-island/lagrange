@@ -119,6 +119,20 @@ describe("allowlist", () => {
     expect(allowlistedSelector(".bare")).toBeNull();
   });
 
+  // MUT:allow-xterm — the third-party terminal sheet (HkTerminal imports
+  // @xterm/xterm/css/xterm.css) drives its own viewport, so `.xterm` is
+  // exempt; the class-token boundary keeps every lookalike reported. Deleting
+  // the entry reds this test AND the selftest twin.
+  it("exempts xterm's own viewport but not class-token lookalikes", () => {
+    const own = cssScrollFindings(".xterm .xterm-viewport { overflow-y: scroll; }", "xterm.css");
+    expect(own).toHaveLength(0);
+    const lookalikes = cssScrollFindings(
+      ".xterm-something { overflow: auto; } .my-xterm { overflow-y: scroll; }",
+      "lookalike.css",
+    );
+    expect(lookalikes.map((f) => f.target).sort()).toEqual([".my-xterm", ".xterm-something"]);
+  });
+
   it("keeps NO blanket hikari prefix and no generic pre exemption — R1 policy", () => {
     // The install tree ships no scrollbar contract to trust (R1): every
     // hikari class is observed like any other, exemptions are per-mechanism.
