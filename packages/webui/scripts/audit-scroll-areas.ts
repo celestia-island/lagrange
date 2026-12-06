@@ -150,6 +150,12 @@ export const ALLOWLIST: AllowEntry[] = [
   },
   {
     mode: "family",
+    value: ".xterm",
+    reason:
+      "a THIRD-PARTY sheet: hikari's HkTerminal imports @xterm/xterm/css/xterm.css statically, so every bundle that renders the terminal demo carries `.xterm .xterm-viewport { overflow-y: scroll }` (xterm drives that viewport itself — its own chrome, its own scroll position, no overlay hook). Not a host surface this audit can upgrade, and not ours to restyle; the terminal's outer box is the host's and does take the family bar. Pinned by the demo build (HkTerminal.tsx:16) — if xterm ever ships a managed bar this entry is what --tighten drops.",
+  },
+  {
+    mode: "family",
     value: ".lagrange-docs-search-panel",
     reason:
       "the search modal panel: the modal BODY is the one scroll container and already carries the family's overlay bar, so a rule nested under the panel selector is a deliberate panel-design decision, pinned at source level by docsSearchBox.test.tsx (docsShell.scss search-results comment)",
