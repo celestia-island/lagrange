@@ -149,14 +149,19 @@ pub struct SiteConfig {
     /// Cloudflare Pages, Vercel, …) bind the configured hostname without any
     /// per-pipeline `echo` step.
     pub cname: Option<String>,
-    /// Path to a favicon file (relative to src root, e.g. `logo.webp`).
-    /// When set, a `<link rel="icon">` is emitted in every page's `<head>`.
+    /// Site icon: a src-root file (e.g. `favicon.webp`) or an absolute
+    /// `https://` URL (the family references the hub's logo copies
+    /// cross-origin). When set (or auto-detected, or falling back to the
+    /// logo), a `<link rel="icon">` is emitted in every page's `<head>` —
+    /// redirect stubs included. Unset with no detectable file and no
+    /// logo → no link, as before.
     pub favicon: Option<String>,
-    /// Path to the site logo (relative to src root, e.g. `logo.webp`).
-    /// The shell renderer puts it in the admin header's brand slot
-    /// (top-left, the avatar's spot on account-bearing surfaces). The file
-    /// is copied to the output root like any other non-markdown src-root
-    /// asset.
+    /// Path to the site logo (relative to src root) or an absolute
+    /// `https://` URL. The shell renderer puts it in the admin header's
+    /// brand slot (top-left, the avatar's spot on account-bearing
+    /// surfaces). A local file is copied to the output root like any
+    /// other non-markdown src-root asset; a site with no favicon of its
+    /// own also uses this image as its favicon.
     pub logo: Option<String>,
 }
 

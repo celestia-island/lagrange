@@ -54,19 +54,26 @@ const NEGOTIATE_SOURCE = `function pick(map, codes) {
 export function redirectStub(opts: {
   defaultUrl: string;
   langUrls: { code: string; url: string }[];
+  /** The site favicon: emitted in the stub's head so a browser tab that
+   * only ever shows the redirect page (a typed flat path, the site root)
+   * still carries the site icon. Absent → no link, as before. */
+  favicon?: string | null;
 }): string {
-  const { defaultUrl, langUrls } = opts;
+  const { defaultUrl, langUrls, favicon } = opts;
   const map = JSON.stringify(
     Object.fromEntries(langUrls.map((l) => [l.code, l.url])),
   ).replace(/</g, "\\u003c");
   const codes = JSON.stringify(langUrls.map((l) => l.code)).replace(/</g, "\\u003c");
+  const faviconLink = favicon
+    ? `  <link rel="icon" href="${escapeAttr(favicon)}">\n`
+    : "";
   return `<!doctype html>
 <html>
 <head>
   <meta charset="utf-8">
   <meta http-equiv="refresh" content="0;url=${escapeAttr(defaultUrl)}">
   <link rel="canonical" href="${escapeAttr(defaultUrl)}">
-</head>
+${faviconLink}</head>
 <body>
   <script>
   (function () {
