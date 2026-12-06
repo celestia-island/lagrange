@@ -5,7 +5,7 @@
 // `build:docs:all`; this file holds its LOGIC: comment stripping, the two
 // managed-scrollbar fingerprints, the allowlist, fingerprints' formatting
 // stability, and added/persistent/closed.
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,9 +25,11 @@ import {
   htmlScrollFindings,
   parseCssRules,
   readBaseline,
+  runScrollAudit,
   scrollingAxes,
   selectorSegments,
   stripCssComments,
+  tightenedEntries,
 } from "../../scripts/audit-scroll-areas.ts";
 
 describe("css findings", () => {
@@ -114,11 +116,16 @@ describe("allowlist", () => {
     expect(allowlistedSelector(".bare")).toBeNull();
   });
 
-  it("exempts the generic body pre rule and hikari's own class prefixes", () => {
-    expect(allowlistedSelector(".lagrange-docs-body pre:not(.hk-code-highlight-code)")).not.toBeNull();
-    expect(allowlistedSelector(".hk-code-highlight-content")).not.toBeNull();
-    expect(allowlistedSelector(".hi-scroll-container")).not.toBeNull();
-    expect(allowlistedSelector(".s-admin-shell")).toBeNull();
+  it("keeps NO blanket hikari prefix and no generic pre exemption — R1 policy", () => {
+    // The install tree ships no scrollbar contract to trust (R1): every
+    // hikari class is observed like any other, exemptions are per-mechanism.
+    expect(allowlistedSelector(".hk-code-highlight-code")).toBeNull();
+    expect(allowlistedSelector(".hk-scroll-container[data-axis=horizontal]>.hk-scroll-container-viewport")).toBeNull();
+    expect(allowlistedSelector(".lagrange-docs-body pre:not(.hk-code-highlight-code)")).toBeNull();
+    expect(allowlistedSelector(".hk-something")).toBeNull();
+    expect(allowlistedSelector(".hi-scroll-container")).toBeNull();
+    expect(allowlistedClass("hk-btn")).toBeNull();
+    expect(allowlistedClass("hi-scroll-container")).toBeNull();
   });
 
   it("exempts selectors nested under the search panel, not lookalikes", () => {
@@ -126,9 +133,7 @@ describe("allowlist", () => {
     expect(allowlistedSelector(".lagrange-docs-search-hit-snippet table")).toBeNull();
   });
 
-  it("matches element class tokens: prefix for hikari, equality for family", () => {
-    expect(allowlistedClass("hk-btn")).not.toBeNull();
-    expect(allowlistedClass("hi-scroll-container")).not.toBeNull();
+  it("matches element class tokens only for the lagrange shell families", () => {
     expect(allowlistedClass("lagrange-docs-code-scroll")).not.toBeNull();
     expect(allowlistedClass("lagrange-docs-table-scroll")).not.toBeNull();
     expect(allowlistedClass("pane")).toBeNull();
@@ -136,11 +141,12 @@ describe("allowlist", () => {
     expect(ALLOWLIST.every((e) => e.reason.length > 20)).toBe(true);
   });
 
-  it("reports an inline-styled bare element and exempts allowlisted classes", () => {
+  it("reports an inline-styled bare element, bare hikari classes included", () => {
     const html = ['<div class="pane" style="overflow-y:auto">x</div>', '<div class="hk-scroll" style="overflow:auto">x</div>', "<pre style='overflow:scroll'>x</pre>"].join("\n");
     const findings = htmlScrollFindings(html, "en/a.html");
     expect(findings.map((f) => [f.target, f.declaration, f.line])).toEqual([
       ["div.pane", "overflow-y: auto", 1],
+      ["div.hk-scroll", "overflow: auto", 2],
       ["pre", "overflow: scroll", 3],
     ]);
   });
@@ -151,6 +157,61 @@ describe("allowlist", () => {
     const seen = new Map(first.map((f) => [fingerprintOf(f), f]));
     const second = htmlScrollFindings(html, "zh-Hans/a.html", ALLOWLIST, seen);
     expect(second.filter((f) => f.file === "zh-Hans/a.html")).toHaveLength(0);
+  });
+});
+
+describe("css nesting is fail-visible", () => {
+  // MUT:unparsed-nesting — a rule containing a nested block must land as
+  // unparsed-nesting accounting, with NEITHER its own declarations NOR the
+  // nested ones judged: a scrollbar-width sitting only in the nested block
+  // must not launder an outer overflow into silence.
+  it("reports a nested rule as unparsed-nesting and skips its body", () => {
+    const findings = cssScrollFindings(".outer { overflow: auto; .inner { overflow: hidden; } }", "x.css");
+    expect(findings).toHaveLength(1);
+    expect(findings[0]).toMatchObject({ kind: "unparsed-nesting", target: ".outer" });
+    expect(findings[0]!.declaration).toContain(".inner");
+  });
+
+  it("does not let a nested scrollbar-width exempt the outer rule", () => {
+    const findings = cssScrollFindings(".clean { overflow: auto; .ghost { scrollbar-width: none; } }", "x.css");
+    expect(findings).toHaveLength(1);
+    expect(findings[0]!.kind).toBe("unparsed-nesting");
+  });
+
+  it("still parses at-rules as groups, not nesting", () => {
+    // @media blocks are descended as containers; their inner rules are
+    // judged, and no unparsed-nesting accounting appears.
+    const findings = cssScrollFindings("@media (min-width: 10px) { .m { overflow: auto; } }", "x.css");
+    expect(findings.map((f) => [f.kind, f.target])).toEqual([["css", ".m"]]);
+  });
+
+  it("lands nesting findings in the baseline machinery with a lane", () => {
+    const finding = cssScrollFindings(".outer { .inner { overflow: auto; } }", "hikari-components.css")[0]!;
+    expect(fingerprintOf(finding)).toBe("unparsed-nesting | engine | .outer | unparsed nested block(s): .inner");
+    expect(findingToEntry(finding)).toEqual({
+      kind: "unparsed-nesting",
+      lane: "engine",
+      target: ".outer",
+      declaration: "unparsed nested block(s): .inner",
+    });
+  });
+});
+
+describe("overlay and axes semantics", () => {
+  it("counts the legacy overlay value as a scroll container", () => {
+    const findings = cssScrollFindings(".o { overflow: overlay; }", "x.css");
+    expect(findings.map((f) => f.declaration)).toEqual(["overflow: overlay"]);
+    expect(scrollingAxes("overflow", "overlay")).toEqual({ x: true, y: true });
+  });
+
+  it("maps every axis spelling to its axis and nothing else", () => {
+    expect(scrollingAxes("overflow", "auto")).toEqual({ x: true, y: true });
+    expect(scrollingAxes("overflow-x", "auto")).toEqual({ x: true, y: false });
+    expect(scrollingAxes("overflow-y", "scroll")).toEqual({ x: false, y: true });
+    expect(scrollingAxes("overflow", "hidden auto")).toEqual({ x: false, y: true });
+    expect(scrollingAxes("overflow", "auto hidden")).toEqual({ x: true, y: false });
+    expect(scrollingAxes("overflow", "hidden")).toEqual({ x: false, y: false });
+    expect(scrollingAxes("overflow", "clip visible")).toEqual({ x: false, y: false });
   });
 });
 
@@ -200,6 +261,36 @@ describe("ratchet", () => {
     expect(fixed.added).toHaveLength(0);
   });
 
+  it("cannot close an entry whose lane this run did not scan, and tighten carries it", () => {
+    const client = cssScrollFindings(".stage { overflow: auto; }", "style-a.css")[0]!;
+    const engineEntry = { kind: "css" as const, lane: "engine" as const, target: ".hk-code-highlight-code", declaration: "overflow-x: auto" };
+    const base = { entries: [findingToEntry(client), engineEntry] };
+
+    const fixtureRun = compareFindings([client], base, new Set(["client"]));
+    expect(fixtureRun.closed).toHaveLength(0);
+    expect(fixtureRun.unjudged.map(entryFingerprint)).toEqual([entryFingerprint(engineEntry)]);
+
+    const engineRun = compareFindings([client], base, new Set(["client", "engine"]));
+    expect(engineRun.closed.map(entryFingerprint)).toEqual([entryFingerprint(engineEntry)]);
+    expect(engineRun.unjudged).toHaveLength(0);
+
+    // Tighten over a fixture-only run must carry the engine entry verbatim
+    // (with its curated reason), never retire it.
+    const carried = tightenedEntries([client], base, new Set(["client"]));
+    expect(carried.map(entryFingerprint)).toEqual([entryFingerprint(engineEntry), fingerprintOf(client)]);
+    expect(carried[0]!.reason).toBeUndefined();
+  });
+
+  it("carries a curated reason over a tighten by fingerprint", () => {
+    const known = cssScrollFindings(".stage { overflow: auto; }", "style-a.css")[0]!;
+    const base = { entries: [{ ...findingToEntry(known), reason: "accepted surface, next UI wave" }] };
+    const carried = tightenedEntries([known], base, new Set(["client"]));
+    expect(carried).toHaveLength(1);
+    expect(carried[0]!.reason).toBe("accepted surface, next UI wave");
+    const fresh = cssScrollFindings(".n { overflow: auto; }", "style-a.css")[0]!;
+    expect(tightenedEntries([known, fresh], base, new Set(["client"]))[1]!.reason).toBeUndefined();
+  });
+
   it("round-trips the baseline JSON sorted and fingerprint-stable", () => {
     const known = cssScrollFindings(".stage { overflow: auto; }", "a.css")[0]!;
     const inline = htmlScrollFindings('<div class="p" style="overflow:auto">', "en/x.html")[0]!;
@@ -222,21 +313,89 @@ describe("ratchet", () => {
     expect(withBaselineFile("{ not json").problem).toBeDefined();
     expect(withBaselineFile('{"entries": [{"kind": "css"}]}').problem).toBeDefined();
     expect(withBaselineFile('{"entries": [{"kind": "inline", "lane": "client", "target": "t", "declaration": "d"}]}').problem).toBeDefined();
-    const good = withBaselineFile('{"entries": [{"kind": "css", "lane": "client", "target": "t", "declaration": "d"}], "$comment": "x"}');
+    expect(withBaselineFile('{"entries": [{"kind": "unparsed-nesting", "target": "t", "declaration": "d"}]}').problem).toBeDefined();
+    const good = withBaselineFile('{"entries": [{"kind": "unparsed-nesting", "lane": "client", "target": "t", "declaration": "d"}], "$comment": "x"}');
     expect(good.problem).toBeUndefined();
     expect(good.baseline!.entries).toHaveLength(1);
     expect(withBaselineFile("[]").problem).toBeDefined();
   });
 });
 
+describe("the IO shell's ratchet wiring", () => {
+  // MUT:baseline-missing — with no baseline on disk the check must FAIL
+  // (fail-closed): a run that cannot judge must never read as a pass.
+  function scratchOut(css: string): string {
+    const dir = mkdtempSync(join(tmpdir(), "scroll-audit-out-"));
+    mkdirSync(join(dir, "assets", "docs"), { recursive: true });
+    mkdirSync(join(dir, "en"), { recursive: true });
+    writeFileSync(join(dir, "assets", "docs", "style-x.css"), css, "utf8");
+    writeFileSync(join(dir, "en", "a.html"), '<div class="stage">x</div>', "utf8");
+    return dir;
+  }
+
+  it("fails with exit 1 when the baseline is missing", () => {
+    // Discriminating form: an artifact set with ZERO findings. A mutant
+    // that drops the fail-closed return would fall through to the
+    // nothing-found path and exit 0 — reading "cannot judge" as "clean".
+    const out = scratchOut(".managed { overflow: auto; scrollbar-width: none; }");
+    const lines: string[] = [];
+    try {
+      const code = runScrollAudit({ out, baselinePath: join(out, "nope.json"), log: (l) => lines.push(l), warn: (l) => lines.push(l) });
+      expect(code).toBe(1);
+      expect(lines.some((l) => l.includes("no baseline"))).toBe(true);
+    } finally {
+      rmSync(out, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses --tighten that would widen the baseline, leaving the file untouched", () => {
+    const out = scratchOut(".known { overflow: auto; } .fresh { overflow-y: scroll; }");
+    const baselinePath = join(out, "baseline.json");
+    const before = JSON.stringify({ $comment: [], entries: [{ kind: "css", lane: "client", target: ".known", declaration: "overflow: auto" }] }, null, 2);
+    writeFileSync(baselinePath, `${before}\n`, "utf8");
+    const lines: string[] = [];
+    try {
+      const code = runScrollAudit({ out, baselinePath, tighten: true, log: (l) => lines.push(l), warn: (l) => lines.push(l) });
+      expect(code).toBe(1);
+      expect(lines.some((l) => l.includes("NEW"))).toBe(true);
+      expect(readFileSync(baselinePath, "utf8")).toBe(`${before}\n`);
+      // The shrink direction still works: with the fresh surface gone the
+      // same tighten rewrites.
+      writeFileSync(join(out, "assets", "docs", "style-x.css"), ".known { overflow: auto; }", "utf8");
+      expect(runScrollAudit({ out, baselinePath, tighten: true, log: (l) => lines.push(l), warn: (l) => lines.push(l) })).toBe(0);
+      expect(JSON.parse(readFileSync(baselinePath, "utf8")).entries).toHaveLength(1);
+    } finally {
+      rmSync(out, { recursive: true, force: true });
+    }
+  });
+
+  it("judges a clean tree green against a seeded baseline", () => {
+    const out = scratchOut(".known { overflow: auto; }");
+    const baselinePath = join(out, "baseline.json");
+    writeFileSync(baselinePath, baselineJson({ entries: [{ kind: "css", lane: "client", target: ".known", declaration: "overflow: auto", reason: "accepted" }] }), "utf8");
+    try {
+      const code = runScrollAudit({ out, baselinePath, log: () => {}, warn: () => {} });
+      expect(code).toBe(0);
+    } finally {
+      rmSync(out, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("the committed baseline", () => {
-  it("exists, shape-checks, and carries the three known bare surfaces", () => {
+  it("exists, shape-checks, and carries the known bare surfaces with curated reasons", () => {
     const { baseline, problem } = readBaseline(BASELINE);
     expect(problem).toBeUndefined();
     const fingerprints = baseline!.entries.map(entryFingerprint);
+    expect(fingerprints).toContain("css | client | .lagrange-docs-search-hit-snippet table | overflow-x: auto");
     expect(fingerprints).toContain("css | client | .lagrange-docs-body .lg-diagram-preview | overflow: auto");
     expect(fingerprints).toContain("css | client | .lagrange-docs-body .lg-live-stage | overflow: auto");
-    expect(fingerprints).toContain("css | client | .lagrange-docs-search-hit-snippet table | overflow-x: auto");
+    expect(fingerprints).toContain("css | client | .lagrange-docs-body pre:not(.hk-code-highlight-code) | overflow: auto");
+    expect(fingerprints).toContain("css | client | .hk-scroll-container[data-axis=horizontal]>.hk-scroll-container-viewport | overflow: auto hidden");
+    expect(fingerprints).toContain("css | engine | .hk-code-highlight-code | overflow-x: auto");
+    // Every accepted surface states why it is accepted (R1: reasons are the
+    // accounting; allowlist is no longer the place bare surfaces live).
+    expect(baseline!.entries.every((e) => typeof e.reason === "string" && e.reason.length > 20)).toBe(true);
   });
 
   it("is what the current fixture build produces — the ratchet holds right now", () => {

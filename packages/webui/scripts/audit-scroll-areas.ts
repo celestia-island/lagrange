@@ -27,11 +27,19 @@
 //            CSS lane while the pages stay clean.
 //
 // Out of scope, on purpose: `assets/vendor/*.css` (katex — vendored, not
-// this family's skin), the engine-side sheets' internals (every rule the
-// engine writes is a `.hi-*`/`.hk-*` component sheet, governed by hikari's
-// own contract test), and `hidden/clip/visible` boxes (not scroll
-// containers). This script never edits styles: a finding is a WARNING the
-// ratchet already knows (baseline) or a FAILURE the author must answer.
+// this family's skin) and `hidden/clip/visible` boxes (not scroll
+// containers). Everything else IS audited — hikari's own sheets included
+// (lane `engine` for the sheet site.rs:586-592 writes, `client` for the
+// bundle's): this audit observes the landed CSS and trusts no upstream.
+// hikari's source contract test does not ship in the install tree, so a
+// blanket `.hk-`/`.hi-` exemption would be trust, not observation (R1) —
+// exemptions are per-class, each naming the mechanism that manages the
+// surface, and every other bare surface lands in the ratchet baseline.
+// CSS nesting is not parsed: a rule containing a nested block is reported
+// as `unparsed-nesting` (fail-visible accounting) instead of silently
+// skipping the nested declarations. This script never edits styles: a
+// finding is a WARNING the ratchet already knows (baseline) or a FAILURE
+// the author must answer.
 //
 // RATCHET. `scroll-audit-baseline.json` beside this script holds the stable
 // fingerprints of every finding that exists today. A finding outside the
@@ -72,10 +80,11 @@ const SCRATCH_OUTS = [
 export interface ScrollFinding {
   /** Path relative to the out root (advisory — see fingerprintOf). */
   file: string;
-  kind: "css" | "inline";
+  kind: "css" | "inline" | "unparsed-nesting";
   /** The selector segment (css) or `tag.class.class` label (inline). */
   target: string;
-  /** Normalized declaration, e.g. `overflow-x: auto`. */
+  /** Normalized declaration, e.g. `overflow-x: auto`; for
+   *  `unparsed-nesting` the nested block's prelude text. */
   declaration: string;
   /** 1-based line in the file (positions survive comment stripping). */
   line: number;
@@ -130,22 +139,6 @@ export const ALLOWLIST: AllowEntry[] = [
     value: ".lagrange-docs-code-scroll",
     reason:
       "runtime upgrade shell: mountCodeScrollShells wraps every body code card's pre in this rail host and attaches the family overlay scrollbar; no-JS keeps the pre's native bar (docsShell.scss, codeScrollShell.test.ts)",
-  },
-  {
-    mode: "family",
-    value: "pre:not(.hk-code-highlight-code)",
-    reason:
-      "the generic body pre rule: the renderer's own code surfaces are out of its reach by construction — fenced code renders as hikari's .hk-code-highlight-code, which this :not() drops and which the boot upgrade wraps in .lagrange-docs-code-scroll (codeScrollShell.test.ts) — so what the rule still reaches is (a) a literal <pre> an author hand-writes in page HTML (the renderer never emits a bare pre, but page sources can) and (b) the live cards' raw-source pres, pre.lg-live-raw (render.rs:398), which sit inside .hk-code-highlight without the -code class: display:none at rest, so no overflow surface until a source view expands one — today that view shows a real native bar, an accepted surface queued for the next UI wave",
-  },
-  {
-    mode: "prefix",
-    value: "hi-",
-    reason: "hikari's own component sheet classes — governed by hikari's nativeScrollbar.contract.test.ts, not this audit",
-  },
-  {
-    mode: "prefix",
-    value: "hk-",
-    reason: "hikari's own component sheet classes — governed by hikari's nativeScrollbar.contract.test.ts, not this audit",
   },
   {
     mode: "family",
@@ -221,16 +214,25 @@ export interface CssRule {
   selector: string;
   /** The rule's own depth-0 declarations. */
   decls: CssDecl[];
+  /** Preludes of blocks nested INSIDE this rule (a rule-in-rule, or an
+   *  at-rule-in-rule). Non-empty = the audit did not parse this rule's
+   *  body and says so (`unparsed-nesting`) instead of silently skipping
+   *  the nested declarations. Flat CSS never trips this; the repo's
+   *  sheets are flat. */
+  nested: string[];
   /** Index of the rule's `{` in the text. */
   open: number;
 }
 
+type ParseFrame = { kind: "at"; prelude: string } | { kind: "rule"; rule: CssRule };
+
 /** Every style rule at any brace depth (at-rule blocks descended, not
  *  reported as rules). Strings are skipped so `content: "{"` cannot
- *  desync the brace count. */
+ *  desync the brace count. A block opened inside a RULE marks that rule
+ *  `nested` — fail-visible, never parsed. */
 export function parseCssRules(text: string): CssRule[] {
   const rules: CssRule[] = [];
-  const opens: number[] = []; // style-rule open-brace indexes, innermost last
+  const stack: ParseFrame[] = [];
   let preludeStart = 0;
   let i = 0;
   while (i < text.length) {
@@ -241,21 +243,30 @@ export function parseCssRules(text: string): CssRule[] {
     }
     if (ch === "{") {
       const prelude = text.slice(preludeStart, i).replace(/\s+/g, " ").trim();
-      if (!prelude.startsWith("@")) {
-        opens.push(i);
-        rules.push({ selector: prelude, decls: [], open: i });
+      const parent = stack[stack.length - 1];
+      if (parent !== undefined && parent.kind === "rule") {
+        // Any block inside a rule (nested rule or at-rule) is unparsed
+        // nesting; the parent rule's body is reported, not scanned.
+        parent.rule.nested.push(prelude.length > 0 ? prelude : "(anonymous block)");
+      }
+      if (prelude.startsWith("@")) {
+        stack.push({ kind: "at", prelude });
+      } else {
+        const rule: CssRule = { selector: prelude, decls: [], nested: [], open: i };
+        rules.push(rule);
+        stack.push({ kind: "rule", rule });
       }
       preludeStart = i + 1;
       i += 1;
       continue;
     }
     if (ch === "}") {
-      opens.pop();
+      stack.pop();
       preludeStart = i + 1;
       i += 1;
       continue;
     }
-    if (ch === ";" && opens.length === 0) {
+    if (ch === ";" && stack.length === 0) {
       // An at-rule header's terminator (@charset/@import): its prelude must
       // not leak into the next rule's selector.
       preludeStart = i + 1;
@@ -334,7 +345,9 @@ export function selectorSegments(selector: string): string[] {
 }
 
 const AXIS_SCROLL_RE = /^overflow(?:-x|-y)?$/i;
-const SCROLL_VALUES = new Set(["auto", "scroll"]);
+/** `overlay` is the legacy spelling of a scroll container (Chromium kept it
+ *  scrolling until removed); audit it with `auto`/`scroll`. */
+const SCROLL_VALUES = new Set(["auto", "scroll", "overlay"]);
 
 /** `prop value` from one declaration text, or null. Value lowercased,
  *  whitespace-collapsed, `!important` dropped. */
@@ -390,6 +403,20 @@ export function cssScrollFindings(text: string, file: string, allowlist: AllowEn
   const findings: ScrollFinding[] = [];
   const reported = new Set<string>();
   for (const rule of rules) {
+    if (rule.nested.length > 0) {
+      // Fail-visible accounting: the nested block's declarations were NOT
+      // audited (a scrollbar-width sitting only in the nested block, or an
+      // overflow only there, can be neither exempted nor reported).
+      findings.push({
+        file,
+        kind: "unparsed-nesting",
+        target: rule.selector,
+        declaration: `unparsed nested block(s): ${rule.nested.join(" ; ")}`,
+        line: lineOf(stripped, rule.open),
+        reason: "this rule carries CSS nesting, which this audit does not parse — its nested declarations are unaudited; flatten the rule or account for it in the baseline (fail-visible instead of a silent skip)",
+      });
+      continue;
+    }
     const managedHere = rule.decls.some((decl) => {
       const parsed = parseDecl(decl.text);
       return parsed !== null && parsed.prop.toLowerCase() === "scrollbar-width" && parsed.value === "none";
@@ -475,11 +502,17 @@ export function htmlScrollFindings(html: string, file: string, allowlist: AllowE
 // ── ratchet ─────────────────────────────────────────────────────────────────
 
 export interface BaselineEntry {
-  kind: "css" | "inline";
-  /** css findings: `client` or `engine`; inline findings omit it. */
+  kind: "css" | "inline" | "unparsed-nesting";
+  /** css and unparsed-nesting findings: `client` or `engine`; inline
+   *  findings omit it. */
   lane?: "client" | "engine";
   target: string;
   declaration: string;
+  /** Why this bare surface is accepted for now (an accepted native bar,
+   *  its reachability, the wave that will fix it). Advisory — never part
+   *  of the fingerprint. --tighten carries a curated reason over to the
+   *  rewritten file when the entry persists. */
+  reason?: string;
 }
 
 export interface BaselineFile {
@@ -492,9 +525,9 @@ export function entryFingerprint(e: BaselineEntry): string {
 }
 
 export function findingToEntry(f: ScrollFinding): BaselineEntry {
-  return f.kind === "css"
-    ? { kind: "css", lane: basenameIsEngineSheet(f.file) ? "engine" : "client", target: f.target, declaration: f.declaration }
-    : { kind: "inline", target: f.target, declaration: f.declaration };
+  return f.kind === "inline"
+    ? { kind: "inline", target: f.target, declaration: f.declaration }
+    : { kind: f.kind, lane: basenameIsEngineSheet(f.file) ? "engine" : "client", target: f.target, declaration: f.declaration };
 }
 
 export interface Ratchet {
@@ -502,12 +535,20 @@ export interface Ratchet {
   added: ScrollFinding[];
   /** Findings the baseline already holds — warned, never fatal. */
   persistent: ScrollFinding[];
-  /** Baseline entries whose finding disappeared — reported with `ratchet:`,
-   *  cleared by --tighten. */
+  /** Baseline entries whose finding disappeared from a lane this run
+   *  scanned — reported with `ratchet:`, cleared by --tighten. */
   closed: BaselineEntry[];
+  /** Baseline entries whose lane this run did NOT scan (e.g. the engine
+   *  sheet is absent from a fixture-only out directory). Neither closed
+   *  nor tightened away: the run cannot judge them. */
+  unjudged: BaselineEntry[];
 }
 
-export function compareFindings(current: ScrollFinding[], baseline: BaselineFile): Ratchet {
+/** `presentLanes` = the lanes this run actually scanned (CSS sheets read).
+ *  A lane-holding entry can only be judged closed when its lane was
+ *  scanned; otherwise it is `unjudged` — reporting it closed would let a
+ *  fixture-only run retire real engine-lane accounting. */
+export function compareFindings(current: ScrollFinding[], baseline: BaselineFile, presentLanes?: ReadonlySet<string>): Ratchet {
   const held = new Map<string, BaselineEntry>();
   for (const entry of baseline.entries) held.set(entryFingerprint(entry), entry);
   const added: ScrollFinding[] = [];
@@ -519,8 +560,14 @@ export function compareFindings(current: ScrollFinding[], baseline: BaselineFile
     if (held.has(fp)) persistent.push(finding);
     else added.push(finding);
   }
-  const closed = baseline.entries.filter((entry) => !seen.has(entryFingerprint(entry)));
-  return { added, persistent, closed };
+  const judged = (entry: BaselineEntry): boolean => presentLanes === undefined || entry.kind === "inline" || (entry.lane !== undefined && presentLanes.has(entry.lane));
+  const closed: BaselineEntry[] = [];
+  const unjudged: BaselineEntry[] = [];
+  for (const entry of baseline.entries) {
+    if (seen.has(entryFingerprint(entry))) continue;
+    (judged(entry) ? closed : unjudged).push(entry);
+  }
+  return { added, persistent, closed, unjudged };
 }
 
 /** Read + shape-check the baseline. A missing or malformed file never
@@ -542,13 +589,15 @@ export function readBaseline(path: string = BASELINE): { baseline?: BaselineFile
   for (const raw of obj.entries) {
     if (raw === null || typeof raw !== "object") return { problem: "every baseline entry must be an object" };
     const e = raw as Record<string, unknown>;
-    if ((e.kind !== "css" && e.kind !== "inline") || typeof e.target !== "string" || typeof e.declaration !== "string") {
-      return { problem: `baseline entry needs kind "css"|"inline", target and declaration strings: ${JSON.stringify(raw)}` };
-    }
-    if (e.kind === "css" && e.lane !== "client" && e.lane !== "engine") {
-      return { problem: `css baseline entry needs lane "client"|"engine": ${JSON.stringify(raw)}` };
+    const kindOk = e.kind === "css" || e.kind === "inline" || e.kind === "unparsed-nesting";
+    if (!kindOk || typeof e.target !== "string" || typeof e.declaration !== "string") {
+      return { problem: `baseline entry needs kind "css"|"inline"|"unparsed-nesting", target and declaration strings: ${JSON.stringify(raw)}` };
     }
     if (e.kind === "inline" && e.lane !== undefined) return { problem: `inline baseline entry must not carry a lane: ${JSON.stringify(raw)}` };
+    if (e.kind !== "inline" && e.lane !== "client" && e.lane !== "engine") {
+      return { problem: `${e.kind} baseline entry needs lane "client"|"engine": ${JSON.stringify(raw)}` };
+    }
+    if (e.reason !== undefined && typeof e.reason !== "string") return { problem: `baseline entry reason must be a string: ${JSON.stringify(raw)}` };
     entries.push(e as unknown as BaselineEntry);
   }
   const comment = obj.$comment;
@@ -560,6 +609,29 @@ export function baselineJson(baseline: BaselineFile): string {
   return `${JSON.stringify({ $comment: baseline.$comment ?? [], entries: sorted }, null, 2)}\n`;
 }
 
+/** Baseline entries for the current findings, carrying each persistent
+ *  entry's curated `reason` over from the baseline being rewritten (the
+ *  audit's generic finding reason is only the fallback for new entries).
+ *  Entries whose lane this run did not scan are carried over verbatim —
+ *  a fixture-only run must not retire engine-lane accounting. */
+export function tightenedEntries(current: ScrollFinding[], previous: BaselineFile | undefined, presentLanes?: ReadonlySet<string>): BaselineEntry[] {
+  const curated = new Map<string, string>();
+  for (const entry of previous?.entries ?? []) {
+    if (typeof entry.reason === "string" && entry.reason.length > 0) curated.set(entryFingerprint(entry), entry.reason);
+  }
+  const seen = new Set(current.map(fingerprintOf));
+  const kept = (previous?.entries ?? []).filter((entry) => {
+    if (seen.has(entryFingerprint(entry))) return false;
+    return presentLanes !== undefined && entry.kind !== "inline" && entry.lane !== undefined && !presentLanes.has(entry.lane);
+  });
+  const fresh = current.map((finding) => {
+    const entry = findingToEntry(finding);
+    const reason = curated.get(entryFingerprint(entry));
+    return reason !== undefined ? { ...entry, reason } : entry;
+  });
+  return [...kept, ...fresh];
+}
+
 // ── IO shell ────────────────────────────────────────────────────────────────
 
 export interface AuditReport {
@@ -567,6 +639,8 @@ export interface AuditReport {
   pages: string[];
   findings: ScrollFinding[];
   ratchet: Ratchet | null;
+  /** The lanes this run actually scanned (CSS sheets read). */
+  lanes: Set<string>;
   /** Present when the run cannot judge at all (unreadable out directory). */
   fatal: string[];
 }
@@ -593,18 +667,20 @@ export function collectArtifacts(out: string): { cssFiles: string[]; pages: stri
   return { cssFiles, pages };
 }
 
-export function auditOutDir(out: string, baseline: BaselineFile): AuditReport {
+export function auditOutDir(out: string, baseline: BaselineFile): AuditReport & { lanes: Set<string> } {
   const { cssFiles, pages, problem } = collectArtifacts(out);
-  if (problem !== undefined) return { cssFiles: [], pages: [], findings: [], ratchet: null, fatal: [`${out}: ${problem}`] };
+  if (problem !== undefined) return { cssFiles: [], pages: [], findings: [], ratchet: null, fatal: [`${out}: ${problem}`], lanes: new Set() };
   const findings: ScrollFinding[] = [];
   const inlineSeen = new Map<string, ScrollFinding>();
+  const lanes = new Set<string>();
   for (const file of cssFiles) {
+    lanes.add((file.split("/").pop() ?? file) === ENGINE_SHEET ? "engine" : "client");
     for (const finding of cssScrollFindings(readFileSync(file, "utf8"), rel(file, out))) findings.push(finding);
   }
   for (const file of pages) {
     for (const finding of htmlScrollFindings(readFileSync(file, "utf8"), rel(file, out), ALLOWLIST, inlineSeen)) findings.push(finding);
   }
-  return { cssFiles, pages, findings, ratchet: compareFindings(findings, baseline), fatal: [] };
+  return { cssFiles, pages, findings, ratchet: compareFindings(findings, baseline, lanes), fatal: [], lanes };
 }
 
 function rel(file: string, root: string): string {
@@ -626,32 +702,47 @@ export function defaultScratchOut(pkgRoot: string = pkgRootOfScrollAudit): { out
 
 export const BASELINE_COMMENT = [
   "Ratchet baseline of the scroll-overflow audit (scripts/audit-scroll-areas.ts).",
-  "Every entry is a scroll container (overflow: auto|scroll) the shipped CSS or",
-  "landed HTML creates WITHOUT a hikari-managed scrollbar and WITHOUT an",
-  "allowlist reason — a known bare surface kept on purpose until a UI wave",
-  "fixes it.",
+  "Every entry is a scroll container (overflow: auto|scroll|overlay) the shipped",
+  "CSS or landed HTML creates WITHOUT a hikari-managed scrollbar in the same",
+  "rule and WITHOUT an allowlist reason — a bare surface accepted for now, each",
+  "with its own `reason` (reach, why accepted, the wave that will fix it).",
   "",
   "Semantics:",
   "  - a finding OUTSIDE this file reds `build:docs:all` (new native-bar risk);",
-  "  - an entry still present warns on every build (the compile-time nag);",
-  "  - an entry whose finding disappeared is reported with `ratchet:` — review",
-  "    it, then run `node scripts/audit-scroll-areas.ts --tighten` to rewrite",
-  "    this file; --tighten refuses when findings would be ADDED;",
+  "  - an entry still present warns on every build, quoting its reason (the",
+  "    compile-time nag);",
+  "  - an entry whose finding disappeared from a lane this run SCANNED is",
+  "    reported with `ratchet:` — review it, then run",
+  "    `node scripts/audit-scroll-areas.ts --tighten` to rewrite this file;",
+  "    --tighten refuses when findings would be ADDED;",
+  "  - entries for lanes the run did not scan (e.g. the engine sheet is absent",
+  "    from a fixture-only out directory) are neither closed nor tightened",
+  "    away — they are carried verbatim until a real engine `--out` runs;",
   "  - fingerprints carry a lane (client/engine) + selector/element +",
   "    declaration — never a content-hashed filename or a page path (both",
-  "    churn; see fingerprintOf in the script).",
+  "    churn; see fingerprintOf in the script);",
+  "  - curated `reason` fields survive --tighten (carried over by fingerprint).",
+  "",
+  "Exemption policy (R1): no blanket .hk-/.hi- prefixes — the install tree",
+  "ships no scrollbar contract to trust, so this audit observes the landed CSS.",
+  "Allowlist entries are the lagrange runtime upgrade shells (which the boot",
+  "pass re-writes in place) and the search panel; every other bare surface",
+  "(hikari's own sheets included) is accounted here and converges via --tighten.",
   "",
   "Coverage boundary of the seeded baseline: taken from this package's own",
   "build (the check-ssr-bundle fixture site: full client CSS + shell HTML).",
-  "The engine-written sheet (hikari-components.css) and real-page inline",
-  "styles join the audit the first time a real out directory is passed via",
-  "--out; a `css | engine` entry can only appear from such a run.",
+  "The `css | engine` entries name the engine-written sheet (theme.rs",
+  "generates, site.rs:586-592 writes) and can only be JUDGED by a real engine",
+  "`--out` run; a fixture run carries them unjudged.",
 ].join("\n");
 
 export interface AuditOptions {
   out?: string;
   tighten?: boolean;
   selftest?: boolean;
+  /** Baseline path override — the seam the tests use to exercise missing /
+   *  refused-widen ratchet behavior without touching the real file. */
+  baselinePath?: string;
   log?: (line: string) => void;
   warn?: (line: string) => void;
 }
@@ -660,6 +751,7 @@ export function runScrollAudit(opts: AuditOptions = {}): number {
   const log = opts.log ?? ((line: string) => console.log(line));
   const warn = opts.warn ?? ((line: string) => console.warn(line));
   if (opts.selftest) return selftest(log, warn);
+  const baselinePath = opts.baselinePath ?? BASELINE;
 
   const picked = opts.out !== undefined ? { out: opts.out } : defaultScratchOut();
   if (picked.out === undefined) {
@@ -670,7 +762,7 @@ export function runScrollAudit(opts: AuditOptions = {}): number {
     log(`audit-scroll-areas: out directory does not exist: ${picked.out}`);
     return 2;
   }
-  const { baseline, problem } = readBaseline();
+  const { baseline, problem } = readBaseline(baselinePath);
   if (baseline === undefined && opts.tighten !== true) {
     log(`audit-scroll-areas: ${problem}`);
     return 1;
@@ -683,11 +775,20 @@ export function runScrollAudit(opts: AuditOptions = {}): number {
   }
 
   log(`audit-scroll-areas: ${report.cssFiles.length} stylesheet(s), ${report.pages.length} page(s) under ${rel(picked.out, pkgRootOfScrollAudit) || "."}`);
+  const unjudged = report.ratchet?.unjudged ?? [];
+  if (unjudged.length > 0) {
+    log(`  · ${unjudged.length} baseline entr(y/ies) for lanes this input does not carry (${[...report.lanes].join(", ") || "none"} scanned) — carried, not judged`);
+  }
   for (const entry of report.ratchet?.closed ?? []) {
     log(`  ratchet: ${entryFingerprint(entry)} no longer occurs — run --tighten to drop it from the baseline`);
   }
+  const heldReasons = new Map<string, string>();
+  for (const entry of (baseline ?? { entries: [] }).entries) {
+    if (typeof entry.reason === "string" && entry.reason.length > 0) heldReasons.set(entryFingerprint(entry), entry.reason);
+  }
   for (const finding of report.ratchet?.persistent ?? []) {
-    warn(`  ⚠ ${fingerprintOf(finding)}  (${finding.file}:${finding.line}) — known bare scroll surface (baseline); may render a browser-native scrollbar`);
+    const why = heldReasons.get(fingerprintOf(finding));
+    warn(`  ⚠ ${fingerprintOf(finding)}  (${finding.file}:${finding.line}) — known bare scroll surface (baseline); may render a browser-native scrollbar${why !== undefined ? ` — ${why}` : ""}`);
   }
   // Seeding is the one case where "everything is new" may pass: with no
   // baseline there is nothing to shrink yet, so --tighten writes the first
@@ -705,8 +806,9 @@ export function runScrollAudit(opts: AuditOptions = {}): number {
   }
   if (opts.tighten) {
     const closedCount = report.ratchet?.closed.length ?? 0;
-    writeFileSync(BASELINE, baselineJson({ $comment: BASELINE_COMMENT, entries: report.findings.map(findingToEntry) }), "utf8");
-    log(`audit-scroll-areas: baseline ${baseline === undefined ? "seeded" : "rewritten"} — ${report.findings.length} finding(s), ${closedCount} closed entr(y/ies) dropped`);
+    const entries = tightenedEntries(report.findings, baseline ?? undefined, report.lanes);
+    writeFileSync(baselinePath, baselineJson({ $comment: BASELINE_COMMENT, entries }), "utf8");
+    log(`audit-scroll-areas: baseline ${baseline === undefined ? "seeded" : "rewritten"} — ${report.findings.length} finding(s), ${closedCount} closed entr(y/ies) dropped, ${entries.length - report.findings.length} unscanned-lane entr(y/ies) carried`);
     return 0;
   }
   log(`audit-scroll-areas: OK (${report.ratchet?.persistent.length ?? 0} baseline surface(s) nagged, nothing new)`);
@@ -773,7 +875,7 @@ export function selftest(log: (line: string) => void, warn: (line: string) => vo
     "selftest: table-scroll family exempt",
     !allow.some((f) => f.target === ".lagrange-docs-table-scroll" || f.target === ".lagrange-docs-table-scroll .lagrange-docs-table-viewport"),
   );
-  ok("selftest: hk- prefix exempt", !allow.some((f) => f.target === ".hk-something"));
+  ok("selftest: no blanket .hk- prefix — bare hikari class IS reported", allow.some((f) => f.target === ".hk-something"));
   ok("selftest: search-panel-nested exempt", !allow.some((f) => f.target.startsWith(".lagrange-docs-search-panel")));
   ok("selftest: lookalike suffix still reported", allow.some((f) => f.target === ".lagrange-docs-table-scroll-impersonator"));
   ok("selftest: bare selector reported", allow.some((f) => f.target === ".bare"));
@@ -802,6 +904,35 @@ export function selftest(log: (line: string) => void, warn: (line: string) => vo
     inlineProbe.length === 1 && inlineProbe[0]!.target === "div.probe-inline" && inlineProbe[0]!.declaration === "overflow: scroll",
   );
 
+  // 4c. MUT5 anchor — the semantic half the probe above does not see:
+  //     scrollingAxes maps a declaration to its axes. A mutation there
+  //     (e.g. every prop mapping to both axes, or -x/-y swapped) passed
+  //     the probe silently (R1 253b-r1); this truth table pins it.
+  ok("selftest: axes overflow:auto hits both", scrollingAxes("overflow", "auto").x && scrollingAxes("overflow", "auto").y);
+  ok("selftest: axes overflow-x:auto is x-only", scrollingAxes("overflow-x", "auto").x && !scrollingAxes("overflow-x", "auto").y);
+  ok("selftest: axes overflow-y:scroll is y-only", scrollingAxes("overflow-y", "scroll").y && !scrollingAxes("overflow-y", "scroll").x);
+  ok("selftest: axes two-value maps x then y", (() => {
+    const a = scrollingAxes("overflow", "hidden auto");
+    return !a.x && a.y;
+  })());
+  ok("selftest: axes non-scrolling value is no axis", (() => {
+    const a = scrollingAxes("overflow", "hidden");
+    return !a.x && !a.y;
+  })());
+  ok("selftest: overlay value counts as scrolling", scrollingAxes("overflow", "overlay").x && scrollingAxes("overflow", "overlay").y);
+  ok("selftest: overlay declaration is a finding", cssScrollFindings(".o { overflow: overlay; }", "x.css").length === 1);
+
+  // 4d. CSS nesting is fail-visible, never silently skipped: the outer
+  //     rule lands as unparsed-nesting and neither its own nor the
+  //     nested declarations are judged (a scrollbar-width that only sits
+  //     in the nested block cannot launder an outer overflow).
+  const nestedRule = ".outer { overflow: auto; .inner { overflow: hidden; } }";
+  const f4d = cssScrollFindings(nestedRule, "x.css");
+  ok("selftest: nested rule reported as unparsed-nesting", f4d.length === 1 && f4d[0]!.kind === "unparsed-nesting" && f4d[0]!.target === ".outer");
+  const laundered = ".clean { overflow: auto; .ghost { scrollbar-width: none; } }";
+  const f4d2 = cssScrollFindings(laundered, "x.css");
+  ok("selftest: nested scrollbar-width cannot exempt the outer rule", f4d2.length === 1 && f4d2[0]!.kind === "unparsed-nesting");
+
   // 5. inline HTML findings + class allowlist + cross-page dedupe.
   const html = [
     '<div class="pane" style="overflow-y:auto">x</div>',
@@ -811,7 +942,7 @@ export function selftest(log: (line: string) => void, warn: (line: string) => vo
   ].join("\n");
   const f5 = htmlScrollFindings(html, "en/a.html");
   ok("selftest: inline bare class reported once", f5.filter((f) => f.target === "div.pane").length === 1);
-  ok("selftest: hikari class prefix exempt", !f5.some((f) => f.target.startsWith("div.hk-scroll")));
+  ok("selftest: no blanket .hk- prefix — inline hikari class IS reported", f5.some((f) => f.target === "div.hk-scroll"));
   ok("selftest: shell class exempt", !f5.some((f) => f.target === "div.lagrange-docs-table-scroll"));
   ok("selftest: classless pre reported", f5.some((f) => f.target === "pre" && f.declaration === "overflow: scroll"));
   const seenA = new Map(f5.map((f) => [fingerprintOf(f), f]));
