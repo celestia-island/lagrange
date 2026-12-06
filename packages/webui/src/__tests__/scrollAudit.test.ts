@@ -504,6 +504,41 @@ describe("the IO shell's ratchet wiring", () => {
       rmSync(out, { recursive: true, force: true });
     }
   });
+
+  // MUT:M-A — the pages dimension of entryJudged is load-bearing: a
+  // stylesheet-only run cannot judge inline entries (no page was read), so
+  // they must ride along carried-not-judged and survive a tighten. A mutant
+  // that judges inline entries unconditionally deletes the accounting here.
+  it("carries inline entries as unjudged when the input scanned no pages, and tighten keeps them (CSS-only sentinel)", () => {
+    const out = scratchOut({ "assets/docs/style-x.css": ".known { overflow: auto; }" }); // NO pages at all
+    const baselinePath = join(out, "baseline.json");
+    writeFileSync(
+      baselinePath,
+      baselineJson({
+        entries: [
+          { kind: "css", lane: "client", target: ".known", declaration: "overflow: auto", reason: "accepted" },
+          { kind: "inline", target: "div.pane", declaration: "overflow: auto", reason: "page inline accounting" },
+        ],
+      }),
+      "utf8",
+    );
+    const logs: string[] = [];
+    const warns: string[] = [];
+    try {
+      const code = runScrollAudit({ out, baselinePath, log: (l) => logs.push(l), warn: (l) => warns.push(l) });
+      expect(code).toBe(0);
+      // The css lane was scanned: its entry nags. The pages lane was not:
+      // the run says it carried what it could not judge.
+      expect(warns.some((l) => l.includes("css | client | .known | overflow: auto"))).toBe(true);
+      expect(logs.some((l) => l.includes("carried, not judged"))).toBe(true);
+      // And a tighten over this run keeps the inline accounting entry.
+      expect(runScrollAudit({ out, baselinePath, tighten: true, log: () => {}, warn: () => {} })).toBe(0);
+      const after = JSON.parse(readFileSync(baselinePath, "utf8")) as { entries: Array<{ target: string }> };
+      expect(after.entries.map((e) => e.target)).toContain("div.pane");
+    } finally {
+      rmSync(out, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("the committed baseline", () => {
