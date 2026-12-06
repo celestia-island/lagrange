@@ -135,7 +135,7 @@ export const ALLOWLIST: AllowEntry[] = [
     mode: "family",
     value: "pre:not(.hk-code-highlight-code)",
     reason:
-      "the generic body pre rule: real fenced code renders as hikari's .hk-code-highlight-code, which this :not() excludes and which the boot upgrade wraps in .lagrange-docs-code-scroll (codeScrollShell.test.ts); what the rule still reaches today is display:none raw-source pres and no-JS fallback content, where the native bar is the documented shape",
+      "the generic body pre rule: the renderer's own code surfaces are out of its reach by construction — fenced code renders as hikari's .hk-code-highlight-code, which this :not() drops and which the boot upgrade wraps in .lagrange-docs-code-scroll (codeScrollShell.test.ts) — so what the rule still reaches is (a) a literal <pre> an author hand-writes in page HTML (the renderer never emits a bare pre, but page sources can) and (b) the live cards' raw-source pres, pre.lg-live-raw (render.rs:398), which sit inside .hk-code-highlight without the -code class: display:none at rest, so no overflow surface until a source view expands one — today that view shows a real native bar, an accepted surface queued for the next UI wave",
   },
   {
     mode: "prefix",
@@ -784,6 +784,23 @@ export function selftest(log: (line: string) => void, warn: (line: string) => vo
   ok("selftest: rule inside @media reported", f4.some((f) => f.target === ".m" && f.declaration === "overflow: hidden auto"));
   ok("selftest: second axis scrolls too", f4.some((f) => f.target === ".m2"));
   ok("selftest: hidden/clip is no finding", !f4.some((f) => f.target === ".m3"));
+
+  // 4b. MUT4 anchor — per-axis detection probe. Synthetic input carrying
+  //     every detection shape, each asserted to hit EXACTLY one finding:
+  //     if a mutation drops any axis spelling (overflow / overflow-x /
+  //     overflow-y), the scroll keyword, or the inline lane, this anchor
+  //     goes red on a bare `--selftest` run — no fixture, no build.
+  const probe = ".p-all { overflow: auto; }\n.p-x { overflow-x: scroll; }\n.p-y { overflow-y: auto; }";
+  const f4b = cssScrollFindings(probe, "probe.css");
+  ok("selftest: probe overflow: auto hit", f4b.some((f) => f.target === ".p-all" && f.declaration === "overflow: auto"));
+  ok("selftest: probe overflow-x hit", f4b.some((f) => f.target === ".p-x" && f.declaration === "overflow-x: scroll"));
+  ok("selftest: probe overflow-y hit", f4b.some((f) => f.target === ".p-y" && f.declaration === "overflow-y: auto"));
+  ok("selftest: probe hits exactly one finding per shape", f4b.length === 3);
+  const inlineProbe = htmlScrollFindings('<div class="probe-inline" style="overflow:scroll">x</div>', "probe.html");
+  ok(
+    "selftest: probe bare inline style hit",
+    inlineProbe.length === 1 && inlineProbe[0]!.target === "div.probe-inline" && inlineProbe[0]!.declaration === "overflow: scroll",
+  );
 
   // 5. inline HTML findings + class allowlist + cross-page dedupe.
   const html = [
