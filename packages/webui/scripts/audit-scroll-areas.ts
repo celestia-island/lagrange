@@ -1023,6 +1023,24 @@ export function selftest(log: (line: string) => void, warn: (line: string) => vo
   const f4d2 = cssScrollFindings(laundered, "x.css");
   ok("selftest: nested scrollbar-width cannot exempt the outer rule", f4d2.length === 1 && f4d2[0]!.kind === "unparsed-nesting");
 
+  // 4b. The THIRD-PARTY allowlist entry (`.xterm`): xterm drives its own
+  // viewport, so its sheet must stay exempt — and the class-token boundary
+  // must keep `.xterm-something` / `.my-xterm` REPORTED, or the family match
+  // would widen into "any selector containing the letters". MUT:allow-xterm —
+  // deleting the entry turns the first assertion red in BOTH the selftest and
+  // the vitest twin, which is the whole point: the exemption was correct but
+  // unpinned until this pair existed.
+  const xtermOwn = cssScrollFindings(".xterm .xterm-viewport { overflow-y: scroll; }", "xterm.css");
+  ok("selftest: xterm's own viewport stays exempt (third-party sheet)", xtermOwn.length === 0);
+  const xtermLookalikes = cssScrollFindings(
+    ".xterm-something { overflow: auto; } .my-xterm { overflow-y: scroll; }",
+    "lookalike.css",
+  );
+  ok(
+    "selftest: the xterm exemption is a class token, not a substring",
+    xtermLookalikes.length === 2 && xtermLookalikes.every((f) => f.target !== ".xterm"),
+  );
+
   // 5. inline HTML findings + class allowlist + cross-page dedupe.
   const html = [
     '<div class="pane" style="overflow-y:auto">x</div>',
