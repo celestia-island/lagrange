@@ -50,7 +50,7 @@ jobs:
       # of the #119 merge), and node rides setup-node at 22.
       - uses: pnpm/action-setup@v4
         with:
-          version: 11
+          version: 12
       - uses: actions/setup-node@v7
         with:
           node-version: 22
