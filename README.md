@@ -2,7 +2,7 @@
 
 <h1 align="center">Lagrange</h1>
 
-<p align="center"><strong>An agent-ready documentation knowledge base — Markdown in, citations out, MCP-native</strong></p>
+<p align="center"><strong>Multilingual Markdown static site</strong></p>
 
 <div align="center">
 
@@ -34,6 +34,22 @@ English. No JavaScript framework, no mdBook, no Node toolchain.
 Lagrange renders **its own documentation**: the `docs/` tree next to this README
 is built by Lagrange itself (`just docs`). If you are reading the published
 site, it was produced by Lagrange.
+
+## Features
+
+> ⚠️ The comment system is **experimental** — the `proxied` delivery mode has a known
+> gap (the runtime does not recognise it) and the GitHub Discussions adapter is a skeleton.
+> Only the `static-json` archive mode is functional. See the ledger for details.
+
+
+- **pest-based markdown parser** — block + inline, modelled on
+  [ratatui-markdown](https://github.com/celestia-island/ratatui-markdown), plus
+  raw-HTML-block pass-through so centred README markup survives.
+- **tairitsu VDom rendering** — documents become `VNode` trees serialised via
+  `render_to_html`.
+- **Multilingual** — one directory per language, a built-in language switcher,
+  and a root redirect to English.
+- **Self-hosting** — Lagrange's own documentation is built by Lagrange.
 
 ## Quick start
 
@@ -160,22 +176,6 @@ It downloads the prebuilt `lagrange` binary for your platform from the latest
 GitHub Release and runs `lagrange init`. Publishing to npm is triggered by
 pushing an `npm-v*` tag (e.g. `npm-v0.1.1`); plain `v*` tags drive the binary
 archives (`release.yml`) and the crates.io crate (`publish.yml`).
-
-## Features
-
-> ⚠️ The comment system is **experimental** — the `proxied` delivery mode has a known
-> gap (the runtime does not recognise it) and the GitHub Discussions adapter is a skeleton.
-> Only the `static-json` archive mode is functional. See the ledger for details.
-
-
-- **pest-based markdown parser** — block + inline, modelled on
-  [ratatui-markdown](https://github.com/celestia-island/ratatui-markdown), plus
-  raw-HTML-block pass-through so centred README markup survives.
-- **tairitsu VDom rendering** — documents become `VNode` trees serialised via
-  `render_to_html`.
-- **Multilingual** — one directory per language, a built-in language switcher,
-  and a root redirect to English.
-- **Self-hosting** — Lagrange's own documentation is built by Lagrange.
 
 ## License
 
