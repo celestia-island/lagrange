@@ -8,12 +8,14 @@
 //! documentation is rendered by Lagrange itself (see `just docs`).
 
 pub mod cli;
+mod code_highlight;
 pub mod comments;
 pub mod config;
 pub mod diagram;
 pub mod frontmatter;
 mod highlight;
 pub mod knowledge;
+mod link;
 pub mod live;
 pub mod markdown;
 pub mod mcp;

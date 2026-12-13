@@ -4,13 +4,17 @@
 //! (`packages/webui/src/docsShell/*.scss`, vite-packed); what this module
 //! adds is the token bridge and the sheet assembly.
 
-/// CSS for the hikari component markup lagrange emits (Tag, Link, Badge,
-/// Divider, the hi-code-highlight scaffolding, ...). tairitsu SSR does not
+/// CSS for the component markup lagrange's body HTML carries (Tag, Spinner,
+/// the segmented tabs and the IconButton — hikari's; the code-highlight card
+/// and the link — lagrange's own). tairitsu SSR does not
 /// auto-inject component styles, so without this every `hi-*` class rendered
 /// unstyled — most visibly code blocks collapsing into a header plus bare
-/// line numbers. `register_available` covers the built-in groups; link and
-/// code-highlight are not in those groups and are registered explicitly.
-/// Output is sorted by component name so builds are reproducible.
+/// line numbers. `register_available` covers the built-in groups; the four
+/// hikari sheets the body needs are registered explicitly rather than
+/// pulling the whole registry, and so are lagrange's own two: the
+/// code-highlight card and the link, carried locally since hikari 0.6.6
+/// retired both (`code_highlight`, `link`). Output is sorted by component
+/// name so builds are reproducible.
 /// The COMPONENT sheets the webui lane actually emits markup for.
 ///
 /// Narrower than the library's `register_available()` set on purpose:
@@ -23,8 +27,10 @@ fn webui_component_css() -> String {
     use hikari_components::StyledComponent as _;
 
     let mut registry = StyleRegistry::default();
-    hikari_components::basic::link::LinkComponent::register(&mut registry);
-    hikari_components::production::code_highlight::CodeHighlightComponent::register(&mut registry);
+    // Lagrange's own sheets, under the registry names the retired hikari
+    // components used — the bundle keeps its shape and its sorted order.
+    crate::link::LinkComponent::register(&mut registry);
+    crate::code_highlight::CodeHighlightComponent::register(&mut registry);
     // The diagram cards' copy control carries the family's ghost IconButton
     // classes (`hk-icon-button*`) — its sheet must ship or the button is an
     // unstyled default box again.
@@ -94,8 +100,8 @@ mod tests {
     /// the library's classes (real component calls), so an alias would only
     /// duplicate rules nothing matches.
     ///
-    /// MUT: unregistering CodeHighlight or IconButton in either builder leaves
-    /// that component unstyled — the assertions below never pass then.
+    /// MUT: unregistering CodeHighlight, Link or IconButton in the builder
+    /// leaves that component unstyled — the assertions below never pass then.
     #[test]
     fn sheets_carry_the_component_rules_they_render() {
         let css = build_webui_css();
@@ -104,6 +110,7 @@ mod tests {
                 ".hk-code-highlight-code",
                 ".hk-code-highlight-content",
                 ".hk-code-highlight-copy",
+                ".hk-link",
                 ".hk-icon-button-ghost",
                 ".hk-spinner-centered",
                 ".hk-tabs-list",
