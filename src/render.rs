@@ -4,17 +4,15 @@
 //! markdown AST node maps to one or more hikari components, producing
 //! consistent styled output across the entire documentation site.
 
+use crate::code_highlight::{CodeHighlight, CodeHighlightProps};
 use crate::highlight;
-use hikari_components::basic::{
-    IconButton, IconButtonProps, IconButtonSize, IconButtonVariant, Image, ImageProps, Link,
-    LinkProps,
-};
+use crate::link::{Link, LinkProps};
+use hikari_components::basic::{IconButton, IconButtonProps, IconButtonSize, IconButtonVariant};
 use hikari_components::display::{Tag, TagProps, TagVariant};
 use hikari_components::feedback::{Spinner, SpinnerProps, SpinnerSize};
 use hikari_components::layout::divider::{DividerOrientation, DividerVariant};
 use hikari_components::layout::{Divider, DividerProps};
 use hikari_components::navigation::{SegmentedTabOption, SegmentedTabs, SegmentedTabsProps};
-use hikari_components::production::{CodeHighlight, CodeHighlightProps};
 use tairitsu_vdom::{el, txt, VNode};
 
 use crate::live::{self, LiveHtml, LiveLang};
@@ -95,9 +93,9 @@ fn render_block(b: &Block, live_html: &LiveHtml) -> VNode {
         }
         Block::Paragraph(inlines) => el_node("p", render_inlines(inlines)),
         Block::CodeBlock { lang, code } => {
-            // Through the library's code-highlight card (the SSR attribute
-            // bug is fixed upstream; lagrange keeps its syntect spans via
-            // `code_html`).
+            // Through lagrange's own code-highlight card (the hikari one it
+            // replaced, wire for wire): lagrange keeps its syntect spans via
+            // `code_html`.
             let lang_class = format!("language-{}", lang.as_deref().unwrap_or(""));
             el_pre_code(&lang_class, code)
         }
@@ -237,24 +235,18 @@ fn render_inline(i: &Inline) -> VNode {
         Inline::Link { text, url } => Link(LinkProps {
             href: rewrite_link(url),
             children: VNode::Fragment(render_inlines(text)),
-            ..Default::default()
         }),
         Inline::Image { alt, url } => match split_image_theme_fragment(url) {
-            // Theme-conditional variant: a bare `<img>` rather than the hikari
-            // Image wrapper. The wrapper adds a loading skeleton that nothing
-            // hydrates on a static page and a container the scheme CSS cannot
-            // hide, so the variant class lives on the `<img>` itself.
+            // Theme-conditional variant: a bare `<img>` rather than the image
+            // wrapper (`el_image`). The wrapper is a container the scheme CSS
+            // cannot hide, so the variant class lives on the `<img>` itself.
             (src, Some(scheme)) => VNode::Element(Box::new(
                 el("img")
                     .attr("src", src)
                     .attr("alt", alt)
                     .attr("class", scheme.class()),
             )),
-            (_, None) => Image(ImageProps {
-                src: Some(url.clone()),
-                alt: alt.clone(),
-                ..Default::default()
-            }),
+            (_, None) => el_image(url, alt),
         },
         Inline::InlineHtml(raw) => VNode::Element(Box::new(el("span").dangerous_inner_html(raw))),
     }
@@ -543,7 +535,7 @@ fn live_rust_stage(source: &str, live_html: &LiveHtml, active: LiveLang) -> VNod
     VNode::Element(Box::new(stage.dangerous_inner_html(inner)))
 }
 
-/// One SOURCE pane: the library's unframed code body with lagrange's syntect
+/// One SOURCE pane: the card's unframed code body with lagrange's syntect
 /// markup handed over via `code_html`. The card around it owns the only
 /// header, so the pane carries no chrome of its own.
 fn live_source_pane(lang: LiveLang, source: &str) -> VNode {
@@ -709,14 +701,45 @@ fn el_node(tag: &str, children: Vec<VNode>) -> VNode {
     VNode::Element(Box::new(el(tag).children(children)))
 }
 
-/// Render a code block through the library's code-highlight card.
+/// A content image: the wire the retired hikari `Image` component rendered
+/// for lagrange's call — the `hk-image-container` wrapper and the covered
+/// `img` — byte for byte, so the docs body's markup does not move under
+/// hikari 0.6.6's retirement (the generic `Image` is gone upstream; only
+/// `Logo` remains). The trailing space in the image's class list is the old
+/// `ClassesBuilder` wire, kept for the same reason. No sheet ever rode with
+/// these classes on the webui lane (hikari shipped none for them, so
+/// lagrange's registry never held one): `docsContent.scss`'s `img` rule
+/// paints the picture, as before.
+///
+/// MUT:image-wire — dropping the wrapper or either class never passes the
+/// link-and-image pin in the tests below.
+fn el_image(src: &str, alt: &str) -> VNode {
+    VNode::Element(Box::new(
+        el("div")
+            .class("hk-image-container")
+            .style("position:relative;display:inline-block")
+            .child(VNode::Element(Box::new(
+                el("img")
+                    .attr("src", src)
+                    .attr("alt", alt)
+                    // A plain attribute, not the element's style slot: the
+                    // old rsx shorthand put it there, and the serializer
+                    // writes attributes before class — the wire stays byte
+                    // for byte.
+                    .attr("style", "object-fit:cover")
+                    .class("hk-image "),
+            ))),
+    ))
+}
+
+/// Render a code block through lagrange's own code-highlight card.
 ///
 /// The card owns the CHROME — header label, gutter, copy control — while
 /// lagrange keeps the thing it is actually better at: server-side syntect
 /// highlighting. `code_html` is what makes that split possible (a plain-text
 /// card would throw every token span away), and it is why this renderer no
 /// longer hand-writes the markup: the classes below are the card's, so a
-/// styling change in hikari reaches this page instead of drifting from it.
+/// styling change in the card reaches this page instead of drifting from it.
 /// MUT: dropping `code_html` never passes the fence pin — every syntect span
 /// disappears; emitting the old hand-written classes never passes either.
 fn el_pre_code(lang_class: &str, code: &str) -> VNode {
@@ -739,7 +762,8 @@ fn el_pre_code(lang_class: &str, code: &str) -> VNode {
         // diagram cards' headers, whose copy controls render at 32px (the
         // page-chrome size, lagrange #199 rationale) — at the component's
         // 28px default the two adjacent cards' corner controls read 4px
-        // apart (the residual of #247). hikari 0.6.5 ships the knob.
+        // apart (the residual of #247). The knob came with hikari 0.6.5 and
+        // the local card kept it.
         copy_icon_size: IconButtonSize::S32,
         ..Default::default()
     })
@@ -824,6 +848,18 @@ mod tests {
         );
         // The label slot carries the language, not the raw token.
         assert!(html.contains(">rust<"), "language label missing: {html}");
+        // The card's own wire, whole: the SSR emitter sorts attributes, so a
+        // start tag is deterministic. These are the bytes the retired hikari
+        // card emitted (trailing space in the class list included — see
+        // `code_highlight::CONTAINER_CLASS`); the local card keeps them.
+        for tag in [
+            "<div data-framed=\"true\" data-palette=\"tokyonight\" class=\"hk-code-highlight \">",
+            "<div class=\"hk-code-highlight-header\"><div class=\"hk-code-highlight-language hk-code-highlight-label\">rust</div>",
+            "<div class=\"hk-code-highlight-content\"><div class=\"hk-code-highlight-line-numbers\">",
+            "<pre class=\"hk-code-highlight-code\"><code class=\"language-rust\">",
+        ] {
+            assert!(html.contains(tag), "card wire changed, missing {tag}: {html}");
+        }
     }
 
     /// The fenced card's copy control IS the family icon button — the same
@@ -850,9 +886,23 @@ mod tests {
             !html.contains("hk-icon-button-28"),
             "compact 28px form must not resurface: {html}"
         );
-        // Its glyph is the family ContentCopy icon.
+        // The button sits in the actions cluster the webui's delegated copy
+        // handler binds to (`installCodeCopy` in docsMain.ts, selector
+        // `.hk-code-highlight-actions .hk-icon-button`), so the CONTAINER is
+        // part of the wire: a card whose button lost that parent still passes
+        // every sheet needle and silently loses copy on the client.
+        // MUT:copy-container-wire - dropping `hk-code-highlight-actions`
+        // from the card's actions div fails here.
         assert!(
-            html.contains("M19,21H8V7H19M19,5H8A2,2"),
+            html.contains("<div class=\"hk-code-highlight-actions\"><button"),
+            "copy control left the actions cluster the webui binds to: {html}"
+        );
+        // Its glyph is the family ContentCopy icon. The pin is the glyph's
+        // own name, not its path bytes: hikari 0.6.6's IconButton draws
+        // lucide glyphs (0.6.5 drew the MDI path this used to pin), and the
+        // glyph's identity outlives either pack.
+        assert!(
+            html.contains("lucide-content-copy"),
             "ContentCopy glyph missing: {html}"
         );
         // The English no-JS fallback label rides title/aria-label (the shell
@@ -865,6 +915,30 @@ mod tests {
         assert!(
             !html.contains("hk-code-highlight-copy"),
             "text copy button resurfaced: {html}"
+        );
+    }
+
+    /// A markdown link and a content image are the two other surfaces hikari
+    /// 0.6.6 retired (`Link`, the generic `Image`); lagrange carries their
+    /// wire locally (`link`, `el_image`). Class for class, exactly the
+    /// markup the old components rendered for the props lagrange passes —
+    /// the start tags are pinned whole because the SSR emitter sorts
+    /// attributes, so a tag is deterministic.
+    ///
+    /// MUT:local-link-image-wire — dropping `hk-link`, the image wrapper or
+    /// either image class turns its line red.
+    #[test]
+    fn links_and_images_keep_the_retired_components_wire() {
+        let html = render_to_html(&parse("[text](x.html) ![alt text](i.png)\n"));
+        assert!(
+            html.contains(r#"<a href="x.html" class="hk-link">text</a>"#),
+            "link wire changed: {html}"
+        );
+        assert!(
+            html.contains(
+                r#"<div class="hk-image-container" style="position:relative;display:inline-block"><img alt="alt text" src="i.png" style="object-fit:cover" class="hk-image "></div>"#
+            ),
+            "image wire changed: {html}"
         );
     }
 
