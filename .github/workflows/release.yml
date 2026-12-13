@@ -59,6 +59,50 @@ jobs:
             exit 1
           fi
           echo "tag $GITHUB_REF_NAME ($GITHUB_SHA) is on master"
+      - name: The tag name is the version the manifest declares
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          # A `v0.3.49` tag on a commit whose Cargo.toml still says 0.3.48
+          # passes the ancestry check above, and then publish.yml reads the
+          # MANIFEST, finds 0.3.48 already on crates.io, warns and exits 0
+          # green - while release.yml ships archives named 0.3.49 off a
+          # 0.3.48 tree. Pinning the tag to the manifest closes that: the
+          # tag is what the release is called, the manifest is what it is.
+          set -euo pipefail
+          tag_version="${GITHUB_REF_NAME#v}"
+          # Parse in python, not sed/awk: the version lives in the [package]
+          # section, and this file also carries [workspace.package] for the
+          # packages/* crates, so a first-match on ^version would take
+          # whichever section came first. Section-aware, quote-agnostic, no
+          # shell quoting to get wrong. Also free of the toolchain step -
+          # python3 is on every runner, and release.yml must not install a
+          # Rust toolchain across the matrix just to read a string.
+          manifest_version="$(python3 - <<'PY'
+          import re, sys
+          section, out = None, None
+          for line in open("Cargo.toml", encoding="utf-8"):
+              s = line.strip()
+              if s.startswith("["):
+                  section = s
+                  continue
+              if section == "[package]":
+                  m = re.match(r"""^version\s*=\s*["\']([^"\']+)["\']""", s)
+                  if m:
+                      out = m.group(1)
+                      break
+          print(out or "")
+          PY
+          )"
+          if [ -z "$manifest_version" ]; then
+            echo "::error::could not read a version from the [package] section of Cargo.toml"
+            exit 1
+          fi
+          if [ "$tag_version" != "$manifest_version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME names $tag_version but Cargo.toml declares $manifest_version - bump the version before tagging"
+            exit 1
+          fi
+          echo "tag $GITHUB_REF_NAME matches the manifest version $manifest_version"
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
