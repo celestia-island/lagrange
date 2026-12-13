@@ -42,7 +42,7 @@ jobs:
           # step, and in release.yml it must not cost a matrix-wide install.
           set -euo pipefail
           tag_version="${GITHUB_REF_NAME#v}"
-          manifest_version="$(sed -nE 's/^version *= *"([^"]+)".*/\1/p' Cargo.toml | head -n1)"
+          manifest_version="$(sed -nE 's/^version *= *["'"'"']([^"'"'"']+)["'"'"'].*/\1/p' Cargo.toml | head -n1)"
           if [ -z "$manifest_version" ]; then
             echo "::error::could not read a version line from Cargo.toml"
             exit 1
