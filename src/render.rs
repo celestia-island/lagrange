@@ -886,6 +886,17 @@ mod tests {
             !html.contains("hk-icon-button-28"),
             "compact 28px form must not resurface: {html}"
         );
+        // The button sits in the actions cluster the webui's delegated copy
+        // handler binds to (`installCodeCopy` in docsMain.ts, selector
+        // `.hk-code-highlight-actions .hk-icon-button`), so the CONTAINER is
+        // part of the wire: a card whose button lost that parent still passes
+        // every sheet needle and silently loses copy on the client.
+        // MUT:copy-container-wire - dropping `hk-code-highlight-actions`
+        // from the card's actions div fails here.
+        assert!(
+            html.contains("<div class=\"hk-code-highlight-actions\"><button"),
+            "copy control left the actions cluster the webui binds to: {html}"
+        );
         // Its glyph is the family ContentCopy icon. The pin is the glyph's
         // own name, not its path bytes: hikari 0.6.6's IconButton draws
         // lucide glyphs (0.6.5 drew the MDI path this used to pin), and the
