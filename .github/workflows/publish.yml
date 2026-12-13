@@ -38,13 +38,33 @@ jobs:
           # green - while release.yml ships archives named 0.3.49 off a
           # 0.3.48 tree. Pinning the tag to the manifest closes that: the
           # tag is what the release is called, the manifest is what it is.
-          # Read with text tools, not cargo: this runs before the toolchain
-          # step, and in release.yml it must not cost a matrix-wide install.
           set -euo pipefail
           tag_version="${GITHUB_REF_NAME#v}"
-          manifest_version="$(sed -nE 's/^version *= *["'"'"']([^"'"'"']+)["'"'"'].*/\1/p' Cargo.toml | head -n1)"
+          # Parse in python, not sed/awk: the version lives in the [package]
+          # section, and this file also carries [workspace.package] for the
+          # packages/* crates, so a first-match on ^version would take
+          # whichever section came first. Section-aware, quote-agnostic, no
+          # shell quoting to get wrong. Also free of the toolchain step -
+          # python3 is on every runner, and release.yml must not install a
+          # Rust toolchain across the matrix just to read a string.
+          manifest_version="$(python3 - <<'PY'
+          import re, sys
+          section, out = None, None
+          for line in open("Cargo.toml", encoding="utf-8"):
+              s = line.strip()
+              if s.startswith("["):
+                  section = s
+                  continue
+              if section == "[package]":
+                  m = re.match(r"""^version\s*=\s*["\']([^"\']+)["\']""", s)
+                  if m:
+                      out = m.group(1)
+                      break
+          print(out or "")
+          PY
+          )"
           if [ -z "$manifest_version" ]; then
-            echo "::error::could not read a version line from Cargo.toml"
+            echo "::error::could not read a version from the [package] section of Cargo.toml"
             exit 1
           fi
           if [ "$tag_version" != "$manifest_version" ]; then
@@ -52,7 +72,6 @@ jobs:
             exit 1
           fi
           echo "tag $GITHUB_REF_NAME matches the manifest version $manifest_version"
-
       - uses: dtolnay/rust-toolchain@stable
       - name: Cache cargo
         uses: actions/cache@v6
