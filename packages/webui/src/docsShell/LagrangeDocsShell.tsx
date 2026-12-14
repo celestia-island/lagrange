@@ -254,6 +254,14 @@ export const LagrangeDocsShell = defineComponent({
     // ── sidebar navigation: real page loads ───────────────────────────
     const menuItems = computed(() => navToMenuItems(page.value.nav, { base: site.value.base }));
     const activeKey = computed(() => page.value.path);
+    // One physical tap on a mobile-drawer row was observed to fire TWO soft
+    // navigations: the row's own (to the tapped page) and a second one back
+    // to the CURRENT page (a close-on-navigate re-entry), whose completion
+    // clobbers the first — the reader taps a destination and the page
+    // visibly does nothing (2026-12-05 report). Deduplicating here makes
+    // the second call a no-op, so the row's own navigation always lands.
+    let lastNavTarget: string | null = null;
+    let lastNavAt = 0;
     function go(href: string) {
       // External, anchor and root-absolute hrefs ride the SUMMARY
       // verbatim (the same passthrough set absolute_href allows) — only
@@ -263,10 +271,22 @@ export const LagrangeDocsShell = defineComponent({
         return;
       }
       const base = site.value.base;
+      const target = `${base}/${page.value.lang}/${href}`.replace(/\/{2,}/g, "/");
+      // MUT:drawer-double-nav-guard — drop a duplicate navigation to the
+      // page ALREADY on screen (the drawer's close-on-navigate re-entry).
+      // Skipping the duplicate is what makes the row's own navigation land.
+      if (
+        target === activeKey.value ||
+        (target === lastNavTarget && Date.now() - lastNavAt < 500)
+      ) {
+        return;
+      }
+      lastNavTarget = target;
+      lastNavAt = Date.now();
       // Soft navigation (phase two): the client-side router fetches and
       // swaps in place; on any fetch/parse failure IT falls back to a full
       // navigation itself, so this call site stays a one-liner.
-      void navigateTo(`${base}/${page.value.lang}/${href}`.replace(/\/{2,}/g, "/"));
+      void navigateTo(target);
     }
     function onSelect(key: string) {
       // Section headers carry synthetic keys; only leaf rows navigate.
