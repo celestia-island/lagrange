@@ -1,7 +1,6 @@
 /target
 /dist
 .cargo/
-/Cargo.lock
 
 dist/
 
