@@ -76,11 +76,10 @@ describe("AgentActivity", () => {
     expect(second.querySelectorAll("td")[2]!.querySelector("span.fail")).not.toBeNull();
   });
 
-  it("hands the table the composite key and keeps its copy layer off", async () => {
-    // The builder is pinned above; this pins the LAST INCH — the field the
-    // table is told to read — and the copy opt-out. Without a HkToast host
-    // in this console entry the library's copy layer would be a silent write.
-    // MUT:activity-rowkey-prop — `rowKey="ts"` reddens this.
+  it("keeps the table's copy layer off", async () => {
+    // Without a HkToast host in this console entry the library's copy layer
+    // would be a silent write. (The row-key BINDING is pinned by the source
+    // test below, not here: a retargeted `rowKey` leaves this green.)
     // MUT:activity-copy-off — removing copyCells={false} reddens this.
     const root = await mountFeed();
     const table = root.querySelector("table")!;
