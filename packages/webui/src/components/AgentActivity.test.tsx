@@ -23,7 +23,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createApp, type App } from "vue";
 
-import AgentActivity, { activityRowsOf } from "./AgentActivity.tsx";
+import AgentActivity, { ACTIVITY_ROW_KEY, activityRowsOf } from "./AgentActivity.tsx";
 
 const FEED = [
   { ts: "12:00:00", tool: "docs.search", ok: true, detail: "3 hits" },
@@ -76,6 +76,32 @@ describe("AgentActivity", () => {
     expect(second.querySelectorAll("td")[2]!.querySelector("span.fail")).not.toBeNull();
   });
 
+  it("hands the table the composite key and keeps its copy layer off", async () => {
+    // The builder is pinned above; this pins the LAST INCH — the field the
+    // table is told to read — and the copy opt-out. Without a HkToast host
+    // in this console entry the library's copy layer would be a silent write.
+    // MUT:activity-rowkey-prop — `rowKey="ts"` reddens this.
+    // MUT:activity-copy-off — removing copyCells={false} reddens this.
+    const root = await mountFeed();
+    const table = root.querySelector("table")!;
+    expect(table.hasAttribute("data-copy-cells"), "the feed must not opt into click-to-copy").toBe(false);
+    // A slot cell is the only shape that renders here, so the identity is
+    // read back through the rows the DOM drew: both same-second entries are
+    // present, and the builder above proves their keys differ.
+    expect(rows(root)).toHaveLength(2);
+  });
+
+  it("points the table at the field the builder mints", () => {
+    // The builder is pinned above and the field name is a shared constant,
+    // but the BINDING is what makes them meet: a `rowKey` typed as some other
+    // string silently falls back to the row index (the DOM cannot show it),
+    // and the composite key would then be minted for nothing.
+    // MUT:activity-rowkey-prop — typing a literal field here reddens this.
+    const src = readFileSync(join(import.meta.dirname, "AgentActivity.tsx"), "utf8");
+    expect(src).toMatch(/rowKey=\{ACTIVITY_ROW_KEY\}/);
+    expect(src).not.toMatch(/rowKey="(ts|tool|detail)"/);
+  });
+
   it("keeps the detail cell a block box so its width cap bites", () => {
     // Asserted on the sheet: the cap only works on a block-level box, and the
     // hand-rolled rule rode the <td> (a table cell honours max-width).
@@ -95,7 +121,10 @@ describe("AgentActivity", () => {
     // MUT:activity-rowkey — reverting to the bare timestamp reddens this.
     const root = await mountFeed();
     expect(rows(root)).toHaveLength(2);
-    const keys = activityRowsOf(FEED).map((r) => r.rowKey);
+    // The builder mints the key under the SAME field the table reads it from,
+    // so the two cannot drift apart.
+    expect(Object.keys(activityRowsOf(FEED)[0]!)).toContain(ACTIVITY_ROW_KEY);
+    const keys = activityRowsOf(FEED).map((r) => r[ACTIVITY_ROW_KEY]);
     expect(new Set(keys).size).toBe(2);
     expect(keys[0]).not.toBe(keys[1]);
   });

@@ -25,8 +25,14 @@ export interface ActivityRow extends ActivityEntry {
 /** The composite identity, as a module-scope export so it is testable
  *  without reaching into the component: HkTable reads ONE field, and a
  *  bare timestamp would collide for two calls in the same second. */
+/** The field HkTable is told to read the identity from. Exported beside the
+ *  builder so a test can pin the two together: a builder that mints a
+ *  composite key is useless if the table is pointed at another field (it
+ *  silently falls back to the row index, which the DOM cannot show). */
+export const ACTIVITY_ROW_KEY = "rowKey";
+
 export function activityRowsOf(entries: ActivityEntry[]): ActivityRow[] {
-  return entries.map((e, i) => ({ ...e, rowKey: `${e.ts}-${i}` }));
+  return entries.map((e, i) => ({ ...e, [ACTIVITY_ROW_KEY]: `${e.ts}-${i}` }));
 }
 
 export default defineComponent({
@@ -91,7 +97,7 @@ export default defineComponent({
             size="sm"
             columns={activityColumns}
             rows={activityRows.value}
-            rowKey="rowKey"
+            rowKey={ACTIVITY_ROW_KEY}
             total={entries.value.length}
             copyCells={false}
           >
