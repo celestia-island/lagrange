@@ -9,18 +9,6 @@
 
   .hint { color: rgb(var(--color-muted)); font-size: 0.85rem; }
 
-  .activity-table {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: 0.85rem;
-  }
-
-  .activity-table th,
-  .activity-table td {
-    text-align: left;
-    padding: 0.35rem 0.6rem;
-    border-bottom: 1px solid rgb(var(--color-border) / 40%);
-  }
 
   .mono { font-family: monospace; font-size: 0.8rem; }
 
@@ -28,7 +16,16 @@
 
   .fail { color: #dc2626; font-weight: 600; }
 
+  /* The feed is the standard HkTable now (2026-12-19 sweep): its grid and
+     header chrome come from the library sheet, so no root rule is kept — the
+     class lands on the table's HOST, and the `sm` size's 12px cell type is
+     the standard table's own scale. */
   .detail {
+    // A block box, not an inline one: `max-width` is inert on a non-replaced
+    // inline element, and the hand-rolled rule rode the <td> (a table cell
+    // honours max-width). On a bare span a long detail stretched the table
+    // to thousands of pixels and raised a horizontal scrollbar.
+    display: block;
     max-width: 24rem;
     overflow: hidden;
     text-overflow: ellipsis;
