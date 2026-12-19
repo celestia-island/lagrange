@@ -18,8 +18,15 @@ interface ActivityEntry {
 
 /** One rendered row: the feed entry plus a composite key (the feed carries
  *  no id, and two calls can share a timestamp). */
-interface ActivityRow extends ActivityEntry {
+export interface ActivityRow extends ActivityEntry {
   rowKey: string;
+}
+
+/** The composite identity, as a module-scope export so it is testable
+ *  without reaching into the component: HkTable reads ONE field, and a
+ *  bare timestamp would collide for two calls in the same second. */
+export function activityRowsOf(entries: ActivityEntry[]): ActivityRow[] {
+  return entries.map((e, i) => ({ ...e, rowKey: `${e.ts}-${i}` }));
 }
 
 export default defineComponent({
@@ -27,17 +34,16 @@ export default defineComponent({
   setup() {
     const entries = ref<ActivityEntry[]>([]);
     /* Standard HkTable column set (2026-12-19 sweep): the console's activity
-     * feed was a hand-rolled <table>. No i18n here — this console is a
-     * developer surface whose copy is plain English. */
-    const activityColumns = computed(() => [
+     * feed was a hand-rolled <table>. A plain constant, not a computed: the
+     * titles are literal English (this is a developer surface with no i18n
+     * and no in-place locale switch), so there is nothing to recompute. */
+    const activityColumns = [
       { key: "ts", title: "Time (UTC)" },
       { key: "tool", title: "Tool" },
       { key: "ok", title: "Result" },
       { key: "detail", title: "Detail" },
-    ]);
-    const activityRows = computed<ActivityRow[]>(() =>
-      entries.value.map((e, i) => ({ ...e, rowKey: `${e.ts}-${i}` })),
-    );
+    ];
+    const activityRows = computed<ActivityRow[]>(() => activityRowsOf(entries.value));
     const available = ref(true);
     const error = ref("");
     let timer: ReturnType<typeof setInterval> | undefined;
@@ -79,12 +85,15 @@ export default defineComponent({
           <p class="hint"> No tool calls recorded yet. Call any MCP tool (<code>docs.search</code>, <code>docs.write</code>, …) from an agent. </p>
         ) : (
           <HkTable
-            class="activity-table"
+            // copyCells is OFF: the hand-rolled table had no copy layer, and
+            // the library's would push a success/failure toast through a host
+            // this console entry does not mount (HkToast): a silent write.
             size="sm"
-            columns={activityColumns.value}
+            columns={activityColumns}
             rows={activityRows.value}
             rowKey="rowKey"
             total={entries.value.length}
+            copyCells={false}
           >
             {{
               "cell-ts": ({ row }: { row: ActivityRow }) => (
