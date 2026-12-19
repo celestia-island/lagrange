@@ -5,7 +5,8 @@
 // form); logic and rendered tree unchanged. The scoped style block is
 // reproduced nested under the component's own root class so the rules
 // still apply only inside `.agent-activity` (scoped-data-v semantics).
-import { defineComponent, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, defineComponent, onBeforeUnmount, onMounted, ref } from "vue";
+import { HkTable } from "@celestia-island/hikari";
 import "./AgentActivity.scss";
 
 interface ActivityEntry {
@@ -15,10 +16,28 @@ interface ActivityEntry {
   detail: string;
 }
 
+/** One rendered row: the feed entry plus a composite key (the feed carries
+ *  no id, and two calls can share a timestamp). */
+interface ActivityRow extends ActivityEntry {
+  rowKey: string;
+}
+
 export default defineComponent({
   name: "AgentActivity",
   setup() {
     const entries = ref<ActivityEntry[]>([]);
+    /* Standard HkTable column set (2026-12-19 sweep): the console's activity
+     * feed was a hand-rolled <table>. No i18n here — this console is a
+     * developer surface whose copy is plain English. */
+    const activityColumns = computed(() => [
+      { key: "ts", title: "Time (UTC)" },
+      { key: "tool", title: "Tool" },
+      { key: "ok", title: "Result" },
+      { key: "detail", title: "Detail" },
+    ]);
+    const activityRows = computed<ActivityRow[]>(() =>
+      entries.value.map((e, i) => ({ ...e, rowKey: `${e.ts}-${i}` })),
+    );
     const available = ref(true);
     const error = ref("");
     let timer: ReturnType<typeof setInterval> | undefined;
@@ -59,21 +78,29 @@ export default defineComponent({
         ) : entries.value.length === 0 ? (
           <p class="hint"> No tool calls recorded yet. Call any MCP tool (<code>docs.search</code>, <code>docs.write</code>, …) from an agent. </p>
         ) : (
-          <table class="activity-table">
-            <thead>
-              <tr><th>Time (UTC)</th><th>Tool</th><th>Result</th><th>Detail</th></tr>
-            </thead>
-            <tbody>
-              {entries.value.map((e, i) => (
-                <tr key={`${e.ts}-${i}`}>
-                  <td class="mono">{e.ts}</td>
-                  <td><code>{e.tool}</code></td>
-                  <td><span class={e.ok ? "ok" : "fail"}>{e.ok ? "ok" : "error"}</span></td>
-                  <td class="detail">{e.detail}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <HkTable
+            class="activity-table"
+            size="sm"
+            columns={activityColumns.value}
+            rows={activityRows.value}
+            rowKey="rowKey"
+            total={entries.value.length}
+          >
+            {{
+              "cell-ts": ({ row }: { row: ActivityRow }) => (
+                <span class="mono">{row.ts}</span>
+              ),
+              "cell-tool": ({ row }: { row: ActivityRow }) => (
+                <code>{row.tool}</code>
+              ),
+              "cell-ok": ({ row }: { row: ActivityRow }) => (
+                <span class={row.ok ? "ok" : "fail"}>{row.ok ? "ok" : "error"}</span>
+              ),
+              "cell-detail": ({ row }: { row: ActivityRow }) => (
+                <span class="detail">{row.detail}</span>
+              ),
+            }}
+          </HkTable>
         )}
       </div>
     );
