@@ -13,7 +13,13 @@
  *  - `MUT:activity-columns` — four columns in order (time / tool / result /
  *    detail), the tool keeps its code face and the result its ok/fail class;
  *  - `MUT:activity-rowkey` — two entries sharing a timestamp carry DIFFERENT
- *    row keys (the feed has no id);
+ *    row keys (the feed has no id; asserted on the row builder, since the DOM
+ *    cannot show a duplicate key);
+ *  - `MUT:activity-rowkey-prop` — the table is BOUND to the field the builder
+ *    mints under (a `rowKey` typed elsewhere silently falls back to the row
+ *    index — a source pin, the DOM cannot show it);
+ *  - `MUT:activity-copy-off` — the table does not opt into the library's
+ *    click-to-copy layer (no toast host in this console entry);
  *  - `MUT:activity-detail-clip` — the detail span is a BLOCK box: `max-width`
  *    is inert on an inline element, and an inline detail stretched the table
  *    to thousands of pixels and raised a horizontal scrollbar.
