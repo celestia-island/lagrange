@@ -24,7 +24,7 @@ importers:
         specifier: ^18
         version: 18.4.1
       vue:
-        specifier: ^3.5
+        specifier: ^3
         version: 3.5.47(typescript@6.0.3)
     devDependencies:
       '@vitejs/plugin-vue':
@@ -46,13 +46,13 @@ importers:
         specifier: ^6
         version: 6.0.3
       vite:
-        specifier: ^8.2
+        specifier: ^8
         version: 8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(sass-embedded@1.109.0)(sass@1.109.0)
       vitest:
         specifier: ^3
         version: 3.2.7(@types/node@26.6.12)(happy-dom@20.14.6)(lightningcss@1.33.0)(sass-embedded@1.109.0)(sass@1.109.0)(supports-color@8.1.1)
       vue-tsc:
-        specifier: ^3.3
+        specifier: ^3
         version: 3.4.1(typescript@6.0.3)
 
 packages:
