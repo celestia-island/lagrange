@@ -106,7 +106,7 @@ untouched).
 ## Deploying
 
 The build emits a static directory — see the root
-[README](./README.md#deploying-the-site) for GitHub Pages, Cloudflare Pages and
+[README](../README.md#deploying-the-site) for GitHub Pages, Cloudflare Pages and
 Vercel recipes.
 
 ## Theme-conditional images
