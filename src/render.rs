@@ -26,7 +26,7 @@ use crate::markdown::{Block, DiagramKind, Inline, SpannedBlock};
 /// [`render_to_html_with_live`].
 pub fn render_to_html(blocks: &[Block]) -> String {
     let live_html = LiveHtml::new();
-    let mut heading_ids = HeadingIds::default();
+    let mut heading_ids = lagrange_content::AnchorAllocator::for_page();
     render_seq(
         blocks.iter().map(|block| (block, None)),
         &live_html,
@@ -43,7 +43,7 @@ pub fn render_to_html_with_live(blocks: &[SpannedBlock], live_html: &LiveHtml) -
     // margins, and padding. Hikari layout components (Container/Grid/Row/Col/
     // Card) impose grid-column and max-width constraints that squeeze the
     // content into a narrow column — they're for app UI, not documentation.
-    let mut heading_ids = HeadingIds::default();
+    let mut heading_ids = lagrange_content::AnchorAllocator::for_page();
     render_spanned(blocks, live_html, &mut heading_ids).render_to_html()
 }
 
@@ -59,7 +59,7 @@ pub fn render_to_html_with_live(blocks: &[SpannedBlock], live_html: &LiveHtml) -
 fn render_seq<'a>(
     blocks: impl Iterator<Item = (&'a Block, Option<usize>)>,
     live_html: &LiveHtml,
-    heading_ids: &mut HeadingIds,
+    heading_ids: &mut lagrange_content::AnchorAllocator,
 ) -> VNode {
     let mut out: Vec<VNode> = Vec::new();
     let mut pairing = live::Pairing::default();
@@ -86,7 +86,7 @@ fn render_seq<'a>(
 fn render_spanned(
     blocks: &[SpannedBlock],
     live_html: &LiveHtml,
-    heading_ids: &mut HeadingIds,
+    heading_ids: &mut lagrange_content::AnchorAllocator,
 ) -> VNode {
     render_seq(
         blocks
@@ -97,50 +97,11 @@ fn render_spanned(
     )
 }
 
-/// Per-document heading-id bookkeeping: the first heading with a given
-/// text keeps the bare slug; later ones with the same text get `-2`, `-3`, …
-/// (the convention `lagrange_content::slugify_anchor` documents). One
-/// instance spans the whole document, including headings nested in list
-/// items and blockquotes, so a repeat anywhere is still disambiguated.
-#[derive(Default)]
-struct HeadingIds {
-    seen: std::collections::HashSet<String>,
-}
-
-impl HeadingIds {
-    fn next(&mut self, heading_text: &str) -> String {
-        let base = lagrange_content::slugify_anchor(heading_text);
-        let mut candidate = base.clone();
-        let mut n = 2;
-        while !self.seen.insert(candidate.clone()) {
-            candidate = format!("{base}-{n}");
-            n += 1;
-        }
-        candidate
-    }
-}
-
-/// The plain text of a heading's inline runs — what a reader sees, and what
-/// the anchor is derived from (matching how GitHub slugs a heading that
-/// contains emphasis or inline code).
-fn inline_plain_text(inlines: &[Inline]) -> String {
-    let mut out = String::new();
-    for inline in inlines {
-        match inline {
-            Inline::Text(t) => out.push_str(t),
-            Inline::Strong(inner) | Inline::Emphasis(inner) => {
-                out.push_str(&inline_plain_text(inner))
-            }
-            Inline::Link { text, .. } => out.push_str(&inline_plain_text(text)),
-            Inline::Code(c) => out.push_str(c),
-            Inline::Image { alt, .. } => out.push_str(alt),
-            Inline::InlineHtml(h) => out.push_str(h),
-        }
-    }
-    out
-}
-
-fn render_block(b: &Block, live_html: &LiveHtml, heading_ids: &mut HeadingIds) -> VNode {
+fn render_block(
+    b: &Block,
+    live_html: &LiveHtml,
+    heading_ids: &mut lagrange_content::AnchorAllocator,
+) -> VNode {
     match b {
         Block::Heading { level, text } => {
             // Use plain heading tags (h1-h6) — hikari Typography renders
@@ -148,7 +109,7 @@ fn render_block(b: &Block, live_html: &LiveHtml, heading_ids: &mut HeadingIds) -
             // the anchor a `#fragment` link resolves to: `slugify_anchor`
             // of the heading's plain text, deduplicated per document
             // (`-2`, `-3`, …) so two same-text headings never share one.
-            let id = heading_ids.next(&inline_plain_text(text));
+            let id = heading_ids.next(&crate::markdown::inline_plain_text(text));
             VNode::Element(Box::new(
                 el(&format!("h{level}"))
                     .attr("id", id)
@@ -1222,7 +1183,7 @@ mod tests {
     /// Render `markdown` with that one snapshot behind it.
     fn live_page(markdown: &str, snapshot: Option<&str>) -> String {
         let blocks = parse(markdown);
-        let mut heading_ids = HeadingIds::default();
+        let mut heading_ids = lagrange_content::AnchorAllocator::for_page();
         render_seq(
             blocks.iter().map(|block| (block, None)),
             &snapshots(snapshot),
@@ -1760,12 +1721,36 @@ mod tests {
         );
     }
 
-    /// MUT:heading-id-empty — a heading whose text slugs to nothing gets an
-    /// empty id rather than a panic; the document still renders.
+    /// MUT:heading-id-empty — a heading whose text slugs to nothing falls back
+    /// to `section` (the knowledge layer's rule, now shared), never to an
+    /// empty or bare-`-2` id; a second such heading takes `section-2`.
     #[test]
-    fn heading_with_no_slug_text_renders_with_an_empty_id() {
-        let html = render_to_html(&parse("## !!!\n\ntext\n"));
-        assert!(html.contains("<h2 id=\"\">"), "{html}");
+    fn heading_with_no_slug_text_falls_back_to_section() {
+        let html = render_to_html(&parse("## !!!\n\ntext\n\n## ???\n"));
+        assert!(html.contains("<h2 id=\"section\">"), "{html}");
+        assert!(html.contains("<h2 id=\"section-2\">"), "{html}");
         assert!(html.contains("text"), "{html}");
+    }
+
+    /// MUT:heading-id-shell-reserved — a heading must never take an id the
+    /// docs shell owns: `#app` is the shell root (looked up by id) and
+    /// `#lagrange-page-data` is the hydration payload; `## App` gets
+    /// `app-2` so `document.getElementById("app")` still finds the root.
+    #[test]
+    fn heading_ids_never_shadow_the_docs_shell() {
+        let html = render_to_html(&parse("## App\n\n## Lagrange page data\n"));
+        assert!(html.contains("<h2 id=\"app-2\">"), "{html}");
+        assert!(html.contains("<h2 id=\"lagrange-page-data-2\">"), "{html}");
+        assert!(!html.contains("<h2 id=\"app\">"), "{html}");
+    }
+
+    /// MUT:heading-id-raw-html-skipped — inline HTML is markup, not heading
+    /// text: it never reaches the slug (the shared flattener drops it), so
+    /// the id is the text a reader sees and a `#a-b` link written from the
+    /// visible heading resolves.
+    #[test]
+    fn heading_id_ignores_raw_inline_html() {
+        let html = render_to_html(&parse("## A <br/> B\n"));
+        assert!(html.contains("<h2 id=\"a-b\">"), "{html}");
     }
 }

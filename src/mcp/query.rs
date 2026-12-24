@@ -320,8 +320,9 @@ fn short_hash(hash: &str) -> String {
 
 /// Page URL a human can open in a browser next to the agent's citation:
 /// flat page path + `?lang=` (the site's language switcher reads it).
-/// Heading anchors are NOT appended — the current renderer emits no
-/// heading ids, so a fragment would be a fake promise.
+/// Heading anchors are not appended yet: the renderer now emits
+/// heading ids, and the chunk anchor is the same string, but the
+/// fragment wiring for citations is a separate slice.
 fn page_url(state: &McpState, lang: &str, lang_relative_path: &str) -> String {
     let base = crate::site::site_base(&state.build_opts.site_url);
     let page = crate::site::page_path_of(lang_relative_path);

@@ -181,8 +181,10 @@ fn block_id(ctx: &mut Ctx, source_text: &str) -> String {
     }
 }
 
-/// Plain text of an inline run (used for heading-path entries).
-fn inline_plain_text(inlines: &[Inline]) -> String {
+/// Plain text of an inline run: the one flattener every anchor producer
+/// shares (heading-path entries, the rendered `<h id>`, the knowledge
+/// chunk anchor) so they never read the same heading differently.
+pub(crate) fn inline_plain_text(inlines: &[Inline]) -> String {
     let mut out = String::new();
     for i in inlines {
         match i {

@@ -262,9 +262,98 @@ pub fn slugify_anchor(heading_text: &str) -> String {
     out.trim_matches('-').to_string()
 }
 
+/// Per-document anchor assignment over [`slugify_anchor`]: the first
+/// heading whose text slugs to `base` keeps the bare slug; later ones
+/// get `-2`, `-3`, … in order of appearance. A heading whose text slugs
+/// to nothing (punctuation only) falls back to `section`, so it still has
+/// a resolvable anchor and still consumes a slot like any other heading.
+///
+/// Both producers of heading anchors — the site renderer (the `id` on
+/// `<h{level}>`) and the knowledge/search layer (the chunk anchor) — hold
+/// one of these per document and feed it the SAME document-order sequence
+/// of headings, nested ones included, so the two never disagree on a
+/// suffix.
+#[derive(Debug, Default)]
+pub struct AnchorAllocator {
+    seen: std::collections::HashMap<String, usize>,
+}
+
+/// The element ids a lagrange docs page already owns and looks up by id
+/// (`packages/webui` docs shell: the root `<div id="app">` and the
+/// `<script id="lagrange-page-data">` hydration payload). A heading
+/// must never take one of these, so both anchor producers reserve them.
+pub const RESERVED_PAGE_IDS: &[&str] = &["app", "lagrange-page-data"];
+
+impl AnchorAllocator {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// An allocator for a docs page: [`RESERVED_PAGE_IDS`] are pre-occupied.
+    pub fn for_page() -> Self {
+        Self::with_reserved(RESERVED_PAGE_IDS.iter().copied())
+    }
+
+    /// Re-anchor an allocator that must not hand out ids the docs shell
+    /// already owns: the shell root (`app`) and the hydration payload
+    /// (`lagrange-page-data`) are looked up by id in the emitted page, and
+    /// a heading that slugs to one of them would shadow it in tree order.
+    /// A heading matching a reserved id gets the `-2` form even on first
+    /// use, so `#app` keeps resolving to the shell root.
+    pub fn with_reserved<I, S>(reserved: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        let mut seen = std::collections::HashMap::new();
+        for id in reserved {
+            seen.insert(id.into(), 1);
+        }
+        Self { seen }
+    }
+
+    /// The anchor for the next heading, whose plain text is `heading_text`.
+    pub fn next(&mut self, heading_text: &str) -> String {
+        let base = slugify_anchor(heading_text);
+        let base = if base.is_empty() { "section" } else { &base };
+        let seen = self.seen.entry(base.to_string()).or_insert(0);
+        *seen += 1;
+        if *seen == 1 {
+            base.to_string()
+        } else {
+            format!("{base}-{}", *seen)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn anchor_allocator_first_bare_then_numbered() {
+        let mut a = AnchorAllocator::new();
+        assert_eq!(a.next("Overview"), "overview");
+        assert_eq!(a.next("Overview"), "overview-2");
+        assert_eq!(a.next("Overview"), "overview-3");
+        assert_eq!(a.next("Other"), "other");
+    }
+
+    #[test]
+    fn anchor_allocator_falls_back_to_section_for_an_empty_slug() {
+        let mut a = AnchorAllocator::new();
+        assert_eq!(a.next("!!!"), "section");
+        assert_eq!(a.next("???"), "section-2");
+    }
+
+    #[test]
+    fn reserved_ids_are_never_handed_out() {
+        let mut a = AnchorAllocator::with_reserved(["app", "lagrange-page-data"]);
+        assert_eq!(a.next("App"), "app-2");
+        assert_eq!(a.next("App"), "app-3");
+        assert_eq!(a.next("Overview"), "overview");
+        assert_eq!(a.next("Lagrange page data"), "lagrange-page-data-2");
+    }
 
     #[test]
     fn explicit_id_wins_verbatim() {
