@@ -275,7 +275,11 @@ pub fn slugify_anchor(heading_text: &str) -> String {
 /// suffix.
 #[derive(Debug, Default)]
 pub struct AnchorAllocator {
-    seen: std::collections::HashMap<String, usize>,
+    /// Every anchor handed out so far, plus any pre-occupied ones. A
+    /// candidate is only accepted when it is new HERE — so a literal
+    /// heading whose slug equals an earlier GENERATED suffix (`Overview-2`
+    /// after two `Overview`s) still gets its own id instead of colliding.
+    seen: std::collections::HashSet<String>,
 }
 
 /// The element ids a lagrange docs page already owns and looks up by id
@@ -294,35 +298,37 @@ impl AnchorAllocator {
         Self::with_reserved(RESERVED_PAGE_IDS.iter().copied())
     }
 
-    /// Re-anchor an allocator that must not hand out ids the docs shell
-    /// already owns: the shell root (`app`) and the hydration payload
-    /// (`lagrange-page-data`) are looked up by id in the emitted page, and
-    /// a heading that slugs to one of them would shadow it in tree order.
-    /// A heading matching a reserved id gets the `-2` form even on first
-    /// use, so `#app` keeps resolving to the shell root.
+    /// Pre-occupy `reserved`: the docs shell looks the root (`app`) and
+    /// the hydration payload (`lagrange-page-data`) up by id, and a heading
+    /// that slugs to one of them would shadow it in tree order. A heading
+    /// matching a reserved id gets the `-2` form even on first use, so
+    /// `#app` keeps resolving to the shell root.
     pub fn with_reserved<I, S>(reserved: I) -> Self
     where
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
-        let mut seen = std::collections::HashMap::new();
-        for id in reserved {
-            seen.insert(id.into(), 1);
+        Self {
+            seen: reserved.into_iter().map(Into::into).collect(),
         }
-        Self { seen }
     }
 
     /// The anchor for the next heading, whose plain text is `heading_text`.
+    /// First occurrence of a slug keeps it bare; repeats get `-2`, `-3`, …
+    /// (the convention [`slugify_anchor`] documents); a heading that slugs
+    /// to nothing falls back to `section`. Every candidate is checked
+    /// against what was already handed out, so no two headings in one
+    /// document ever share an id.
     pub fn next(&mut self, heading_text: &str) -> String {
-        let base = slugify_anchor(heading_text);
-        let base = if base.is_empty() { "section" } else { &base };
-        let seen = self.seen.entry(base.to_string()).or_insert(0);
-        *seen += 1;
-        if *seen == 1 {
-            base.to_string()
-        } else {
-            format!("{base}-{}", *seen)
+        let slug = slugify_anchor(heading_text);
+        let base = if slug.is_empty() { "section" } else { &slug };
+        let mut candidate = base.to_string();
+        let mut n = 2;
+        while !self.seen.insert(candidate.clone()) {
+            candidate = format!("{base}-{n}");
+            n += 1;
         }
+        candidate
     }
 }
 
@@ -337,6 +343,20 @@ mod tests {
         assert_eq!(a.next("Overview"), "overview-2");
         assert_eq!(a.next("Overview"), "overview-3");
         assert_eq!(a.next("Other"), "other");
+    }
+
+    /// MUT:anchor-allocator-literal-suffix — a literal heading whose slug equals
+    /// an earlier GENERATED suffix still gets its own id (a per-base counter
+    /// would hand out `overview-2` twice).
+    #[test]
+    fn a_literal_heading_never_collides_with_a_generated_suffix() {
+        let mut a = AnchorAllocator::new();
+        assert_eq!(a.next("Overview"), "overview");
+        assert_eq!(a.next("Overview"), "overview-2");
+        assert_eq!(a.next("Overview-2"), "overview-2-2");
+        let mut b = AnchorAllocator::with_reserved(["app"]);
+        assert_eq!(b.next("App"), "app-2");
+        assert_eq!(b.next("App-2"), "app-2-2");
     }
 
     #[test]

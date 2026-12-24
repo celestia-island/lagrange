@@ -268,6 +268,27 @@ pub fn collect_from_blocks(input: DocInput<'_>) -> CollectedDoc {
     }
     close(current.take(), &mut chunks);
 
+    // The prologue chunk (the run before the first heading) carries the fixed
+    // anchor `prologue` without consuming a heading slot. A literal
+    // `# Prologue` heading therefore also gets `prologue` — the right id for
+    // the page, but two chunks in ONE list must not share an anchor (a
+    // consumer selects a chunk by anchor and would only ever find the first).
+    // So when a heading chunk took the base, the prologue chunk moves to the
+    // next free `prologue-N`; the heading keeps what the renderer emits.
+    if chunks.len() > 1 && chunks[0].anchor == PROLOGUE_ANCHOR {
+        let taken: std::collections::HashSet<&str> =
+            chunks[1..].iter().map(|c| c.anchor.as_str()).collect();
+        if taken.contains(PROLOGUE_ANCHOR) {
+            let mut n = 2;
+            let mut candidate = format!("{PROLOGUE_ANCHOR}-{n}");
+            while taken.contains(candidate.as_str()) {
+                n += 1;
+                candidate = format!("{PROLOGUE_ANCHOR}-{n}");
+            }
+            chunks[0].anchor = candidate;
+        }
+    }
+
     CollectedDoc {
         document_id,
         lang: lang.to_string(),
@@ -568,6 +589,20 @@ mod golden_tests {
         let doc = collect("en", "p.md", "p.html", src);
         let anchors: Vec<&str> = doc.chunks.iter().map(|c| c.anchor.as_str()).collect();
         assert_eq!(anchors, vec!["section", "section-2"]);
+    }
+
+    /// MUT:knowledge-prologue-collision — a literal `# Prologue` heading keeps
+    /// the rendered id `prologue`, so the prologue CHUNK moves to
+    /// `prologue-2`: one document, unique chunk anchors, and the heading
+    /// chunk still matches the renderer.
+    #[test]
+    fn a_literal_prologue_heading_does_not_share_the_prologue_chunk_anchor() {
+        let src = "intro text\n\n# Prologue\n\nbody\n";
+        let doc = collect("en", "p.md", "p.html", src);
+        let anchors: Vec<&str> = doc.chunks.iter().map(|c| c.anchor.as_str()).collect();
+        assert_eq!(anchors, vec!["prologue-2", "prologue"]);
+        let html = crate::render::render_to_html(&crate::markdown::parse(src));
+        assert!(html.contains("<h1 id=\"prologue\">"), "{html}");
     }
 
     #[test]

@@ -65,21 +65,6 @@ pub struct SpannedBlock {
     pub heading_path: Vec<String>,
 }
 
-/// Visit every heading in `blocks` in document order, including headings
-/// nested inside list items, blockquotes, `:::center` and `<div>` blocks.
-///
-/// Both anchor producers walk this one sequence so a heading's `id` in the
-/// rendered HTML and the anchor the knowledge/search layer records for it
-/// come from the same dedup run — a nested heading consumes a slot in both
-/// or in neither. (The knowledge layer only opens a chunk at a TOP-LEVEL
-/// heading; it still must account for the nested ones, or a repeat after
-/// the nesting boundary would get a different suffix than the renderer.)
-pub fn walk_headings(blocks: &[SpannedBlock], f: &mut dyn FnMut(&[Inline])) {
-    for sb in blocks {
-        walk_block_headings(&sb.block, f);
-    }
-}
-
 pub fn walk_block_headings(block: &Block, f: &mut dyn FnMut(&[Inline])) {
     match block {
         Block::Heading { text, .. } => f(text),

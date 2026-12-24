@@ -1744,6 +1744,23 @@ mod tests {
         assert!(!html.contains("<h2 id=\"app\">"), "{html}");
     }
 
+    /// MUT:heading-id-literal-suffix — a literal heading whose slug equals
+    /// an earlier generated suffix still gets its own id; a per-base
+    /// counter would hand out `overview-2` twice.
+    #[test]
+    fn a_literal_heading_never_collides_with_a_generated_suffix() {
+        let html = render_to_html(&parse(
+            "## Overview\n\n## Overview\n\n## Overview-2\n\n## App\n\n## App-2\n",
+        ));
+        assert!(html.contains("<h2 id=\"overview\">"), "{html}");
+        assert!(html.contains("<h2 id=\"overview-2\">"), "{html}");
+        assert!(html.contains("<h2 id=\"overview-2-2\">"), "{html}");
+        assert!(html.contains("<h2 id=\"app-2\">"), "{html}");
+        assert!(html.contains("<h2 id=\"app-2-2\">"), "{html}");
+        assert_eq!(html.matches("id=\"overview-2\"").count(), 1, "{html}");
+        assert_eq!(html.matches("id=\"app-2\"").count(), 1, "{html}");
+    }
+
     /// MUT:heading-id-raw-html-skipped — inline HTML is markup, not heading
     /// text: it never reaches the slug (the shared flattener drops it), so
     /// the id is the text a reader sees and a `#a-b` link written from the
