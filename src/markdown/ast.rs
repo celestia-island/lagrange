@@ -65,6 +65,30 @@ pub struct SpannedBlock {
     pub heading_path: Vec<String>,
 }
 
+pub fn walk_block_headings(block: &Block, f: &mut dyn FnMut(&[Inline])) {
+    match block {
+        Block::Heading { text, .. } => f(text),
+        Block::List { items, .. } => {
+            for item in items {
+                for child in &item.children {
+                    walk_block_headings(child, f);
+                }
+            }
+        }
+        Block::Blockquote(inner) | Block::Center(inner) => {
+            for sb in inner {
+                walk_block_headings(&sb.block, f);
+            }
+        }
+        Block::Div { children, .. } => {
+            for sb in children {
+                walk_block_headings(&sb.block, f);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// A top-level block element.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Block {

@@ -31,7 +31,7 @@
 //!   disambiguated per document with `-2`, `-3`, … on repeats; a leading
 //!   run before the first heading forms the `prologue` chunk.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
 
@@ -41,7 +41,7 @@ use sha2::{Digest, Sha256};
 use tracing::info;
 
 use crate::markdown::{Block, SpannedBlock};
-use lagrange_content::{derive_document_id, slugify_anchor, PARSER_VERSION};
+use lagrange_content::{derive_document_id, PARSER_VERSION};
 
 /// Knowledge contract version. Bump when the serialised shape changes in a
 /// way consumers must notice (field added/removed/renamed).
@@ -199,7 +199,30 @@ pub fn collect_from_blocks(input: DocInput<'_>) -> CollectedDoc {
     let document_id = derive_document_id(fm_id, tree_path);
     let revision = sha256_hex(source.as_bytes());
     let mut chunks = Vec::new();
-    let mut anchors: HashMap<String, usize> = HashMap::new();
+    // Anchor for each TOP-LEVEL block, in document order, from the allocator
+    // the renderer shares: a block's nested headings (blockquote / list item
+    // / center / div) consume their slots FIRST, then a top-level heading
+    // takes its own — so the `id` the renderer puts on a heading and the
+    // anchor recorded for its chunk are the same string (a nested heading
+    // consumes a slot in both or in neither, in the same order). Only
+    // top-level headings open a chunk.
+    let mut alloc = lagrange_content::AnchorAllocator::for_page();
+    let mut block_anchor = |block: &Block| -> String {
+        match block {
+            // A heading takes its own slot; it has no nested blocks.
+            Block::Heading { text, .. } => alloc.next(&crate::markdown::inline_plain_text(text)),
+            // Any other block: its NESTED headings (blockquote / list item
+            // / center / div) consume their slots now, in document order, so
+            // the renderer — which meets them while rendering this very
+            // block — hands out the same suffixes.
+            other => {
+                crate::markdown::walk_block_headings(other, &mut |text| {
+                    alloc.next(&crate::markdown::inline_plain_text(text));
+                });
+                String::new()
+            }
+        }
+    };
     let mut current: Option<ChunkAcc> = None;
 
     let close = |acc: Option<ChunkAcc>, chunks: &mut Vec<CollectedChunk>| {
@@ -209,10 +232,10 @@ pub fn collect_from_blocks(input: DocInput<'_>) -> CollectedDoc {
     };
 
     for sb in blocks {
+        let anchor = block_anchor(&sb.block);
         if let Block::Heading { text, .. } = &sb.block {
             close(current.take(), &mut chunks);
-            let title_text = inline_plain(text);
-            let anchor = alloc_anchor(&title_text, &mut anchors);
+            let title_text = crate::markdown::inline_plain_text(text);
             current = Some(ChunkAcc {
                 heading_path: sb.heading_path.clone(),
                 anchor,
@@ -233,7 +256,7 @@ pub fn collect_from_blocks(input: DocInput<'_>) -> CollectedDoc {
                 // Everything before the first heading is the prologue chunk.
                 current = Some(ChunkAcc {
                     heading_path: sb.heading_path.clone(),
-                    anchor: alloc_anchor(PROLOGUE_ANCHOR, &mut anchors),
+                    anchor: PROLOGUE_ANCHOR.to_string(),
                     title: String::new(),
                     start_line: sb.span.start_line,
                     end_line: sb.span.end_line,
@@ -244,6 +267,27 @@ pub fn collect_from_blocks(input: DocInput<'_>) -> CollectedDoc {
         }
     }
     close(current.take(), &mut chunks);
+
+    // The prologue chunk (the run before the first heading) carries the fixed
+    // anchor `prologue` without consuming a heading slot. A literal
+    // `# Prologue` heading therefore also gets `prologue` — the right id for
+    // the page, but two chunks in ONE list must not share an anchor (a
+    // consumer selects a chunk by anchor and would only ever find the first).
+    // So when a heading chunk took the base, the prologue chunk moves to the
+    // next free `prologue-N`; the heading keeps what the renderer emits.
+    if chunks.len() > 1 && chunks[0].anchor == PROLOGUE_ANCHOR {
+        let taken: std::collections::HashSet<&str> =
+            chunks[1..].iter().map(|c| c.anchor.as_str()).collect();
+        if taken.contains(PROLOGUE_ANCHOR) {
+            let mut n = 2;
+            let mut candidate = format!("{PROLOGUE_ANCHOR}-{n}");
+            while taken.contains(candidate.as_str()) {
+                n += 1;
+                candidate = format!("{PROLOGUE_ANCHOR}-{n}");
+            }
+            chunks[0].anchor = candidate;
+        }
+    }
 
     CollectedDoc {
         document_id,
@@ -284,41 +328,6 @@ impl ChunkAcc {
             source_text: text.to_string(),
         }
     }
-}
-
-/// Assign a per-document unique anchor: first occurrence keeps the bare
-/// slug, repeats get `-2`, `-3`, … in order of appearance.
-fn alloc_anchor(heading_text: &str, anchors: &mut HashMap<String, usize>) -> String {
-    let base = slugify_anchor(heading_text);
-    let base = if base.is_empty() {
-        "section".to_string()
-    } else {
-        base
-    };
-    let seen = anchors.entry(base.clone()).or_insert(0);
-    *seen += 1;
-    if *seen == 1 {
-        base
-    } else {
-        format!("{base}-{}", *seen)
-    }
-}
-
-/// Plain text of an inline run (heading titles, snippet bases).
-fn inline_plain(inlines: &[crate::markdown::Inline]) -> String {
-    use crate::markdown::Inline;
-    let mut out = String::new();
-    for i in inlines {
-        match i {
-            Inline::Text(s) => out.push_str(s),
-            Inline::Code(s) => out.push_str(s),
-            Inline::Strong(inner) | Inline::Emphasis(inner) => out.push_str(&inline_plain(inner)),
-            Inline::Link { text, .. } => out.push_str(&inline_plain(text)),
-            Inline::Image { alt, .. } => out.push_str(alt),
-            Inline::InlineHtml(_) => {}
-        }
-    }
-    out
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
@@ -493,7 +502,9 @@ mod golden_tests {
             .clone()
             .or_else(|| {
                 blocks.iter().find_map(|sb| match &sb.block {
-                    Block::Heading { level: 1, text } => Some(inline_plain(text)),
+                    Block::Heading { level: 1, text } => {
+                        Some(crate::markdown::inline_plain_text(text))
+                    }
                     _ => None,
                 })
             })
@@ -549,6 +560,49 @@ mod golden_tests {
         let doc = collect("en", "n.md", "n.html", src);
         let anchors: Vec<&str> = doc.chunks.iter().map(|c| c.anchor.as_str()).collect();
         assert_eq!(anchors, vec!["notes", "notes-2", "notes-3"]);
+    }
+
+    /// MUT:knowledge-nested-anchors — a nested heading (blockquote / list
+    /// item / center / div) consumes a dedup slot even though it opens no
+    /// chunk, so the chunk anchors and the rendered `<h id>`s come from one
+    /// run: a search deep-link built from a chunk anchor lands on the same
+    /// heading the renderer numbered.
+    #[test]
+    fn nested_headings_consume_anchor_slots_like_the_renderer() {
+        let src = "## Notes\n\na\n\n> ## Notes\n\nb\n\n## Notes\n\nc\n";
+        let doc = collect("en", "n.md", "n.html", src);
+        let anchors: Vec<&str> = doc.chunks.iter().map(|c| c.anchor.as_str()).collect();
+        // Two top-level chunks; the blockquote heading took `notes-2`.
+        assert_eq!(anchors, vec!["notes", "notes-3"]);
+        // The renderer numbers the same document the same way.
+        let html = crate::render::render_to_html(&crate::markdown::parse(src));
+        assert!(html.contains("<h2 id=\"notes\">"), "{html}");
+        assert!(html.contains("<h2 id=\"notes-2\">"), "{html}");
+        assert!(html.contains("<h2 id=\"notes-3\">"), "{html}");
+    }
+
+    /// MUT:knowledge-empty-slug — a heading that slugs to nothing gets the
+    /// shared `section` fallback, so its chunk anchor matches the rendered id.
+    #[test]
+    fn punctuation_only_headings_fall_back_to_section() {
+        let src = "## !!!\n\na\n\n## ???\n\nb\n";
+        let doc = collect("en", "p.md", "p.html", src);
+        let anchors: Vec<&str> = doc.chunks.iter().map(|c| c.anchor.as_str()).collect();
+        assert_eq!(anchors, vec!["section", "section-2"]);
+    }
+
+    /// MUT:knowledge-prologue-collision — a literal `# Prologue` heading keeps
+    /// the rendered id `prologue`, so the prologue CHUNK moves to
+    /// `prologue-2`: one document, unique chunk anchors, and the heading
+    /// chunk still matches the renderer.
+    #[test]
+    fn a_literal_prologue_heading_does_not_share_the_prologue_chunk_anchor() {
+        let src = "intro text\n\n# Prologue\n\nbody\n";
+        let doc = collect("en", "p.md", "p.html", src);
+        let anchors: Vec<&str> = doc.chunks.iter().map(|c| c.anchor.as_str()).collect();
+        assert_eq!(anchors, vec!["prologue-2", "prologue"]);
+        let html = crate::render::render_to_html(&crate::markdown::parse(src));
+        assert!(html.contains("<h1 id=\"prologue\">"), "{html}");
     }
 
     #[test]
