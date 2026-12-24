@@ -1694,13 +1694,17 @@ mod tests {
     }
 
     /// MUT:heading-id-nested-scope — a heading inside a blockquote, a list
-    /// item, a `:::center` or a `<div>` block shares the document's
+    /// item, a `<div align="center">` or a `<div>` block shares the document's
     /// dedup set with the top-level headings, so a repeat across the
     /// nesting boundary is still disambiguated.
     #[test]
     fn nested_headings_share_the_document_dedup_set() {
+        // Real container syntax (this parser has no `:::` fence): a
+        // blockquote, a list item, `<div align="center">` (the Center arm)
+        // and a plain `<div>` (the Div arm) — each nested heading takes its
+        // slot from the SAME allocator as the top-level ones.
         let html = render_to_html(&parse(
-            "## Notes\n\n> ## Notes\n\n- item\n\n  ## Notes\n\n:::center\n## Notes\n:::\n\n<div>\n\n## Notes\n\n</div>\n",
+            "## Notes\n\n> ## Notes\n\n- item\n\n  ## Notes\n\n<div align=\"center\">\n\n## Notes\n\n</div>\n\n<div>\n\n## Notes\n\n</div>\n",
         ));
         for id in ["notes", "notes-2", "notes-3", "notes-4", "notes-5"] {
             assert!(
@@ -1708,6 +1712,8 @@ mod tests {
                 "missing id {id}: {html}"
             );
         }
+        // The Center arm really ran: the text-align wrapper is emitted.
+        assert!(html.contains("text-align:center"), "{html}");
     }
 
     /// MUT:heading-id-inline-text — the slug comes from the heading's plain
