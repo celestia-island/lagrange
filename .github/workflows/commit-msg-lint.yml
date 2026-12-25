@@ -1,10 +1,10 @@
 name: Commit Message Lint
 
-# One in-flight run per pull request (ci-ops 8.3.3): a superseded push cancels
-# its predecessor instead of queueing a second lint behind it on the lane the
-# repository resolves — which, on the farm, means one slot instead of many.
+# One in-flight run per ref (ci-ops 8.3.3): a superseded dispatch on the same
+# ref cancels its predecessor instead of queueing behind it. The old group's
+# pull_request half was dead from the 2026-11-06 dispatch-only policy on (L183).
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 on:
@@ -29,9 +29,9 @@ permissions:
 
 jobs:
   lint-commits:
-    uses: celestia-island/celestia-devtools/.github/workflows/commit-msg-lint.yml@bcf5ed8f3caebe8dbf0a528ab9deecb6d42cf211
+    uses: celestia-island/celestia-devtools/.github/workflows/commit-msg-lint.yml@d306573024bdd43dd371896b6c8bca5d783b59de
     with:
-      devtools-ref: bcf5ed8f3caebe8dbf0a528ab9deecb6d42cf211
+      devtools-ref: d306573024bdd43dd371896b6c8bca5d783b59de
       # Lane switch without touching this tree: the org variables resolve to the
       # self-hosted fleet while the hosted lane is down (2026-09-24 account
       # payments: a job sent there sits fifteen minutes with no runner before
