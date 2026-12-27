@@ -11,9 +11,9 @@ minimumReleaseAgeExclude:
   # (hikari#1791, 0.55.551) — the family docs shell redirects a trackpad gesture
   # over the sidebar to the reading pane until that pane is exhausted.
   - '@celestia-island/hikari@0.55.552'
-  # Exact pins, not chest's bare-name shape: this repo commits no
-  # lockfile and CI installs with --no-frozen-lockfile, so a bare-name
-  # exemption would let every deploy re-resolve to the newest hikari in
+  # Exact pins, not chest's bare-name shape. When these lines were written
+  # the repo committed no lockfile and the deploy install was unfrozen, so a
+  # bare-name exemption let every deploy re-resolve to the newest hikari in
   # ^0.55.459 with no commit to point at (review round 10 of #120
   # measured a same-day 0.55.463 resolving). The repo-level deviation is
   # recorded in _ledger/toolchain-pnpm.md; same-day pickups here edit the
