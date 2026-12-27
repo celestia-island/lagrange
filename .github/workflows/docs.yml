@@ -15,10 +15,12 @@ on:
       - 'packages/webui/package.json'
       # The workspace file is what killed the #119 deploy: its release-age
       # settings decide WHICH hikari resolves, so it changes the shipped
-      # chrome. (packages/webui/pnpm-lock.yaml is gitignored by
-      # packages/webui/.gitignore, so it is never a tracked-diff event —
-      # listing it would thread liveness like this; round 4 of #120.)
+      # chrome. (Round 4 of #120.)
       - 'packages/webui/pnpm-workspace.yaml'
+      # The lockfile is a tracked build input since 1e746f2 committed it so
+      # checkout builds resolve reproducibly: a lock change ships different
+      # bytes, so it must redeploy (and the install below is frozen to it).
+      - 'packages/webui/pnpm-lock.yaml'
       # Build-shape input: outDir, the /assets/docs/ base and the SSR
       # entry all come from here and ship.
       - 'packages/webui/vite.config.ts'
@@ -59,7 +61,10 @@ jobs:
       # without it is not a site, so the Rust build fails hard when it is
       # missing (it happened to hikari's docs, 2026-12-04, which shipped a
       # fallback chrome under a green run; the fallback is since deleted).
-      - run: pnpm --dir packages/webui install --no-frozen-lockfile
+      # The lockfile is committed (1e746f2), so the install must refuse to
+      # drift from it: an unfrozen install would silently ship whatever
+      # the registry resolved that day.
+      - run: pnpm --dir packages/webui install --frozen-lockfile
       - run: pnpm --dir packages/webui build:docs:all
       - run: LAGRANGE_SKIP_LIVE=1 cargo run --release -- build --src docs --out _site
       - uses: actions/upload-pages-artifact@v5

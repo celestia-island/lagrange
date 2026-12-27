@@ -184,41 +184,45 @@ fn deploy_triggers_cover_every_input_that_changes_the_shipped_site() {
 }
 
 #[test]
-fn deploy_triggers_never_list_an_untracked_path() {
-    // `paths:` matches changed TRACKED files, so a gitignored path listed
-    // there reads like a guarantee while delivering nothing — review round
-    // 4 of PR #120.
-    //
-    // The webui lockfile is one of those: `packages/webui/.gitignore` ignores
-    // it, so it is never tracked (verify with `git ls-files packages/webui | grep lock`
-    // — which returns nothing; `create-lagrange/pnpm-lock.yaml`, a different
-    // package, IS tracked). What resolves lagrange's webui dependency graph is
-    // `packages/webui/pnpm-workspace.yaml` (exact release-age pins), which this
-    // trigger list does carry.
+fn deploy_triggers_list_the_tracked_lockfile_and_freeze_to_it() {
+    // `paths:` matches changed TRACKED files. The webui lockfile became one
+    // when 1e746f2 committed it so checkout builds resolve reproducibly, so
+    // the old "never list an untracked path" guard (round 4 of PR #120) now
+    // points the other way: a lock change ships different bytes and MUST
+    // redeploy, and the install MUST be frozen to the committed lock or the
+    // reproducibility the commit bought is spent silently.
     let triggers = deploy_triggers();
     assert!(
-        !triggers.iter().any(|t| t.contains("pnpm-lock")),
-        "packages/webui/pnpm-lock.yaml is gitignored (packages/webui/.gitignore) \
-         and never tracked, so it can never produce a tracked-diff event; do not \
-         list it as a deploy trigger. Parsed: {triggers:?}"
+        triggers
+            .iter()
+            .any(|t| t == "packages/webui/pnpm-lock.yaml"),
+        "packages/webui/pnpm-lock.yaml is a tracked build input; a change there ships different bytes but would not redeploy. Parsed: {triggers:?}"
+    );
+    let workflow = std::fs::read_to_string(workflow_path()).expect("read docs.yml");
+    assert!(
+        workflow.contains("install --frozen-lockfile"),
+        "the install must be frozen to the committed lockfile"
+    );
+    assert!(
+        !workflow.contains("--no-frozen-lockfile"),
+        "--no-frozen-lockfile would ship whatever the registry resolved that day"
     );
 
-    // Guard the premise: if the lockfile ever becomes tracked, both the
-    // trigger list and the --no-frozen-lockfile choice must be revisited.
-    let ignored = std::process::Command::new("git")
-        .args(["check-ignore", "-q", "packages/webui/pnpm-lock.yaml"])
+    // Guard the premise in both directions: the lockfile stays tracked (an
+    // untracked lock cannot be a deploy trigger nor be frozen to).
+    let tracked = std::process::Command::new("git")
+        .args([
+            "ls-files",
+            "--error-unmatch",
+            "packages/webui/pnpm-lock.yaml",
+        ])
         .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .status();
-    if let Ok(status) = ignored {
-        if status.code().is_some() {
-            assert!(
-                status.success(),
-                "packages/webui/pnpm-lock.yaml is no longer gitignored — it is \
-                 now tracked and can trigger deploys, so revisit the trigger \
-                 list and the --no-frozen-lockfile choice"
-            );
-        }
-    }
+        .status()
+        .expect("git ls-files");
+    assert!(
+        tracked.success(),
+        "packages/webui/pnpm-lock.yaml is no longer tracked — then it cannot be a deploy trigger nor be frozen to; revisit docs.yml and this test"
+    );
 }
 
 /// The parser must read `on.push` — never "the first `paths:` in the
