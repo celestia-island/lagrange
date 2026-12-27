@@ -196,6 +196,8 @@ fn deploy_triggers_list_the_tracked_lockfile_and_freeze_to_it() {
     // points the other way: a lock change ships different bytes and MUST
     // redeploy, and the install MUST be frozen to the committed lock or the
     // reproducibility the commit bought is spent silently.
+    // MUT:drop-lock-trigger (remove the lockfile from paths) and
+    // MUT:unfreeze-install (swap back to the unfrozen flag) red this test.
     let triggers = deploy_triggers();
     assert!(
         triggers
