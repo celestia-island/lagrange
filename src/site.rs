@@ -2810,6 +2810,15 @@ process.exit(0);
         std::fs::create_dir_all(src.join("en/guides")).unwrap();
         std::fs::create_dir_all(src.join("zh-Hans/guides")).unwrap();
         std::fs::write(src.join("en/guides/b.md"), "# B\n\nFine.\n").unwrap();
+        // A genuine content directory whose name equals a language code: the
+        // flat page is `en/foo.html`, and EXACT-first must keep it reachable
+        // (an unconditional strip would report it broken).
+        std::fs::create_dir_all(src.join("en/en")).unwrap();
+        std::fs::write(
+            src.join("en/en/foo.md"),
+            "# Foo\n\n[EN b](../guides/b.md)\n",
+        )
+        .unwrap();
         // A cross-language href that exists in the other language, and one that
         // exists nowhere: only the second may be reported.
         std::fs::write(
@@ -2817,7 +2826,11 @@ process.exit(0);
             "# B\n\n好。见 [EN b](../../en/guides/b.md) 与 [EN gone](../../en/guides/nowhere.md)。\n",
         )
         .unwrap();
-        std::fs::write(src.join("en/SUMMARY.md"), "- [B](guides/b.md)\n").unwrap();
+        std::fs::write(
+            src.join("en/SUMMARY.md"),
+            "- [B](guides/b.md)\n- [Foo](en/foo.md)\n",
+        )
+        .unwrap();
         std::fs::write(src.join("zh-Hans/SUMMARY.md"), "- [B](guides/b.md)\n").unwrap();
         let out = dir.path().join("dist");
         build_with_test_webui(&BuildOptions {
@@ -2840,7 +2853,7 @@ process.exit(0);
             .map(|p| p["path"].as_str().unwrap())
             .collect();
         assert!(
-            paths.contains(&"guides/b.html"),
+            paths.contains(&"guides/b.html") && paths.contains(&"en/foo.html"),
             "premise: the flat page is emitted; got {paths:?}"
         );
         let raw = std::fs::read_to_string(out.join("build_status.json")).unwrap();
