@@ -49,10 +49,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-      # Family toolchain (_ledger/toolchain-pnpm.md): pnpm 11 via
+      # Family toolchain (_ledger/toolchain-pnpm.md): pnpm 12 via
       # action-setup — bare `corepack enable` resolves a default pnpm
       # that rejects this workspace's settings (the 11s deploy failure
-      # of the #119 merge), and node rides setup-node at 22.
+      # of the #119 merge, before the pin existed), and node rides setup-node at 22.
       - uses: pnpm/action-setup@v4
         with:
           version: 12
