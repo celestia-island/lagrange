@@ -2796,9 +2796,6 @@ process.exit(0);
         assert_eq!(back.error.as_deref(), Some("outer\n\nCaused by:\n  inner"));
     }
 
-    /// The build-level wiring, not just the helpers: a tree with one broken
-    /// internal link and one missing translation must report both in
-    /// build_status.json, and a clean tree must report neither.
     /// MUT:drop-lang-strip-wiring — the helper's unit test cannot see the
     /// checker: a mutation that keeps the helper but discards its result at the
     /// `page_set` lookup leaves every other test green. This build-level test
@@ -2870,6 +2867,9 @@ process.exit(0);
         );
     }
 
+    /// The build-level wiring, not just the helpers: a tree with one broken
+    /// internal link and one missing translation must report both in
+    /// build_status.json, and a clean tree must report neither.
     #[test]
     fn build_records_broken_links_and_missing_translations() {
         let dir = tempfile::tempdir().unwrap();
