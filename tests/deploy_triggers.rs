@@ -163,10 +163,19 @@ const REQUIRED: &[(&str, &str)] = &[
         "release-age settings decide WHICH hikari ships",
     ),
     (
+        "packages/webui/pnpm-lock.yaml",
+        "the committed lock the install is frozen to; a lock change ships different bytes",
+    ),
+    (
+        "packages/webui/index.html",
+        "the vite client build entry (the HTML shell)",
+    ),
+    (
         "packages/webui/vite.config.ts",
         "outDir, the /assets/docs/ base, the SSR entry",
     ),
     ("Cargo.toml", "crate deps / features"),
+    ("Cargo.lock", "the resolved crate versions the docs build compiles against"),
     ("LICENSE", "copied into the output by copy_root_assets"),
     (".github/workflows/docs.yml", "this workflow itself"),
 ];
@@ -216,6 +225,7 @@ fn deploy_triggers_list_the_tracked_lockfile_and_freeze_to_it() {
             "--error-unmatch",
             "packages/webui/pnpm-lock.yaml",
         ])
+        .stdout(std::process::Stdio::null())
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .status()
         .expect("git ls-files");

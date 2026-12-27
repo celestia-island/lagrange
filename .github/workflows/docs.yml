@@ -11,6 +11,8 @@ on:
       # there changes the bytes cargo embeds on the next `just embedded`.
       - 'tools/**'
       - 'packages/webui/src/**'
+      # The vite client build entry: the HTML shell every page is mounted into.
+      - 'packages/webui/index.html'
       - 'packages/webui/scripts/**'
       - 'packages/webui/package.json'
       # The workspace file is what killed the #119 deploy: its release-age
@@ -25,6 +27,9 @@ on:
       # entry all come from here and ship.
       - 'packages/webui/vite.config.ts'
       - 'Cargo.toml'
+      # The resolved crate versions the docs build compiles against: a
+      # `cargo update` commit ships a different binary, so it must redeploy.
+      - 'Cargo.lock'
       # copy_root_assets copies the repo-root LICENSE into the site.
       - 'LICENSE'
       - '.github/workflows/docs.yml'
