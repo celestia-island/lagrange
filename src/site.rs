@@ -633,7 +633,14 @@ pub fn build(opts: &BuildOptions) -> Result<()> {
             // `page_set` is flat (the emitter dropped the language directory),
             // so a href that crossed into another language's directory must be
             // looked up without that leading segment.
-            if !page_set.contains(strip_lang_prefix(&target, &langs)) {
+            // Exact match first; a href that crossed into another language's
+            // directory resolves to `<lang>/…`, the very segment the emitter
+            // dropped, so fall back to the language-stripped form. Exact-first
+            // keeps a genuine top-level directory whose name equals a language
+            // code (rare, but legal) reachable.
+            if !page_set.contains(target.as_str())
+                && !page_set.contains(strip_lang_prefix(&target, &langs))
+            {
                 broken_links.push(BrokenLink {
                     lang: r.lang.clone(),
                     page: r.page.clone(),
@@ -780,22 +787,6 @@ fn collect_nav_hrefs(nodes: &[NavNode]) -> Vec<String> {
 /// refs are verifiable against the emitted page set; checking anything else
 /// would report assets as broken.
 
-/// Drop a leading language segment from a flat page path.
-///
-/// The emitter strips the language directory from every source path
-/// (`docs/<lang>/guides/x.md` -> `guides/x.html`), so `page_set` is
-/// language-free. A cross-language href such as `../zh-Hans/index.md`,
-/// resolved lexically from a page at the root, yields `zh-Hans/index.html`
-/// — the very segment the emitter dropped, and a lookup that can only miss.
-/// Without this, every cross-language link in a multi-language site reads
-/// as broken (tairitsu: 36 of its 36 remaining findings).
-fn strip_lang_prefix<'a>(path: &'a str, langs: &[String]) -> &'a str {
-    path.split_once('/')
-        .filter(|(head, _)| langs.iter().any(|l| l == head))
-        .map(|(_, tail)| tail)
-        .unwrap_or(path)
-}
-
 fn normalize_page_ref(href: &str, page_dir: &str) -> Option<String> {
     let href = href.trim();
     if href.is_empty() {
@@ -849,6 +840,22 @@ fn normalize_page_ref(href: &str, page_dir: &str) -> Option<String> {
     } else {
         Some(normalized)
     }
+}
+
+/// Drop a leading language segment from a flat page path.
+///
+/// The emitter strips the language directory from every source path
+/// (`docs/<lang>/guides/x.md` -> `guides/x.html`), so `page_set` is
+/// language-free. A cross-language href such as `../zh-Hans/index.md`,
+/// resolved lexically from a page at the root, yields `zh-Hans/index.html`
+/// — the very segment the emitter dropped, and a lookup that can only miss.
+/// Without this, every cross-language link in a multi-language site reads
+/// as broken (tairitsu: 36 of its 36 remaining findings).
+fn strip_lang_prefix<'a>(path: &'a str, langs: &[String]) -> &'a str {
+    path.split_once('/')
+        .filter(|(head, _)| langs.iter().any(|l| l == head))
+        .map(|(_, tail)| tail)
+        .unwrap_or(path)
 }
 
 /// Map a language-relative markdown path to its flat-site page path:
@@ -2792,6 +2799,64 @@ process.exit(0);
     /// The build-level wiring, not just the helpers: a tree with one broken
     /// internal link and one missing translation must report both in
     /// build_status.json, and a clean tree must report neither.
+    /// MUT:drop-lang-strip-wiring — the helper's unit test cannot see the
+    /// checker: a mutation that keeps the helper but discards its result at the
+    /// `page_set` lookup leaves every other test green. This build-level test
+    /// pins the wiring through a cross-language href.
+    #[test]
+    fn cross_language_links_resolve_against_the_flat_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("docs");
+        std::fs::create_dir_all(src.join("en/guides")).unwrap();
+        std::fs::create_dir_all(src.join("zh-Hans/guides")).unwrap();
+        std::fs::write(src.join("en/guides/b.md"), "# B\n\nFine.\n").unwrap();
+        // A cross-language href that exists in the other language, and one that
+        // exists nowhere: only the second may be reported.
+        std::fs::write(
+            src.join("zh-Hans/guides/b.md"),
+            "# B\n\n好。见 [EN b](../../en/guides/b.md) 与 [EN gone](../../en/guides/nowhere.md)。\n",
+        )
+        .unwrap();
+        std::fs::write(src.join("en/SUMMARY.md"), "- [B](guides/b.md)\n").unwrap();
+        std::fs::write(src.join("zh-Hans/SUMMARY.md"), "- [B](guides/b.md)\n").unwrap();
+        let out = dir.path().join("dist");
+        build_with_test_webui(&BuildOptions {
+            src: src.clone(),
+            out: out.clone(),
+            site_url: None,
+            default_lang: None,
+        })
+        .1
+        .expect("build ok");
+        // Premise: the flat page the cross-language href points at IS emitted
+        // (the test renderer writes no html, so read the manifest, the thing the
+        // real renderer turns into pages).
+        let manifest = std::fs::read_to_string(out.join("docs-manifest.json")).unwrap();
+        let manifest: serde_json::Value = serde_json::from_str(&manifest).unwrap();
+        let paths: Vec<&str> = manifest["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["path"].as_str().unwrap())
+            .collect();
+        assert!(
+            paths.contains(&"guides/b.html"),
+            "premise: the flat page is emitted; got {paths:?}"
+        );
+        let raw = std::fs::read_to_string(out.join("build_status.json")).unwrap();
+        let status: BuildStatus = serde_json::from_str(&raw).unwrap();
+        let targets: Vec<&str> = status
+            .broken_links
+            .iter()
+            .map(|l| l.target.as_str())
+            .collect();
+        assert_eq!(
+            targets,
+            vec!["en/guides/nowhere.html"],
+            "the existing cross-language page is fine; only the missing one is broken"
+        );
+    }
+
     #[test]
     fn build_records_broken_links_and_missing_translations() {
         let dir = tempfile::tempdir().unwrap();
