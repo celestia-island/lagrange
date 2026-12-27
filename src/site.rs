@@ -630,7 +630,10 @@ pub fn build(opts: &BuildOptions) -> Result<()> {
     let mut broken_links: Vec<BrokenLink> = Vec::new();
     for r in &link_refs {
         if let Some(target) = normalize_page_ref(&r.href, &r.page_dir) {
-            if !page_set.contains(target.as_str()) {
+            // `page_set` is flat (the emitter dropped the language directory),
+            // so a href that crossed into another language's directory must be
+            // looked up without that leading segment.
+            if !page_set.contains(strip_lang_prefix(&target, &langs)) {
                 broken_links.push(BrokenLink {
                     lang: r.lang.clone(),
                     page: r.page.clone(),
@@ -776,6 +779,23 @@ fn collect_nav_hrefs(nodes: &[NavNode]) -> Vec<String> {
 /// and non-page targets (anything not `.md` or `.html`). Only page-shaped
 /// refs are verifiable against the emitted page set; checking anything else
 /// would report assets as broken.
+
+/// Drop a leading language segment from a flat page path.
+///
+/// The emitter strips the language directory from every source path
+/// (`docs/<lang>/guides/x.md` -> `guides/x.html`), so `page_set` is
+/// language-free. A cross-language href such as `../zh-Hans/index.md`,
+/// resolved lexically from a page at the root, yields `zh-Hans/index.html`
+/// — the very segment the emitter dropped, and a lookup that can only miss.
+/// Without this, every cross-language link in a multi-language site reads
+/// as broken (tairitsu: 36 of its 36 remaining findings).
+fn strip_lang_prefix<'a>(path: &'a str, langs: &[String]) -> &'a str {
+    path.split_once('/')
+        .filter(|(head, _)| langs.iter().any(|l| l == head))
+        .map(|(_, tail)| tail)
+        .unwrap_or(path)
+}
+
 fn normalize_page_ref(href: &str, page_dir: &str) -> Option<String> {
     let href = href.trim();
     if href.is_empty() {
@@ -2242,6 +2262,36 @@ process.exit(0);
     }
 
     // ── internal-link normalization (broken-link check scope) ───────────
+
+    #[test]
+    fn strip_lang_prefix_drops_only_a_leading_language() {
+        let langs: Vec<String> = ["en", "zh-Hans", "ja"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        // a cross-language href after lexical resolution
+        assert_eq!(
+            strip_lang_prefix("zh-Hans/index.html", &langs),
+            "index.html"
+        );
+        assert_eq!(
+            strip_lang_prefix("en/guides/x.html", &langs),
+            "guides/x.html"
+        );
+        // a page that merely STARTS with a language code is not stripped
+        assert_eq!(
+            strip_lang_prefix("english/index.html", &langs),
+            "english/index.html"
+        );
+        // no language prefix: untouched, at any depth
+        assert_eq!(strip_lang_prefix("guides/x.html", &langs), "guides/x.html");
+        assert_eq!(strip_lang_prefix("index.html", &langs), "index.html");
+        // the language must be the FIRST segment
+        assert_eq!(
+            strip_lang_prefix("guides/en/x.html", &langs),
+            "guides/en/x.html"
+        );
+    }
 
     #[test]
     fn page_ref_normalization_matches_browser_resolution() {
