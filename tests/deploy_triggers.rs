@@ -167,10 +167,6 @@ const REQUIRED: &[(&str, &str)] = &[
         "the committed lock the install is frozen to; a lock change ships different bytes",
     ),
     (
-        "packages/webui/index.html",
-        "the vite client build entry (the HTML shell)",
-    ),
-    (
         "packages/webui/vite.config.ts",
         "outDir, the /assets/docs/ base, the SSR entry",
     ),

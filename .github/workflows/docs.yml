@@ -11,8 +11,6 @@ on:
       # there changes the bytes cargo embeds on the next `just embedded`.
       - 'tools/**'
       - 'packages/webui/src/**'
-      # The vite client build entry: the HTML shell every page is mounted into.
-      - 'packages/webui/index.html'
       - 'packages/webui/scripts/**'
       - 'packages/webui/package.json'
       # The workspace file is what killed the #119 deploy: its release-age
