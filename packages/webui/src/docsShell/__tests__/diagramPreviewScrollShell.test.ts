@@ -41,8 +41,7 @@ function railState(host: HTMLElement): { tracks: number; horizontal: number; ver
   };
 }
 
-/** Sheet source with comments removed, so a documented example can never
- *  satisfy a pin (diagramCardLayout.test.ts's strip).  comment-gate-ok: helper contract, exercised by every styles-source pin below */
+/** The pins below read `sheet` — the docsContent.scss source after stripComments (the diagramCardLayout.test.ts strip), i.e. comment-free CSS. */
 function stripComments(css: string): string {
   return css
     .replace(/\/\*[\s\S]*?\*\//g, "")
