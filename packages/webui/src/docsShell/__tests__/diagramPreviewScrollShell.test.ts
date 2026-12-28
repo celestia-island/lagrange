@@ -7,7 +7,7 @@
 // and the engine keeps the vertical rail hidden); a wide mermaid board scrolls
 // sideways. The base rule keeps the pre-boot native scroller; [data-overlay]
 // is what hides the native bars.
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { createApp, h, nextTick, ref } from "vue";
@@ -184,7 +184,10 @@ describe("mountDiagramPreviewScrollShells — real Vue ref timing", () => {
   // pass directly, with no docsMain boot pass involved — only the pass's own
   // handling of the ref-time root can make it pass.
   // MUT:diagram-preview-ref-defer — dropping the detached-root deferral
-  // leaves the preview unwrapped (the body-scope `closest` sees no body).
+  // fails the INITIAL-mount assertion ("the ref-time pass wraps the initial
+  // preview"): the initial pane gets one ref call, while the toggle's fresh
+  // pane gets a detached call followed by Vue's same-flush connected patch
+  // (which wraps it even without the guard).
   it("wraps a preview mounted from a ref callback before its swap item is inserted", async () => {
     document.body.innerHTML =
       '<div class="lagrange-docs-body"><div id="swap-host"></div></div>';
@@ -233,6 +236,44 @@ describe("mountDiagramPreviewScrollShells — real Vue ref timing", () => {
     } finally {
       app.unmount();
     }
+  });
+});
+
+describe("mountDiagramPreviewScrollShells — never-connected root", () => {
+  // The deferred retry re-checks `root.isConnected`: a root that never
+  // connects is DROPPED after that single retry. Removing the re-check makes
+  // the retry re-enter the guard and queue another microtask forever — a
+  // livelock that starves the event loop (vitest cannot even time out). This
+  // probe bounds the drain itself, so the deleting-the-recheck mutation fails
+  // deterministically (rounds > 1) instead of hanging the runner.
+  it("drops a detached root that never connects after one retry (no livelock, no scan, no handle)", async () => {
+    const detached = document.createElement("div");
+    detached.innerHTML =
+      '<div class="lg-diagram-preview"><div class="lg-diagram-canvas"></div></div>';
+    const before = diagramPreviewScrollHandleCount();
+    const scheduled: Array<() => void> = [];
+    const spy = vi.spyOn(globalThis, "queueMicrotask").mockImplementation((cb: VoidFunction) => {
+      scheduled.push(cb);
+    });
+    try {
+      mountDiagramPreviewScrollShells(detached);
+      expect(scheduled.length, "the disconnected root is deferred one microtask").toBe(1);
+      let rounds = 0;
+      while (scheduled.length > 0 && rounds < 5) {
+        scheduled.shift()!();
+        rounds += 1;
+      }
+      expect(rounds, "the retry runs once and is dropped — no recursive re-queue").toBe(1);
+      expect(scheduled.length, "a root that never connects must not re-queue itself").toBe(0);
+    } finally {
+      spy.mockRestore();
+    }
+    // Control returns to the event loop (a timer resolves) and nothing was
+    // scanned or registered for the detached root.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await Promise.resolve();
+    expect(diagramPreviewScrollHandleCount(), "no handle is created for a never-connected root").toBe(before);
+    expect(detached.querySelector(".lagrange-docs-diagram-scroll"), "the detached preview is not wrapped").toBeNull();
   });
 });
 

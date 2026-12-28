@@ -167,16 +167,29 @@ describe("allowlist", () => {
     expect(allowlistedSelector(".lg-diagram-preview")).toBeNull();
     expect(allowlistedSelector(".lg-diagram-preview p")).toBeNull();
     expect(allowlistedSelector(".lg-live-stage pre")).toBeNull();
+    // Both directions of the exact match: selectors PREFIXED by the exact
+    // value (body-prefixed descendants) stay reported too, so relaxing === to
+    // startsWith turns these red.
+    expect(allowlistedSelector(".lagrange-docs-body .lg-diagram-preview p")).toBeNull();
+    expect(allowlistedSelector(".lagrange-docs-body .lg-live-stage pre")).toBeNull();
     // Lookalike suffixes stay reported.
     expect(allowlistedSelector(".lagrange-docs-snippet-scroll-impersonator")).toBeNull();
     expect(allowlistedSelector(".lg-live-stage-impersonator")).toBeNull();
     expect(allowlistedSelector(".lg-diagram-preview-impersonator")).toBeNull();
     // The CSS lane reports those descendant / lookalike rules.
     const unintended = cssScrollFindings(
-      ".lg-diagram-preview p { overflow: auto; } .lg-live-stage pre { overflow: auto; } .lg-diagram-preview-impersonator { overflow: auto; }",
+      [
+        ".lg-diagram-preview p { overflow: auto; }",
+        ".lg-live-stage pre { overflow: auto; }",
+        ".lg-diagram-preview-impersonator { overflow: auto; }",
+        ".lagrange-docs-body .lg-diagram-preview p { overflow: auto; }",
+        ".lagrange-docs-body .lg-live-stage pre { overflow: auto; }",
+      ].join("\n"),
       "x.css",
     );
     expect(unintended.map((f) => f.target).sort()).toEqual([
+      ".lagrange-docs-body .lg-diagram-preview p",
+      ".lagrange-docs-body .lg-live-stage pre",
       ".lg-diagram-preview p",
       ".lg-diagram-preview-impersonator",
       ".lg-live-stage pre",

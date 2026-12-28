@@ -5,7 +5,7 @@
 // overlay scrollbar (the family face HkMarkdownRenderer's `.hk-md-code`
 // already wears). The native bar — the 2026-12-05 user report — must never
 // come back once the rail is live.
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { createApp, h, nextTick, ref } from "vue";
@@ -169,8 +169,11 @@ describe("mountCodeScrollShells — real Vue ref timing", () => {
   // The ref callback fires while the pane still sits inside the swap's
   // detached `.hk-dswap-item` (Vue mounts children before inserting the
   // item), so the production pass is called with a disconnected pane root.
-  // MUT:code-scroll-ref-defer — dropping the detached-root deferral leaves
-  // the fresh source code card unwrapped (the body-scope `closest` is null).
+  // MUT:code-scroll-ref-defer — dropping the detached-root deferral fails
+  // the INITIAL-mount assertion ("the ref-time pass wraps the initial code
+  // card"): the initial pane gets one ref call, while the toggle's fresh pane
+  // gets a detached call followed by Vue's same-flush connected patch (which
+  // wraps it even without the guard).
   it("wraps a code card mounted from a ref callback before its swap item is inserted", async () => {
     document.body.innerHTML =
       '<div class="lagrange-docs-body"><div id="swap-host"></div></div>';
@@ -218,6 +221,41 @@ describe("mountCodeScrollShells — real Vue ref timing", () => {
     } finally {
       app.unmount();
     }
+  });
+});
+
+describe("mountCodeScrollShells — never-connected root", () => {
+  // Same livelock pin as the preview pass: the deferred retry re-reads
+  // `root.isConnected` and drops a root that never connects. Without that
+  // re-check the retry re-enters the guard and queues microtasks forever;
+  // the bounded manual drain turns that mutation into a deterministic red
+  // assertion instead of a starved event loop (vitest's own timeout cannot
+  // fire while the microtask queue never drains).
+  it("drops a detached root that never connects after one retry (no livelock, no scan, no handle)", async () => {
+    const detached = document.createElement("div");
+    detached.innerHTML = fencedCard();
+    const before = codeScrollHandleCount();
+    const scheduled: Array<() => void> = [];
+    const spy = vi.spyOn(globalThis, "queueMicrotask").mockImplementation((cb: VoidFunction) => {
+      scheduled.push(cb);
+    });
+    try {
+      mountCodeScrollShells(detached);
+      expect(scheduled.length, "the disconnected root is deferred one microtask").toBe(1);
+      let rounds = 0;
+      while (scheduled.length > 0 && rounds < 5) {
+        scheduled.shift()!();
+        rounds += 1;
+      }
+      expect(rounds, "the retry runs once and is dropped — no recursive re-queue").toBe(1);
+      expect(scheduled.length, "a root that never connects must not re-queue itself").toBe(0);
+    } finally {
+      spy.mockRestore();
+    }
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await Promise.resolve();
+    expect(codeScrollHandleCount(), "no handle is created for a never-connected root").toBe(before);
+    expect(detached.querySelector(".lagrange-docs-code-scroll"), "the detached code card is not wrapped").toBeNull();
   });
 });
 

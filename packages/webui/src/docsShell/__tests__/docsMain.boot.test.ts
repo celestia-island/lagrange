@@ -336,13 +336,18 @@ describe("docsMain boot — diagram pane scroll shells across toggles", () => {
     radio!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
   };
 
-  // The pane ref callback fires while the fresh pane still sits inside the
-  // swap's detached `.hk-dswap-item` (Vue mounts the item's children before
-  // inserting the item), so at ref time the ancestor chain stops at the item
-  // and a synchronous reconcile's body-scope `closest` is null — it wraps
-  // nothing. The MUT anchor is that timing: running either shell reconcile
-  // synchronously in the ref callback (instead of after the render commits)
-  // leaves both fresh panes bare and turns this test red.
+  // END-TO-END non-regression test for the production boot flow, NOT a
+  // discriminator for the deferred-root mechanism: in the normal
+  // HkDirectionalSwap Transition path Vue fires the pane ref callback twice
+  // per toggle (a detached mount call, then a connected patch call in the
+  // same flush), so the old synchronous reconcile already wrapped on the
+  // second call — deleting either deferral guard leaves this test green
+  // (measured). The real pins on the mechanism are the standalone
+  // HkDirectionalSwap harnesses in diagramPreviewScrollShell.test.ts
+  // ("mountDiagramPreviewScrollShells — real Vue ref timing") and
+  // codeScrollShell.test.ts ("mountCodeScrollShells — real Vue ref timing"),
+  // whose red half is the first (detached, single-call) initial mount, and the
+  // never-connected-root probes in both files (one bounded retry, then drop).
   it("wraps the fresh source code card and the fresh preview after a Source→Preview round trip", { timeout: 20000 }, async () => {
     fixture();
     vi.stubGlobal("location", { assign: vi.fn(), replace: vi.fn() });

@@ -1011,9 +1011,11 @@ export function selftest(log: (line: string) => void, warn: (line: string) => vo
   //     selector names them is the documented shape. Deleting any entry reds
   //     the first check; a lookalike suffix must stay reported (the family
   //     match is a class token, not a substring), and the pre-boot entries
-  //     are EXACT selectors — descendant rules naming those classes
-  //     (`.lg-diagram-preview p`, `.lg-live-stage pre`) stay reported, never
-  //     silently exempted (no family-width widening).
+  //     are EXACT selectors — descendant rules naming those classes, with or
+  //     without the body prefix (`.lg-diagram-preview p`,
+  //     `.lagrange-docs-body .lg-diagram-preview p`), stay reported, never
+  //     silently exempted (no family-width widening; relaxing `===` to
+  //     `startsWith` reds the body-prefixed negative).
   const shells = cssScrollFindings(
     [
       ".lagrange-docs-diagram-scroll[data-overlay='1'] > .lg-diagram-preview { overflow: auto; }",
@@ -1026,6 +1028,8 @@ export function selftest(log: (line: string) => void, warn: (line: string) => vo
       ".lg-diagram-preview-impersonator { overflow: auto; }",
       ".lg-diagram-preview p { overflow: auto; }",
       ".lg-live-stage pre { overflow: auto; }",
+      ".lagrange-docs-body .lg-diagram-preview p { overflow: auto; }",
+      ".lagrange-docs-body .lg-live-stage pre { overflow: auto; }",
     ].join("\n"),
     "shells.css",
   );
@@ -1046,9 +1050,11 @@ export function selftest(log: (line: string) => void, warn: (line: string) => vo
     ".lg-diagram-preview-impersonator",
     ".lg-diagram-preview p",
     ".lg-live-stage pre",
+    ".lagrange-docs-body .lg-diagram-preview p",
+    ".lagrange-docs-body .lg-live-stage pre",
   ];
   ok(
-    "selftest: scroll-shell lookalikes AND pre-boot descendants still reported (exactly the five)",
+    "selftest: scroll-shell lookalikes AND pre-boot descendants still reported (exactly the seven)",
     shells.length === reportedShellTargets.length &&
       reportedShellTargets.every((target) => shells.some((f) => f.target === target)),
   );
