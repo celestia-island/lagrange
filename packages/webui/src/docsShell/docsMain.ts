@@ -280,21 +280,36 @@ function upgradeDiagramCard(
                       if (canvas && !canvas.querySelector(".lagrange-docs-mermaid")) {
                         mountPreview(canvas);
                       }
-                    } else {
+                    }
+                    // Both passes body-scope on `.lagrange-docs-body`, and
+                    // this ref callback runs at the end of the pane's patch
+                    // while the pane still sits inside the swap's detached
+                    // `.hk-dswap-item` (Vue inserts the item only after its
+                    // children mount). Each pass handles that ref-time root
+                    // itself: a disconnected Element root is deferred one
+                    // microtask (after the render flush, still before paint)
+                    // and the body-scope scan runs on the inserted pane.
+                    if (!isPreview) {
                       // The source pane re-renders from the server HTML on
                       // every toggle: give its code card the overlay rail
-                      // again (the same reconcile also retires the previous
-                      // pane's dead handle — mountPreview is the precedent
-                      // for this per-render hook).
+                      // again. The reconcile retires handles whose pre has
+                      // left the DOM; the previous pane's handle is NOT
+                      // retired here, because the swap's leaving generation
+                      // stays connected for the exchange's duration (the
+                      // `isConnected` prune sees it alive) and is dropped by
+                      // a later reconcile instead.
                       mountCodeScrollShells(hostEl);
                     }
                     // BOTH panes reconcile the PREVIEW shell on every
                     // generation: a fresh preview carries a new
-                    // `.lg-diagram-preview` (wrap + attach) and the previous
-                    // generation's handle is dead (detach + drop). Running it
-                    // on the source pane too is the earliest moment that dead
-                    // preview entry can be retired (otherwise it would wait
-                    // for the next return to preview).
+                    // `.lg-diagram-preview` (wrap + attach), and handles
+                    // whose scroller has left the DOM are detached + dropped
+                    // by the reconcile's prune. Running it on the source
+                    // pane too is not "the earliest moment" for a dead
+                    // preview handle: the leaving generation is still
+                    // connected during the directional swap (no `mode`,
+                    // default 300ms), so its entry is retired on a later
+                    // reconcile — the next return to preview — not here.
                     mountDiagramPreviewScrollShells(hostEl);
                   },
                 });
@@ -512,14 +527,30 @@ export function codeScrollHandleCount(): number {
  * (the swap carries the panes as innerHTML strings), so this pass
  * RECONCILES: handles whose pre left the DOM are detached, un-upgraded pres
  * are wrapped and attached. The diagram pane's ref callback invokes it per
- * source render (`mountPreview` is the precedent for that hook). Live
- * example panes are the other shape: their toggle only flips inline
- * visibility (`applyLiveCardState`), so a pane's wrapper and rail survive
- * every switch and need no re-arm — a hidden pane attaches with zero
- * geometry and the engine's ResizeObserver re-derives the thumb when the
- * pane is shown.
+ * source render (`mountPreview` is the precedent for the per-render hook
+ * itself). At ref time the pane still sits inside the swap's detached
+ * `.hk-dswap-item` (Vue inserts the item only after its children mount), so
+ * the root can be DISCONNECTED: this pass defers such a root one microtask —
+ * after the render flush inserts the pane, still before paint — and then
+ * runs the body-scope scan on the connected tree. A dead handle whose pane
+ * is still leaving the 300ms swap stays connected at that point and is
+ * retired by a later reconcile, not this call. Live example panes are the
+ * other shape: their toggle only flips inline visibility
+ * (`applyLiveCardState`), so a pane's wrapper and rail survive every switch
+ * and need no re-arm — a hidden pane attaches with zero geometry and the
+ * engine's ResizeObserver re-derives the thumb when the pane is shown.
  */
 export function mountCodeScrollShells(root: ParentNode = document): void {
+  // Ref-callback roots arrive before the swap inserts the pane (see the
+  // comment above): a disconnected Element root is retried once the render
+  // flush has inserted it, still before paint. A root that never connects
+  // stays untouched (the body-scope `closest` below would reject it anyway).
+  if (typeof Element !== "undefined" && root instanceof Element && !root.isConnected) {
+    queueMicrotask(() => {
+      if (root.isConnected) mountCodeScrollShells(root);
+    });
+    return;
+  }
   for (let i = codeScrollHandles.length - 1; i >= 0; i--) {
     if (!codeScrollHandles[i].el.isConnected) {
       codeScrollHandles[i].handle.detach();

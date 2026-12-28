@@ -179,7 +179,7 @@ describe("live stage shell styles (source pin)", () => {
 describe("live stage shell wiring (source shape)", () => {
   // MUT:live-stage-boot — removing the pass from the boot upgrade list leaves
   // every live stage with its bare native scrollbars.
-  it("runs the boot pass from the upgrade list", () => {
+  it("lists the boot pass in the upgrade list", () => {
     const main = readFileSync(resolve(process.cwd(), "src/docsShell/docsMain.ts"), "utf8");
     const listStart = main.indexOf("for (const upgrade of [");
     expect(listStart, "the upgrade list exists").toBeGreaterThan(-1);

@@ -1,10 +1,13 @@
 // The docs shell's overlay scroll shells for this wave — the three scroll
-// surfaces the build-time scroll audit listed as accepted bare natives
-// (scripts/scroll-audit-baseline.json) now wear the family rail:
+// surfaces the build-time scroll audit used to track as accepted bare
+// natives in its ratchet baseline; this wave gives them the family rail
+// (scripts/scroll-audit-baseline.json no longer carries the entries):
 //
 //   - `.lg-diagram-preview` — the diagram card's preview (mermaid board /
-//     KaTeX canvas): both axes scroll (the board can be wider and taller
-//     than the card);
+//     KaTeX canvas): the shell attaches both axes, but only the horizontal
+//     one is reachable today — the preview has no height / max-height, so
+//     it grows with its content and the engine hides the vertical rail
+//     whenever scrollHeight == clientHeight (a wide board scrolls sideways);
 //   - `.lg-live-stage` — the live example stage (max-height: 70vh, both
 //     axes): the SSR stage node is never rebuilt (liveDemos.ts mounts the
 //     demo app INTO it through `app.mount(stage)`, so only its children
@@ -14,8 +17,10 @@
 //     scroller (the modal body already carries the family's overlay rail;
 //     the snippet table is an inner horizontal scroller).
 //
-// All three reuse the TWO earlier shells' pattern verbatim
-// (mountTableScrollShells / mountCodeScrollShells in docsMain.ts):
+// All three reuse the wrapper shell pattern established by
+// mountCodeScrollShells (docsMain.ts) — the inner-viewport + hk-edge-glow
+// mountTableScrollShells is the other earlier shape and shares only the
+// engine contract:
 //
 //   - the ORIGINAL element keeps its overflow mechanics — a shell only
 //     wraps it in a dedicated rail host (useOverlayScrollbar's host
@@ -29,9 +34,11 @@
 //   - the viewport is keyboard-reachable (`tabIndex = 0`) with an inset
 //     focus ring (an outer ring would be clipped by the enclosing card /
 //     the host's own overflow);
-//   - `attachOverlayScrollbars` registers every viewport as scope role
-//     "overlay" (never arbitrated): the pointer on a stage or a diagram is
-//     the most specific intent, so no `scopeRole` override is wanted.
+//   - these passes run OUTSIDE a component instance (the boot pass at module
+//     scope, the render hooks in ref callbacks at patch time), so
+//     `useScrollScope()` returns null and `attachOverlayScrollbars`
+//     registers no scope member; no `scopeRole` is passed because there is
+//     no scope entry to give a role to.
 //
 // RECONCILE SEMANTICS — read off the three render paths, not guessed:
 //
@@ -40,7 +47,11 @@
 //     this pass RECONCILES exactly like mountCodeScrollShells: handles
 //     whose scroller left the DOM are detached and dropped, fresh previews
 //     are wrapped and attached. The preview pane's ref callback calls the
-//     pass per render (mountCodeScrollShells is the source pane's hook);
+//     pass per render; at ref time the pane still sits inside the swap's
+//     detached `.hk-dswap-item`, so the pass defers a disconnected root one
+//     microtask (after the render flush has INSERTED the pane) and then
+//     runs the body-scope check (mountCodeScrollShells is the source pane's
+//     hook, deferred the same way);
 //   - the live stage is NOT re-created: the stage is server markup, the
 //     demo app mounts into it (`app.mount(stage)` in liveDemos.ts) and the
 //     language/view switches only move inline `display` (applyLiveCardState)
@@ -129,31 +140,50 @@ function armShell(el: HTMLElement, hostClass: string, axis: "both" | "horizontal
 }
 
 /**
- * Diagram preview scroll shells (the boot upgrade for every body
+ * Diagram preview scroll shells (the upgrade for every body
  * `.lg-diagram-preview`).
  *
  * The preview keeps its own `overflow: auto` mechanics (docsContent.scss);
- * this host only carries the rails. Both axes are attached: a wide mermaid
- * board scrolls sideways and a tall one (or a tall KaTeX block) scrolls
- * down — `attachOverlayScrollbars`'s `axis: "both"` renders one track per
+ * this host only carries the rails. `axis: "both"` attaches one track per
  * axis (the vertical track carries no `data-axis`, the horizontal one does).
+ * Only the horizontal axis is reachable today: the preview has no height /
+ * max-height, so it grows with its content and the engine hides the vertical
+ * track whenever scrollHeight == clientHeight; the vertical rail stays
+ * dormant until a height cap lands.
  *
  * Two entry points drive this pass: the boot list (math cards and any card
  * that kept its server preview) and the preview pane's per-render ref
  * callback (the hydrated card's pane re-renders from the server HTML on
- * every toggle, so its fresh preview box is wrapped and the previous
- * generation's handle retired there).
+ * every toggle, so its fresh preview box is wrapped and `pruneDead` drops
+ * handles whose scroller has left the DOM; the swap's leaving generation
+ * stays connected through its 300ms exchange, so its retirement falls to a
+ * later reconcile — the next toggle). The ref callback runs while the pane
+ * still sits inside the swap's detached `.hk-dswap-item` (Vue inserts the
+ * item only after its children mount), so this pass defers a disconnected
+ * Element root one microtask — after the render flush inserts the pane,
+ * still before paint — before running the body-scope query below.
  */
 export function mountDiagramPreviewScrollShells(root: ParentNode = document): void {
+  // Ref-callback roots arrive before the swap inserts the pane (see the
+  // comment above): retry once the render flush has inserted it, still
+  // before paint. A root that never connects stays untouched (the
+  // body-scope `closest` below would reject it anyway).
+  if (typeof Element !== "undefined" && root instanceof Element && !root.isConnected) {
+    queueMicrotask(() => {
+      if (root.isConnected) mountDiagramPreviewScrollShells(root);
+    });
+    return;
+  }
   pruneDead(diagramPreviewHandles);
   for (const preview of root.querySelectorAll<HTMLElement>(".lg-diagram-preview")) {
     // Body scope: the renderer emits this class only inside the docs body.
     // Per-element `closest`, not a descendant selector, because this pass is
     // also called with a root NARROWER than the body (the preview pane's ref
-    // callback passes the pane) and happy-dom resolves a selector's ancestor
-    // parts inside the root's subtree — `.lagrange-docs-body .lg-diagram-preview`
-    // would match nothing from there (mountCodeScrollShells pins the same
-    // form).
+    // callback passes the pane — the disconnected-root guard above defers
+    // until the swap has inserted it and its ancestor chain reaches the
+    // docs body) and happy-dom resolves a selector's ancestor parts inside
+    // the root's subtree — `.lagrange-docs-body .lg-diagram-preview` would
+    // match nothing from there (mountCodeScrollShells pins the same form).
     if (!preview.closest(".lagrange-docs-body")) continue;
     if (diagramPreviewHandles.some((entry) => entry.el === preview)) continue;
     diagramPreviewHandles.push({

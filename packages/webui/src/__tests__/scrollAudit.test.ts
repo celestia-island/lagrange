@@ -151,9 +151,12 @@ describe("allowlist", () => {
   });
 
   // MUT:scroll-shell-allowlist — the wave's three shell hosts and the two
-  // pre-boot scroller elements they wrap are exempt; deleting an entry turns
-  // the corresponding assertion red in BOTH this test and the selftest twin.
-  it("exempts the scroll-shell wave's families, boundary-safe", () => {
+  // exact pre-boot scroller selectors they wrap are exempt; deleting an entry
+  // turns the corresponding assertion red in BOTH this test and the selftest
+  // twin. The pre-boot entries are EXACT selectors: a narrower chain naming
+  // the class (a descendant rule or the class alone) is a separate surface
+  // and stays reported — no family-width false exemption.
+  it("exempts the scroll-shell wave's families and the exact pre-boot selectors, boundary-safe", () => {
     expect(allowlistedSelector(".lagrange-docs-diagram-scroll[data-overlay='1'] > .lg-diagram-preview")).not.toBeNull();
     expect(allowlistedSelector(".lagrange-docs-live-scroll[data-overlay='1'] > .lg-live-stage")).not.toBeNull();
     expect(allowlistedSelector(".lagrange-docs-snippet-scroll > table")).not.toBeNull();
@@ -161,9 +164,23 @@ describe("allowlist", () => {
     // does not exist before boot, so their base rules can never name it).
     expect(allowlistedSelector(".lagrange-docs-body .lg-diagram-preview")).not.toBeNull();
     expect(allowlistedSelector(".lagrange-docs-body .lg-live-stage")).not.toBeNull();
+    expect(allowlistedSelector(".lg-diagram-preview")).toBeNull();
+    expect(allowlistedSelector(".lg-diagram-preview p")).toBeNull();
+    expect(allowlistedSelector(".lg-live-stage pre")).toBeNull();
     // Lookalike suffixes stay reported.
     expect(allowlistedSelector(".lagrange-docs-snippet-scroll-impersonator")).toBeNull();
     expect(allowlistedSelector(".lg-live-stage-impersonator")).toBeNull();
+    expect(allowlistedSelector(".lg-diagram-preview-impersonator")).toBeNull();
+    // The CSS lane reports those descendant / lookalike rules.
+    const unintended = cssScrollFindings(
+      ".lg-diagram-preview p { overflow: auto; } .lg-live-stage pre { overflow: auto; } .lg-diagram-preview-impersonator { overflow: auto; }",
+      "x.css",
+    );
+    expect(unintended.map((f) => f.target).sort()).toEqual([
+      ".lg-diagram-preview p",
+      ".lg-diagram-preview-impersonator",
+      ".lg-live-stage pre",
+    ]);
   });
 
   it("matches element class tokens only for the lagrange shell families", () => {
@@ -667,8 +684,8 @@ describe("the committed baseline", () => {
     expect(problem).toBeUndefined();
     const fingerprints = baseline!.entries.map(entryFingerprint);
     // The three surfaces the scroll-shell wave took over are NO LONGER
-    // baselined: the diagram preview and live stage rule selectors are
-    // absorbed by their pre-boot scroller family entries, the search snippet
+    // baselined: the diagram preview and live stage base rules are matched
+    // by their exact pre-boot scroller allowlist entries, the search snippet
     // table's overflow now lives under the shell host family. Deleting any of
     // those allowlist entries puts the finding back and reds the audit gate.
     expect(fingerprints).not.toContain("css | client | .lagrange-docs-search-hit-snippet table | overflow-x: auto");

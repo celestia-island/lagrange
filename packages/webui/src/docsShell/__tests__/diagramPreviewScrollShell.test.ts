@@ -2,12 +2,16 @@
 //
 // Diagram preview scroll shells: the preview (.lg-diagram-preview) keeps its
 // own overflow mechanics, the upgrade wraps it in a dedicated rail host and
-// attaches hikari's ONE overlay scrollbar on BOTH axes (a wide mermaid board
-// scrolls sideways, a tall one down). The base rule keeps the pre-boot native
-// scroller; [data-overlay] is what hides the native bars.
+// attaches hikari's ONE overlay scrollbar on BOTH axes — only the horizontal
+// axis is reachable today (no height cap: the preview grows with its content
+// and the engine keeps the vertical rail hidden); a wide mermaid board scrolls
+// sideways. The base rule keeps the pre-boot native scroller; [data-overlay]
+// is what hides the native bars.
 import { beforeEach, describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { createApp, h, nextTick, ref } from "vue";
+import { HkDirectionalSwap } from "@celestia-island/hikari";
 
 import { diagramPreviewScrollHandleCount, mountDiagramPreviewScrollShells } from "../scrollShells";
 
@@ -165,6 +169,70 @@ describe("mountDiagramPreviewScrollShells", () => {
     const wrapper = body.querySelector<HTMLElement>(".lagrange-docs-diagram-scroll")!;
     expect(railState(wrapper)).toEqual({ tracks: 2, horizontal: 1, vertical: 1, thumbs: 2 });
     expect(wrapper.querySelector<HTMLElement>(".lg-diagram-preview")!.tabIndex).toBe(0);
+  });
+});
+
+describe("mountDiagramPreviewScrollShells — real Vue ref timing", () => {
+  beforeEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  // The ref callback fires at the end of the pane's patch, while the pane
+  // still sits inside the swap's detached `.hk-dswap-item` (Vue mounts the
+  // item's children before inserting the item). This harness renders the
+  // same HkDirectionalSwap shape and lets the callback drive the production
+  // pass directly, with no docsMain boot pass involved — only the pass's own
+  // handling of the ref-time root can make it pass.
+  // MUT:diagram-preview-ref-defer — dropping the detached-root deferral
+  // leaves the preview unwrapped (the body-scope `closest` sees no body).
+  it("wraps a preview mounted from a ref callback before its swap item is inserted", async () => {
+    document.body.innerHTML =
+      '<div class="lagrange-docs-body"><div id="swap-host"></div></div>';
+    const host = document.getElementById("swap-host")!;
+    const key = ref("one");
+    let paneHtml =
+      '<div class="lg-diagram-preview" data-generation="one"><div class="lg-diagram-canvas"></div></div>';
+    const app = createApp({
+      setup() {
+        return () =>
+          h(HkDirectionalSwap, { swapKey: key.value }, {
+            default: () =>
+              h("div", {
+                class: "lagrange-docs-diagram-pane",
+                innerHTML: paneHtml,
+                ref: (el: unknown) => {
+                  if (el) mountDiagramPreviewScrollShells(el as HTMLElement);
+                },
+              }),
+          });
+      },
+    });
+    try {
+      app.mount(host);
+      await nextTick();
+      await Promise.resolve();
+      const first = host.querySelector<HTMLElement>('.lg-diagram-preview[data-generation="one"]');
+      expect(first, "the initial preview mounted").not.toBeNull();
+      expect(
+        first!.closest(".lagrange-docs-diagram-scroll"),
+        "the ref-time pass wraps the initial preview",
+      ).not.toBeNull();
+
+      paneHtml =
+        '<div class="lg-diagram-preview" data-generation="two"><div class="lg-diagram-canvas"></div></div>';
+      key.value = "two";
+      await nextTick();
+      await Promise.resolve();
+      const fresh = host.querySelector<HTMLElement>('.lg-diagram-preview[data-generation="two"]');
+      expect(fresh, "the fresh preview mounted").not.toBeNull();
+      const wrapper = fresh!.closest<HTMLElement>(".lagrange-docs-diagram-scroll");
+      expect(wrapper, "the ref-time pass wraps the fresh preview").not.toBeNull();
+      expect(wrapper!.getAttribute("data-overlay")).toBe("1");
+      expect(fresh!.tabIndex).toBe(0);
+      expect(wrapper!.querySelectorAll(".hk-scrollbar-track").length).toBe(2);
+    } finally {
+      app.unmount();
+    }
   });
 });
 

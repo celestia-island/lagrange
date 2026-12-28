@@ -8,6 +8,8 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { createApp, h, nextTick, ref } from "vue";
+import { HkDirectionalSwap } from "@celestia-island/hikari";
 
 import { codeScrollHandleCount, mountCodeScrollShells } from "../docsMain";
 
@@ -157,6 +159,65 @@ describe("mountCodeScrollShells", () => {
     expect(wrapper.querySelectorAll(".hk-scrollbar-track").length).toBe(1);
     expect(wrapper.querySelectorAll(".hk-scrollbar-thumb").length).toBe(1);
     expect(wrapper.querySelector("pre.hk-code-highlight-code")).toBeTruthy();
+  });
+});
+
+describe("mountCodeScrollShells — real Vue ref timing", () => {
+  beforeEach(() => {
+    document.body.innerHTML = "";
+  });
+  // The ref callback fires while the pane still sits inside the swap's
+  // detached `.hk-dswap-item` (Vue mounts children before inserting the
+  // item), so the production pass is called with a disconnected pane root.
+  // MUT:code-scroll-ref-defer — dropping the detached-root deferral leaves
+  // the fresh source code card unwrapped (the body-scope `closest` is null).
+  it("wraps a code card mounted from a ref callback before its swap item is inserted", async () => {
+    document.body.innerHTML =
+      '<div class="lagrange-docs-body"><div id="swap-host"></div></div>';
+    const host = document.getElementById("swap-host")!;
+    const key = ref("one");
+    let paneHtml = fencedCard().replace("<pre", '<pre data-generation="one"');
+    const app = createApp({
+      setup() {
+        return () =>
+          h(HkDirectionalSwap, { swapKey: key.value }, {
+            default: () =>
+              h("div", {
+                class: "lagrange-docs-diagram-pane",
+                innerHTML: paneHtml,
+                ref: (el: unknown) => {
+                  if (el) mountCodeScrollShells(el as HTMLElement);
+                },
+              }),
+          });
+      },
+    });
+    try {
+      app.mount(host);
+      await nextTick();
+      await Promise.resolve();
+      const first = host.querySelector<HTMLElement>('pre[data-generation="one"]');
+      expect(first, "the initial code card mounted").not.toBeNull();
+      const firstWrapper = first!.closest<HTMLElement>(".lagrange-docs-code-scroll");
+      expect(firstWrapper, "the ref-time pass wraps the initial code card").not.toBeNull();
+      expect(firstWrapper!.getAttribute("data-overlay")).toBe("1");
+      expect(first!.tabIndex).toBe(0);
+      expect(firstWrapper!.querySelectorAll(".hk-scrollbar-track[data-axis='horizontal']").length).toBe(1);
+
+      paneHtml = fencedCard().replace("<pre", '<pre data-generation="two"');
+      key.value = "two";
+      await nextTick();
+      await Promise.resolve();
+      const fresh = host.querySelector<HTMLElement>('pre[data-generation="two"]');
+      expect(fresh, "the fresh code card mounted").not.toBeNull();
+      const freshWrapper = fresh!.closest<HTMLElement>(".lagrange-docs-code-scroll");
+      expect(freshWrapper, "the ref-time pass wraps the fresh code card").not.toBeNull();
+      expect(freshWrapper!.getAttribute("data-overlay")).toBe("1");
+      expect(fresh!.tabIndex).toBe(0);
+      expect(freshWrapper!.querySelectorAll(".hk-scrollbar-track[data-axis='horizontal']").length).toBe(1);
+    } finally {
+      app.unmount();
+    }
   });
 });
 

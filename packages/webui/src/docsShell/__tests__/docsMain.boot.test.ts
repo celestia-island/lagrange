@@ -11,7 +11,8 @@
 // The self-execution guard skips auto-boot under vitest.
 import { describe, expect, it, vi } from "vitest";
 import { nextTick } from "vue";
-import { boot, diagramSubAppCount } from "../docsMain";
+import { boot, codeScrollHandleCount, diagramSubAppCount } from "../docsMain";
+import { diagramPreviewScrollHandleCount } from "../scrollShells";
 import type { DocsPageData } from "../types";
 import {
   HI_TSX_KEY,
@@ -184,9 +185,10 @@ describe("docsMain boot", () => {
     // …and the panes really came through the swap (the preview is mounted).
     const pane = document.querySelector(".lagrange-docs-diagram-pane");
     expect(pane).not.toBeNull();
-    // MUT:diagram-pane-identity — the pane carries which side it is, because
-    // hydration keeps only the server pane's INNER HTML (the `.lg-diagram-*`
-    // wrapper is gone), and the source body's zero margin keys off this.
+    // MUT:diagram-pane-identity — the pane carries which side it is: the
+    // source pane travels as the server pane's INNER HTML (`.lg-diagram-source`
+    // gone), while the preview keeps its `.lg-diagram-preview` wrapper, and
+    // the source body's zero margin keys off this attribute.
     expect(pane!.getAttribute("data-pane")).toBe("preview");
     expect(copyBtn!.getAttribute("aria-label")).toBe("Copy code");
     vi.unstubAllGlobals();
@@ -322,6 +324,90 @@ describe("docsMain boot — pane switching", () => {
       if (shadow) Object.defineProperty(proto, "offsetHeight", shadow);
       if (rectShadow) Object.defineProperty(proto, "getBoundingClientRect", rectShadow);
     }
+  });
+});
+
+describe("docsMain boot — diagram pane scroll shells across toggles", () => {
+  /** Click one of the two segmented radios by its visible label. */
+  const clickPane = (label: string): void => {
+    const radio = [...document.querySelectorAll<HTMLElement>('[role="radiogroup"] [role="radio"]')]
+      .find((el) => el.textContent === label);
+    expect(radio, `radio "${label}"`).toBeTruthy();
+    radio!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  };
+
+  // The pane ref callback fires while the fresh pane still sits inside the
+  // swap's detached `.hk-dswap-item` (Vue mounts the item's children before
+  // inserting the item), so at ref time the ancestor chain stops at the item
+  // and a synchronous reconcile's body-scope `closest` is null — it wraps
+  // nothing. The MUT anchor is that timing: running either shell reconcile
+  // synchronously in the ref callback (instead of after the render commits)
+  // leaves both fresh panes bare and turns this test red.
+  it("wraps the fresh source code card and the fresh preview after a Source→Preview round trip", { timeout: 20000 }, async () => {
+    fixture();
+    vi.stubGlobal("location", { assign: vi.fn(), replace: vi.fn() });
+    vi.stubGlobal("navigator", {
+      clipboard: { writeText: async () => {} },
+      language: "en",
+      languages: ["en"],
+      userAgent: "vitest",
+    });
+    await boot();
+
+    const initialPreview = document.querySelector<HTMLElement>(
+      ".lagrange-docs-diagram-pane[data-pane='preview'] .lg-diagram-preview",
+    );
+    expect(initialPreview, "the initial preview pane is on stage").not.toBeNull();
+    expect(
+      initialPreview!.closest(".lagrange-docs-diagram-scroll"),
+      "the boot pass wraps the initial preview",
+    ).not.toBeNull();
+
+    clickPane("Source");
+    await vi.waitFor(() => {
+      const pane = document.querySelector<HTMLElement>(".lagrange-docs-diagram-pane[data-pane='source']");
+      expect(pane, "the source pane is on stage").not.toBeNull();
+      const wrapper = pane!.querySelector<HTMLElement>(".lagrange-docs-code-scroll");
+      expect(wrapper, "the ref reconcile wraps the fresh source code card").not.toBeNull();
+      const pre = wrapper!.querySelector<HTMLElement>("pre.hk-code-highlight-code");
+      expect(pre).not.toBeNull();
+      expect(wrapper!.querySelector(":scope > pre")).toBe(pre);
+      expect(wrapper!.getAttribute("data-overlay")).toBe("1");
+      expect(pre!.tabIndex).toBe(0);
+      expect(wrapper!.querySelectorAll(".hk-scrollbar-track[data-axis='horizontal']").length).toBe(1);
+    });
+    expect(codeScrollHandleCount(), "boot's fenced card + the fresh source pane card").toBe(2);
+
+    // Let the leaving generation drop so the preview reconcile's prune sees a
+    // detached old preview and the registry settles to one live preview.
+    await vi.waitFor(() => {
+      expect(document.querySelectorAll(".lagrange-docs-diagram-pane").length).toBe(1);
+    });
+
+    clickPane("Preview");
+    await vi.waitFor(() => {
+      const pane = document.querySelector<HTMLElement>(".lagrange-docs-diagram-pane[data-pane='preview']");
+      expect(pane, "the fresh preview pane is on stage").not.toBeNull();
+      expect(
+        pane!.querySelector(".lagrange-docs-diagram-scroll"),
+        "the ref reconcile wraps the fresh preview",
+      ).not.toBeNull();
+    });
+    const freshPane = document.querySelector<HTMLElement>(".lagrange-docs-diagram-pane[data-pane='preview']")!;
+    const freshPreview = freshPane.querySelector<HTMLElement>(".lg-diagram-preview")!;
+    const wrapper = freshPreview.parentElement!;
+    expect(wrapper.classList.contains("lagrange-docs-diagram-scroll")).toBe(true);
+    expect(wrapper.querySelector(":scope > .lg-diagram-preview")).toBe(freshPreview);
+    expect(wrapper.getAttribute("data-overlay")).toBe("1");
+    expect(freshPreview.tabIndex).toBe(0);
+    expect(wrapper.querySelectorAll(".hk-scrollbar-track").length).toBe(2);
+    expect(wrapper.querySelectorAll(".hk-scrollbar-thumb").length).toBe(2);
+    expect(freshPreview, "the fresh preview is a new generation, not the boot node").not.toBe(initialPreview);
+    expect(
+      diagramPreviewScrollHandleCount(),
+      "the dead preview handle is pruned, the fresh one registered",
+    ).toBe(1);
+    vi.unstubAllGlobals();
   });
 });
 
