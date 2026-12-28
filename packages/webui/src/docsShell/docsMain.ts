@@ -58,6 +58,7 @@ import "@celestia-island/hikari/styles/theme-vars.css";
 // them a snapshot whose component no TSX example imports is unstyled.
 import "./live-styles.generated";
 import { DocsPage } from "./DocsPage";
+import { mountDiagramPreviewScrollShells, mountLiveStageScrollShells } from "./scrollShells";
 // The family soft-navigation context (hikari) — the docs shell holds only
 // the host halves (which nodes carry payload/markup); the interception
 // gate, the View-Transition commit ordering, and the fallback ladder are
@@ -153,7 +154,17 @@ function upgradeDiagramCard(
   // ref callback). Holding the live nodes instead does not work: the swap
   // recreates its host element per generation, and Vue wipes children it does
   // not own.
-  const previewHtml = preview.innerHTML;
+  //
+  // The PREVIEW pane travels WITH its server wrapper (outerHTML): that
+  // wrapper is the element the sheet gives the preview its box mechanics
+  // (`.lg-diagram-preview`: the flex row + `overflow: auto`) and the one the
+  // overlay scroll shell's rail host wraps (docsMain's per-render hook).
+  // Carrying only its innerHTML dropped the scroller from every hydrated
+  // card, so the shell had nothing to upgrade after the swap. The source
+  // pane keeps the inner-HTML travel: its `.lg-diagram-source` wrapper only
+  // carried pane margins, which the hydrated `[data-pane="source"]`
+  // selector now owns.
+  const previewHtml = preview.outerHTML;
   const sourceHtml = source.innerHTML;
   preview.style.display = "";
   source.style.display = "";
@@ -253,11 +264,12 @@ function upgradeDiagramCard(
                 const isPreview = pane.value === "preview";
                 return h("div", {
                   class: "lagrange-docs-diagram-pane",
-                  // The panes travel as their innerHTML, so the server-side
-                  // `.lg-diagram-source` / `.lg-diagram-preview` wrappers no
-                  // longer exist here. Styling needs to know WHICH pane this
-                  // is (the source body drops its card margin); the data
-                  // attribute is that signal.
+                  // Styling needs to know WHICH pane this is (the source body
+                  // drops its card margin, the preview wears its own box); the
+                  // data attribute is that signal. The source pane travels as
+                  // its innerHTML, so the server `.lg-diagram-source` wrapper
+                  // no longer exists here; the preview pane keeps
+                  // `.lg-diagram-preview` (outerHTML — see previewHtml).
                   "data-pane": isPreview ? "preview" : "source",
                   innerHTML: isPreview ? previewHtml : sourceHtml,
                   ref: (el: unknown) => {
@@ -268,14 +280,22 @@ function upgradeDiagramCard(
                       if (canvas && !canvas.querySelector(".lagrange-docs-mermaid")) {
                         mountPreview(canvas);
                       }
-                      return;
+                    } else {
+                      // The source pane re-renders from the server HTML on
+                      // every toggle: give its code card the overlay rail
+                      // again (the same reconcile also retires the previous
+                      // pane's dead handle — mountPreview is the precedent
+                      // for this per-render hook).
+                      mountCodeScrollShells(hostEl);
                     }
-                    // The source pane re-renders from the server HTML on
-                    // every toggle: give its code card the overlay rail
-                    // again (the same reconcile also retires the previous
-                    // pane's dead handle — mountPreview is the precedent
-                    // for this per-render hook).
-                    mountCodeScrollShells(hostEl);
+                    // BOTH panes reconcile the PREVIEW shell on every
+                    // generation: a fresh preview carries a new
+                    // `.lg-diagram-preview` (wrap + attach) and the previous
+                    // generation's handle is dead (detach + drop). Running it
+                    // on the source pane too is the earliest moment that dead
+                    // preview entry can be retired (otherwise it would wait
+                    // for the next return to preview).
+                    mountDiagramPreviewScrollShells(hostEl);
                   },
                 });
               },
@@ -899,10 +919,18 @@ async function pageSetup(): Promise<void> {
     mountMermaidBoxes,
     renderMathBoxes,
     mountTableScrollShells,
+    // The live stages are server markup that nothing re-creates (liveDemos
+    // mounts the example INTO the stage), so one boot pass owns their rails.
+    mountLiveStageScrollShells,
     // After the diagram cards: a hydrated source pane's code card is fresh
     // DOM, so the rail must attach to THAT markup (a pass before the
     // hydration would wrap markup the swap throws away).
     mountCodeScrollShells,
+    // The same rule for the preview pane's fresh `.lg-diagram-preview`; the
+    // cards that were never swapped (math) keep the server preview, which
+    // this boot pass wraps too. The preview's per-render reconcile in the
+    // card's ref callback keeps the toggles' fresh panes armed after this.
+    mountDiagramPreviewScrollShells,
   ]) {
     try {
       upgrade();

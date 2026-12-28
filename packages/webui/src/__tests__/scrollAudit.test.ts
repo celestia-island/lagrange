@@ -150,9 +150,28 @@ describe("allowlist", () => {
     expect(allowlistedSelector(".lagrange-docs-search-hit-snippet table")).toBeNull();
   });
 
+  // MUT:scroll-shell-allowlist — the wave's three shell hosts and the two
+  // pre-boot scroller elements they wrap are exempt; deleting an entry turns
+  // the corresponding assertion red in BOTH this test and the selftest twin.
+  it("exempts the scroll-shell wave's families, boundary-safe", () => {
+    expect(allowlistedSelector(".lagrange-docs-diagram-scroll[data-overlay='1'] > .lg-diagram-preview")).not.toBeNull();
+    expect(allowlistedSelector(".lagrange-docs-live-scroll[data-overlay='1'] > .lg-live-stage")).not.toBeNull();
+    expect(allowlistedSelector(".lagrange-docs-snippet-scroll > table")).not.toBeNull();
+    // The pre-boot native scrollers of the two SSR shells (the shell class
+    // does not exist before boot, so their base rules can never name it).
+    expect(allowlistedSelector(".lagrange-docs-body .lg-diagram-preview")).not.toBeNull();
+    expect(allowlistedSelector(".lagrange-docs-body .lg-live-stage")).not.toBeNull();
+    // Lookalike suffixes stay reported.
+    expect(allowlistedSelector(".lagrange-docs-snippet-scroll-impersonator")).toBeNull();
+    expect(allowlistedSelector(".lg-live-stage-impersonator")).toBeNull();
+  });
+
   it("matches element class tokens only for the lagrange shell families", () => {
     expect(allowlistedClass("lagrange-docs-code-scroll")).not.toBeNull();
     expect(allowlistedClass("lagrange-docs-table-scroll")).not.toBeNull();
+    expect(allowlistedClass("lagrange-docs-diagram-scroll")).not.toBeNull();
+    expect(allowlistedClass("lagrange-docs-live-scroll")).not.toBeNull();
+    expect(allowlistedClass("lagrange-docs-snippet-scroll")).not.toBeNull();
     expect(allowlistedClass("pane")).toBeNull();
     // Every exemption must say why it exists.
     expect(ALLOWLIST.every((e) => e.reason.length > 20)).toBe(true);
@@ -647,9 +666,17 @@ describe("the committed baseline", () => {
     const { baseline, problem } = readBaseline(BASELINE);
     expect(problem).toBeUndefined();
     const fingerprints = baseline!.entries.map(entryFingerprint);
-    expect(fingerprints).toContain("css | client | .lagrange-docs-search-hit-snippet table | overflow-x: auto");
-    expect(fingerprints).toContain("css | client | .lagrange-docs-body .lg-diagram-preview | overflow: auto");
-    expect(fingerprints).toContain("css | client | .lagrange-docs-body .lg-live-stage | overflow: auto");
+    // The three surfaces the scroll-shell wave took over are NO LONGER
+    // baselined: the diagram preview and live stage rule selectors are
+    // absorbed by their pre-boot scroller family entries, the search snippet
+    // table's overflow now lives under the shell host family. Deleting any of
+    // those allowlist entries puts the finding back and reds the audit gate.
+    expect(fingerprints).not.toContain("css | client | .lagrange-docs-search-hit-snippet table | overflow-x: auto");
+    expect(fingerprints).not.toContain("css | client | .lagrange-docs-body .lg-diagram-preview | overflow: auto");
+    expect(fingerprints).not.toContain("css | client | .lagrange-docs-body .lg-live-stage | overflow: auto");
+    expect(allowlistedSelector(".lagrange-docs-body .lg-diagram-preview")).not.toBeNull();
+    expect(allowlistedSelector(".lagrange-docs-body .lg-live-stage")).not.toBeNull();
+    expect(allowlistedSelector(".lagrange-docs-snippet-scroll > table")).not.toBeNull();
     expect(fingerprints).toContain("css | client | .lagrange-docs-body pre:not(.hk-code-highlight-code) | overflow: auto");
     expect(fingerprints).toContain("css | client | .hk-scroll-container[data-axis=horizontal]>.hk-scroll-container-viewport | overflow: auto hidden");
     expect(fingerprints).toContain("css | engine | .hk-code-highlight-code | overflow-x: auto");

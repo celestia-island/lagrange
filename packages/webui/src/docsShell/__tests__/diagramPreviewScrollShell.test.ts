@@ -1,0 +1,215 @@
+// @vitest-environment happy-dom — the upgrade walks the DOM and reads layout
+//
+// Diagram preview scroll shells: the preview (.lg-diagram-preview) keeps its
+// own overflow mechanics, the upgrade wraps it in a dedicated rail host and
+// attaches hikari's ONE overlay scrollbar on BOTH axes (a wide mermaid board
+// scrolls sideways, a tall one down). The base rule keeps the pre-boot native
+// scroller; [data-overlay] is what hides the native bars.
+import { beforeEach, describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
+import { diagramPreviewScrollHandleCount, mountDiagramPreviewScrollShells } from "../scrollShells";
+
+function bodyWith(html: string): HTMLElement {
+  document.body.innerHTML = `<div class="lagrange-docs-body">${html}</div>`;
+  return document.querySelector<HTMLElement>(".lagrange-docs-body")!;
+}
+
+/** The renderer's card shape (render.rs): the preview pane holding the canvas,
+ *  and the hidden source pane beside it. */
+function diagramCard(): string {
+  return '<div class="lg-diagram" data-diagram-kind="mermaid">'
+    + '<div class="lg-diagram-preview" data-pane="preview">'
+    + '<div class="lg-diagram-canvas"></div></div>'
+    + '<div class="lg-diagram-source" data-pane="source" style="display:none"></div>'
+    + "</div>";
+}
+
+/** The rail set a both-axes attach mounts: the vertical track carries no
+ *  data-axis, the horizontal one names its axis (the engine's vocabulary). */
+function railState(host: HTMLElement): { tracks: number; horizontal: number; vertical: number; thumbs: number } {
+  return {
+    tracks: host.querySelectorAll(".hk-scrollbar-track").length,
+    horizontal: host.querySelectorAll(".hk-scrollbar-track[data-axis='horizontal']").length,
+    vertical: host.querySelectorAll(".hk-scrollbar-track:not([data-axis])").length,
+    thumbs: host.querySelectorAll(".hk-scrollbar-thumb").length,
+  };
+}
+
+/** Sheet source with comments removed, so a documented example can never
+ *  satisfy a pin (diagramCardLayout.test.ts's strip). */
+function stripComments(css: string): string {
+  return css
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/(^|[^:])\/\/[^\n]*/g, "$1");
+}
+
+/** The declaration body of the first rule whose selector is EXACTLY
+ *  `selector` — depth tracked by brace count. */
+function ruleBody(css: string, selector: string): string | null {
+  let idx = css.indexOf(selector);
+  while (idx >= 0) {
+    const before = idx === 0 ? "" : css[idx - 1];
+    let open = idx + selector.length;
+    while (open < css.length && /\s/.test(css[open]!)) open += 1;
+    if ((before === "" || /[\s{};,>]/.test(before)) && css[open] === "{") {
+      let depth = 0;
+      for (let i = open; i < css.length; i += 1) {
+        if (css[i] === "{") depth += 1;
+        else if (css[i] === "}") {
+          depth -= 1;
+          if (depth === 0) return css.slice(open + 1, i);
+        }
+      }
+      return null;
+    }
+    idx = css.indexOf(selector, idx + 1);
+  }
+  return null;
+}
+
+describe("mountDiagramPreviewScrollShells", () => {
+  beforeEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  // MUT:diagram-preview-shell — skipping the wrap, the flag, the tabIndex or
+  // either axis of the attach turns one of these assertions red.
+  it("wraps every body preview in a rail host and attaches rails on BOTH axes (idempotent)", () => {
+    const body = bodyWith(diagramCard() + diagramCard());
+
+    mountDiagramPreviewScrollShells(document);
+    mountDiagramPreviewScrollShells(document);
+    mountDiagramPreviewScrollShells(document);
+
+    const wrappers = body.querySelectorAll<HTMLElement>(".lagrange-docs-diagram-scroll");
+    expect(wrappers.length).toBe(2);
+    for (const wrapper of wrappers) {
+      expect(wrapper.getAttribute("data-overlay")).toBe("1");
+      const preview = wrapper.querySelector<HTMLElement>(".lg-diagram-preview")!;
+      expect(preview).toBeTruthy();
+      // The host wraps the viewport ITSELF (useOverlayScrollbar's exact-wrap
+      // contract — the card also holds the header and the source pane, whose
+      // boxes would skew the rails' insets).
+      expect(wrapper.querySelector(":scope > .lg-diagram-preview")).toBe(preview);
+      // Keyboard-reachable scrolling, matching the code/table viewports.
+      expect(preview.tabIndex).toBe(0);
+      expect(railState(wrapper)).toEqual({ tracks: 2, horizontal: 1, vertical: 1, thumbs: 2 });
+    }
+  });
+
+  // MUT:diagram-preview-body-scope — dropping the body-scope check wraps a
+  // preview that belongs to no docs body.
+  it("leaves previews outside the docs body alone", () => {
+    document.body.innerHTML =
+      '<div class="other-surface"><div class="lg-diagram-preview"><div class="lg-diagram-canvas"></div></div></div>';
+    mountDiagramPreviewScrollShells(document);
+    expect(document.querySelector(".lagrange-docs-diagram-scroll")).toBeNull();
+  });
+
+  // MUT:diagram-preview-reconcile — skipping the detach loop, the splice, or
+  // the detach call each turns exactly one of these red.
+  it("prunes the dead pane's registry entry and re-arms the fresh pane across a pane re-render", () => {
+    const body = bodyWith(diagramCard());
+    mountDiagramPreviewScrollShells(document);
+    expect(diagramPreviewScrollHandleCount(), "one live handle after the first pass").toBe(1);
+
+    const firstWrapper = body.querySelector<HTMLElement>(".lagrange-docs-diagram-scroll")!;
+    // The rail node itself, kept by reference: after the swap the wrapper is
+    // DISCONNECTED, so a document-level track count cannot see its removal —
+    // only this reference can (the codeScrollShell pin).
+    const firstTrack = firstWrapper.querySelector(".hk-scrollbar-track")!;
+    expect(firstTrack).toBeTruthy();
+
+    // The pane swap re-renders the pane from the server HTML: the old wrapper
+    // leaves the DOM with the pane's nodes, a fresh unwrapped preview arrives
+    // in a new pane host (docsMain's preview markup keeps the wrapper).
+    const fresh = document.createElement("div");
+    fresh.className = "lagrange-docs-diagram-pane";
+    fresh.setAttribute("data-pane", "preview");
+    fresh.innerHTML =
+      '<div class="lg-diagram-preview" data-pane="preview"><div class="lg-diagram-canvas"></div></div>';
+    firstWrapper.replaceWith(fresh);
+    expect(fresh.isConnected, "the fresh pane host is on the page").toBe(true);
+    expect(firstWrapper.isConnected, "the old generation left the page").toBe(false);
+
+    // The preview pane's ref callback drives the same entry point with the
+    // fresh pane host as its root.
+    mountDiagramPreviewScrollShells(fresh);
+
+    expect(firstWrapper.querySelectorAll(".hk-scrollbar-track").length).toBe(0);
+    expect(diagramPreviewScrollHandleCount(), "dead entry pruned, fresh entry registered").toBe(1);
+
+    const wrapper = document.querySelector<HTMLElement>(".lagrange-docs-diagram-scroll")!;
+    expect(wrapper).not.toBe(firstWrapper);
+    expect(wrapper.getAttribute("data-overlay")).toBe("1");
+    expect(wrapper.querySelector<HTMLElement>(".lg-diagram-preview")!.tabIndex).toBe(0);
+    expect(railState(wrapper)).toEqual({ tracks: 2, horizontal: 1, vertical: 1, thumbs: 2 });
+    expect(document.querySelectorAll(".hk-scrollbar-track").length).toBe(2);
+  });
+
+  // MUT:diagram-preview-half-upgrade — nesting a second host instead of
+  // re-arming the surviving one reads two wrappers (or stacked rails).
+  it("re-arms a half-upgraded preview: a wrapped preview with no registered handle gets its rails back, never two hosts", () => {
+    const body = bodyWith(
+      '<div class="lg-diagram"><div class="lagrange-docs-diagram-scroll" data-overlay="1">'
+      + '<div class="hk-scrollbar-track" data-axis="horizontal"><div class="hk-scrollbar-thumb"></div></div>'
+      + '<div class="lg-diagram-preview"><div class="lg-diagram-canvas"></div></div>'
+      + "</div></div>",
+    );
+
+    mountDiagramPreviewScrollShells(document);
+
+    expect(body.querySelectorAll(".lagrange-docs-diagram-scroll").length).toBe(1);
+    const wrapper = body.querySelector<HTMLElement>(".lagrange-docs-diagram-scroll")!;
+    expect(railState(wrapper)).toEqual({ tracks: 2, horizontal: 1, vertical: 1, thumbs: 2 });
+    expect(wrapper.querySelector<HTMLElement>(".lg-diagram-preview")!.tabIndex).toBe(0);
+  });
+});
+
+describe("diagram preview shell styles (source pin)", () => {
+  // MUT:diagram-preview-css-hide — dropping the [data-overlay] hide re-exposes
+  // the native bars; dropping the base overflow rules out the no-JS scroller.
+  const sheet = stripComments(readFileSync(resolve(process.cwd(), "src/docsShell/docsContent.scss"), "utf8"));
+
+  it("keeps the pre-boot native scroller and hides it only under [data-overlay]", () => {
+    const base = ruleBody(sheet, ".lg-diagram-preview");
+    expect(base, "the preview's own rule must exist").not.toBeNull();
+    expect(base!).toMatch(/overflow:\s*auto/);
+
+    const shell = ruleBody(sheet, ".lagrange-docs-diagram-scroll");
+    expect(shell, "the shell host rule must exist").not.toBeNull();
+    expect(shell!).toMatch(/&\[data-overlay="1"\] > \.lg-diagram-preview/);
+    expect(shell!).toMatch(/scrollbar-width:\s*none/);
+    expect(shell!).toMatch(/&::-webkit-scrollbar\s*\{\s*display:\s*none/);
+    expect(shell!).toMatch(/&:focus-visible/);
+  });
+});
+
+describe("diagram preview shell wiring (source shape)", () => {
+  // The array's shape is only visible in the module source (the
+  // codeScrollShell upgrade-list pin).
+  const main = readFileSync(resolve(process.cwd(), "src/docsShell/docsMain.ts"), "utf8");
+
+  // MUT: moving mountDiagramPreviewScrollShells above mountMermaidBoxes wraps
+  // markup the swap throws away and turns this red.
+  it("mounts the preview shells after the diagram hydration entry", () => {
+    const listStart = main.indexOf("for (const upgrade of [");
+    expect(listStart, "the upgrade list exists").toBeGreaterThan(-1);
+    const list = main.slice(listStart, main.indexOf("]) {", listStart));
+    const mermaid = list.indexOf("mountMermaidBoxes");
+    const shells = list.indexOf("mountDiagramPreviewScrollShells");
+    expect(mermaid, "diagram hydration is in the list").toBeGreaterThan(-1);
+    expect(shells, "the preview scroll shells are in the list").toBeGreaterThan(-1);
+    expect(shells).toBeGreaterThan(mermaid);
+  });
+
+  // MUT:diagram-preview-render-hook — dropping the reconcile call (or the
+  // outerHTML travel that keeps the scroller in the hydrated pane) leaves a
+  // toggle's fresh preview unwrapped.
+  it("reconciles the preview shell from the pane's per-render ref callback", () => {
+    expect(main).toContain("mountDiagramPreviewScrollShells(hostEl)");
+    expect(main).toContain("const previewHtml = preview.outerHTML;");
+  });
+});

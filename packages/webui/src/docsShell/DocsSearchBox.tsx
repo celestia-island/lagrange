@@ -53,6 +53,7 @@ import { Search } from "lucide-vue-next";
 import type { DocsSiteMeta } from "./types";
 import { DocsSearch, tokenizeQuery, type Hit } from "./search";
 import { buildSnippetView } from "./snippet";
+import { mountSearchSnippetScrollShells } from "./scrollShells";
 
 export const DocsSearchBox = defineComponent({
   name: "LagrangeDocsSearchBox",
@@ -207,7 +208,19 @@ export const DocsSearchBox = defineComponent({
           </div>
         )}
         {open.value && (hits.value || failed.value) && (
-          <div class="lagrange-docs-search-results" role="listbox">
+          <div
+            class="lagrange-docs-search-results"
+            role="listbox"
+            // The snippet scroll reconcile (scrollShells.ts): every search
+            // re-render replaces the hits' innerHTML, so each fresh markdown
+            // table in a snippet gets its overlay rail host here and the
+            // previous generation's dead handles are retired. A fresh
+            // function per render re-runs the callback after Vue has patched
+            // the subtree — the tables exist by then.
+            ref={(el) => {
+              if (el instanceof HTMLElement) mountSearchSnippetScrollShells(el);
+            }}
+          >
             {failed.value && (
               <div class="lagrange-docs-search-error" role="status">
                 {t("lagrange::docs.searchFailed", "Search is unavailable right now")}

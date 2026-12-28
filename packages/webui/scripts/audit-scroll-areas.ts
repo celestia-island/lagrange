@@ -150,6 +150,36 @@ export const ALLOWLIST: AllowEntry[] = [
   },
   {
     mode: "family",
+    value: ".lagrange-docs-diagram-scroll",
+    reason:
+      "runtime upgrade shell: mountDiagramPreviewScrollShells wraps every body diagram preview (.lg-diagram-preview) in this rail host and attaches the family overlay scrollbar on both axes ([data-overlay]); no-JS keeps the preview's native bars (docsContent.scss, diagramPreviewScrollShell.test.ts)",
+  },
+  {
+    mode: "family",
+    value: ".lagrange-docs-live-scroll",
+    reason:
+      "runtime upgrade shell: mountLiveStageScrollShells wraps every body live stage (.lg-live-stage) in this rail host and attaches the family overlay scrollbar on both axes ([data-overlay]); the SSR stage node is never rebuilt, so one boot pass owns it, and no-JS keeps the stage's native bars (docsContent.scss, liveStageScrollShell.test.ts)",
+  },
+  {
+    mode: "family",
+    value: ".lagrange-docs-snippet-scroll",
+    reason:
+      "runtime upgrade shell: the search reconcile wraps every markdown table inside a search hit snippet in this rail host and attaches the family overlay scrollbar; the table's overflow-x lives under this host because the search surface is client-rendered only (docsShell.scss, searchSnippetScrollShell.test.ts)",
+  },
+  {
+    mode: "family",
+    value: ".lg-diagram-preview",
+    reason:
+      "the pre-boot native scroller of the diagram preview shell: the renderer emits this class (render.rs) and only the boot pass wraps it in .lagrange-docs-diagram-scroll[data-overlay] — the shell class does not exist before the script runs, so the rule carrying the preview's overflow can never name it. The no-JS page keeps that native scroller (progressive-enhancement shape, pinned by docsContent.scss + diagramPreviewScrollShell.test.ts + diagramCardLayout.test.ts). Same shape as the code shell's .hk-code-highlight-code baseline entry, except this sheet is ours — allowlisted here instead of baselined.",
+  },
+  {
+    mode: "family",
+    value: ".lg-live-stage",
+    reason:
+      "the pre-boot native scroller of the live stage shell: the renderer emits this class (render.rs) and only the boot pass wraps it in .lagrange-docs-live-scroll[data-overlay]. A no-JS page must still scroll the build-rendered example inside the stage's 70vh box (the card clips it), so the base overflow rule stays and this family entry documents it (docsContent.scss, liveStageScrollShell.test.ts + liveCardStyles.test.ts)",
+  },
+  {
+    mode: "family",
     value: ".xterm",
     reason:
       "a THIRD-PARTY sheet: hikari's HkTerminal (packages/vue/src/components/HkTerminal.tsx:16) imports @xterm/xterm/css/xterm.css statically, so every bundle that renders the terminal demo carries `.xterm .xterm-viewport { overflow-y: scroll }` (xterm drives that viewport itself — its own chrome, its own scroll position, no overlay hook). Not a host surface this audit can upgrade and not ours to restyle: the host owns the terminal's OUTER box (`.hk-terminal` is `overflow: hidden` and paints no bar of its own), the inner viewport is xterm's. Pinned by the selftest + vitest twins (MUT:allow-xterm) — if xterm ever ships a managed bar this entry is what --tighten drops.",
@@ -969,6 +999,42 @@ export function selftest(log: (line: string) => void, warn: (line: string) => vo
   ok("selftest: search-panel-nested exempt", !allow.some((f) => f.target.startsWith(".lagrange-docs-search-panel")));
   ok("selftest: lookalike suffix still reported", allow.some((f) => f.target === ".lagrange-docs-table-scroll-impersonator"));
   ok("selftest: bare selector reported", allow.some((f) => f.target === ".bare"));
+
+  // 3b. The scroll-shell wave's three families (diagram preview / live
+  //     stage / search snippet) and the two pre-boot scroller families: the
+  //     boot shells wrap those elements, so a rule whose selector names them
+  //     is the documented shape. Deleting any entry reds the first check; a
+  //     lookalike suffix must stay reported (the family match is a class
+  //     token, not a substring).
+  const shells = cssScrollFindings(
+    [
+      ".lagrange-docs-diagram-scroll[data-overlay='1'] > .lg-diagram-preview { overflow: auto; }",
+      ".lagrange-docs-live-scroll[data-overlay='1'] > .lg-live-stage { overflow: auto; }",
+      ".lagrange-docs-snippet-scroll > table { overflow-x: auto; }",
+      ".lagrange-docs-body .lg-diagram-preview { overflow: auto; }",
+      ".lagrange-docs-body .lg-live-stage { overflow: auto; }",
+      ".lagrange-docs-snippet-scroll-impersonator { overflow-x: auto; }",
+      ".lg-live-stage-impersonator { overflow: auto; }",
+    ].join("\n"),
+    "shells.css",
+  );
+  const exemptTargets = [
+    ".lagrange-docs-diagram-scroll[data-overlay='1'] > .lg-diagram-preview",
+    ".lagrange-docs-live-scroll[data-overlay='1'] > .lg-live-stage",
+    ".lagrange-docs-snippet-scroll > table",
+    ".lagrange-docs-body .lg-diagram-preview",
+    ".lagrange-docs-body .lg-live-stage",
+  ];
+  ok(
+    "selftest: scroll-shell families exempt (the shell host AND the pre-boot scroller)",
+    !shells.some((f) => exemptTargets.includes(f.target)),
+  );
+  ok(
+    "selftest: scroll-shell lookalike suffixes still reported (exactly the two)",
+    shells.length === 2 &&
+      shells.some((f) => f.target === ".lagrange-docs-snippet-scroll-impersonator") &&
+      shells.some((f) => f.target === ".lg-live-stage-impersonator"),
+  );
 
   // 4. at-rule nesting and two-value overflow.
   const nested = "@media (max-width: 600px) { .m { overflow: hidden auto; } }\n.m2 { overflow: auto hidden; }\n.m3 { overflow: hidden clip; }";
