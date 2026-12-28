@@ -162,6 +162,8 @@ describe("allowlist", () => {
     expect(allowlistedSelector(".lagrange-docs-snippet-scroll > table")).not.toBeNull();
     // The pre-boot native scrollers of the two SSR shells (the shell class
     // does not exist before boot, so their base rules can never name it).
+    // MUT:preboot-exact-selector — relaxing the === match to startsWith reds
+    // the body-prefixed negatives right below (mut-delta.md Delta 2, D2-2).
     expect(allowlistedSelector(".lagrange-docs-body .lg-diagram-preview")).not.toBeNull();
     expect(allowlistedSelector(".lagrange-docs-body .lg-live-stage")).not.toBeNull();
     expect(allowlistedSelector(".lg-diagram-preview")).toBeNull();
@@ -701,6 +703,8 @@ describe("the committed baseline", () => {
     // by their exact pre-boot scroller allowlist entries, the search snippet
     // table's overflow now lives under the shell host family. Deleting any of
     // those allowlist entries puts the finding back and reds the audit gate.
+    // MUT:allowlist-putback — re-adding a retired baseline entry reds the
+    // not.toContain pins below (mut.md M-j2).
     expect(fingerprints).not.toContain("css | client | .lagrange-docs-search-hit-snippet table | overflow-x: auto");
     expect(fingerprints).not.toContain("css | client | .lagrange-docs-body .lg-diagram-preview | overflow: auto");
     expect(fingerprints).not.toContain("css | client | .lagrange-docs-body .lg-live-stage | overflow: auto");

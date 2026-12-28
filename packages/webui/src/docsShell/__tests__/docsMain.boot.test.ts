@@ -342,12 +342,14 @@ describe("docsMain boot — diagram pane scroll shells across toggles", () => {
   // per toggle (a detached mount call, then a connected patch call in the
   // same flush), so the old synchronous reconcile already wrapped on the
   // second call — deleting either deferral guard leaves this test green
-  // (measured). The real pins on the mechanism are the standalone
+  // (measured; comment-gate-ok: measured non-discriminator, the real pins are the standalone harnesses and the detached-root probes below). The real pins on the mechanism are the standalone
   // HkDirectionalSwap harnesses in diagramPreviewScrollShell.test.ts
   // ("mountDiagramPreviewScrollShells — real Vue ref timing") and
   // codeScrollShell.test.ts ("mountCodeScrollShells — real Vue ref timing"),
   // whose red half is the first (detached, single-call) initial mount, and the
   // never-connected-root probes in both files (one bounded retry, then drop).
+  // MUT:retry-isconnected-drop — deleting the re-check reds those probes
+  // (mut-delta.md Delta 2, D2-1).
   it("wraps the fresh source code card and the fresh preview after a Source→Preview round trip", { timeout: 20000 }, async () => {
     fixture();
     vi.stubGlobal("location", { assign: vi.fn(), replace: vi.fn() });

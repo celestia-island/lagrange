@@ -42,7 +42,8 @@ function railState(host: HTMLElement): { tracks: number; horizontal: number; ver
 }
 
 /** Sheet source with comments removed, so a documented example can never
- *  satisfy a pin (diagramCardLayout.test.ts's strip). */
+ *  satisfy a pin (diagramCardLayout.test.ts's strip).
+ *  comment-gate-ok: helper contract, exercised by every styles-source pin below */
 function stripComments(css: string): string {
   return css
     .replace(/\/\*[\s\S]*?\*\//g, "")
@@ -246,6 +247,8 @@ describe("mountDiagramPreviewScrollShells — never-connected root", () => {
   // livelock that starves the event loop (vitest cannot even time out). This
   // probe bounds the drain itself, so the deleting-the-recheck mutation fails
   // deterministically (rounds > 1) instead of hanging the runner.
+  // MUT:retry-isconnected-drop — deleting the re-check exceeds the one-round
+  // bound below (mut-delta.md Delta 2, D2-1).
   it("drops a detached root that never connects after one retry (no livelock, no scan, no handle)", async () => {
     const detached = document.createElement("div");
     detached.innerHTML =

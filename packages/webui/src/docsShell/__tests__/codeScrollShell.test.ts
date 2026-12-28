@@ -231,6 +231,8 @@ describe("mountCodeScrollShells — never-connected root", () => {
   // the bounded manual drain turns that mutation into a deterministic red
   // assertion instead of a starved event loop (vitest's own timeout cannot
   // fire while the microtask queue never drains).
+  // MUT:retry-isconnected-drop — deleting the re-check reds the bounded
+  // drain below (rounds 5 instead of 1; mut-delta.md Delta 2, D2-1).
   it("drops a detached root that never connects after one retry (no livelock, no scan, no handle)", async () => {
     const detached = document.createElement("div");
     detached.innerHTML = fencedCard();
