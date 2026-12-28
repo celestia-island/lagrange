@@ -169,10 +169,14 @@ body {
   > :last-child { margin-bottom: 0; }
 
   // Rendered markdown tables inside the window: never widen the hit card.
+  // The horizontal scroller itself is the SHELL's rule below
+  // (`.lagrange-docs-snippet-scroll > table`): the search surface is
+  // client-rendered only, so the rail host and the table's `overflow-x`
+  // arrive together from the reconcile — a table outside a host has
+  // nothing to scroll.
   table {
     display: block;
     max-width: 100%;
-    overflow-x: auto;
     font-size: 0.72rem;
   }
 
@@ -226,6 +230,43 @@ body {
 
   &.has-fade-above { --fade-top: 14%; }
   &.has-fade-below { --fade-bottom: 14%; }
+}
+
+// ── search snippet table scroll shell (the search reconcile wraps each table) ──
+// A snippet is a markdown window INSIDE a hit card, and a table it renders
+// is a HORIZONTAL scroller of its own — the modal body's family rail cannot
+// reach it (that sheet's one-scroller rule is for the RESULTS list, pinned by
+// docsSearchBox.test.tsx; an inner table was never covered). The reconcile in
+// scrollShells.ts
+// wraps every such table in this rail host (useOverlayScrollbar's host
+// contract: a box wrapping EXACTLY the viewport) and attaches hikari's ONE
+// overlay scrollbar. The table's `overflow-x` lives HERE, under the host:
+// the search surface is client-rendered only (DocsSearchBox paints after its
+// mounted gate), so the wrapper and the overflow arrive in the same render —
+// there is no pre-script state to keep native (unlike the two SSR shells,
+// whose base rules keep `overflow` for the no-JS page).
+.lagrange-docs-snippet-scroll {
+  position: relative;
+  min-width: 0;
+
+  > table {
+    overflow-x: auto;
+  }
+
+  &[data-overlay="1"] > table {
+    scrollbar-width: none;
+
+    &::-webkit-scrollbar {
+      display: none;
+    }
+
+    // 滚动区键盘可达（reconcile 里 table.tabIndex = 0）；焦点环内描，外描
+    // 会被 hit 卡的裁剪吞掉。
+    &:focus-visible {
+      outline: 2px solid rgb(var(--color-primary) / 45%);
+      outline-offset: -2px;
+    }
+  }
 }
 
 // A COMPACTED excerpt: one bounded line per match, `…context[match]context…`

@@ -165,11 +165,13 @@ describe("diagram embedded content spacing", () => {
     }
   });
 
-  /// Hydration moves each pane's INNER HTML into `.lagrange-docs-diagram-pane`,
-  /// so the server wrapper `.lg-diagram-source` is gone by the time a reader
-  /// sees the card — the margin rule above stops matching. Measured live
-  /// 2026-11-28: the source body kept `margin: 16px 0px`. This pins the
-  /// hydrated selector, and the boot test pins the data attribute it needs.
+  /// Hydration moves the SOURCE pane's INNER HTML into
+  /// `.lagrange-docs-diagram-pane` (the preview pane keeps its
+  /// `.lg-diagram-preview` wrapper — outerHTML travel), so the server wrapper
+  /// `.lg-diagram-source` is gone by the time a reader sees the card — the
+  /// margin rule above stops matching. Measured live 2026-11-28: the source
+  /// body kept `margin: 16px 0px`. This pins the hydrated selector, and the
+  /// boot test pins the data attribute it needs.
   ///
   /// MUT:diagram-pane-identity — dropping either half re-introduces the gap.
   it("zeroes the source card margin in the HYDRATED pane too", () => {

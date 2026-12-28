@@ -278,6 +278,39 @@
     }
   }
 
+  // ── diagram preview scroll shell (boot upgrade wraps .lg-diagram-preview) ──
+  // The preview keeps its own box mechanics (the rule above: the flex row and
+  // `overflow: auto`); this host only carries the family overlay rails
+  // (useOverlayScrollbar's host contract: a box wrapping EXACTLY the viewport
+  // — the card also holds the header and the source pane, whose boxes would
+  // skew the rails' insets). The boot pass or the per-toggle reconcile adds
+  // the host together with `[data-overlay]`, and ONLY that state hides the
+  // native chrome: no JS → no host → the preview keeps its native bars (the
+  // table/code shells' progressive-enhancement shape; `_scrollbar.scss` ships
+  // in the bundle via @celestia-island/hikari/styles). Both axes attach, but
+  // only the horizontal one is reachable today: the preview has no height /
+  // max-height, so it grows with its content and the engine keeps the
+  // vertical rail hidden (scrollHeight == clientHeight). A wide mermaid board
+  // scrolls sideways.
+  .lagrange-docs-diagram-scroll {
+    position: relative;
+
+    &[data-overlay="1"] > .lg-diagram-preview {
+      scrollbar-width: none;
+
+      &::-webkit-scrollbar {
+        display: none;
+      }
+
+      // 与表格视口 / code 壳一致：滚动区键盘可达（升级里 tabIndex = 0）；
+      // 焦点环内描——外描会被卡片圆角与宿主的 [data-overlay] 裁剪吞掉。
+      &:focus-visible {
+        outline: 2px solid rgb(var(--color-primary) / 45%);
+        outline-offset: -2px;
+      }
+    }
+  }
+
   .lg-diagram-error {
     width: 100%;
     margin: 0 0 0.75rem;
@@ -305,10 +338,11 @@
     }
   }
 
-  // The hydrated pane is the server pane's INNER HTML, so `.lg-diagram-source`
-  // no longer wraps it (docsMain.ts carries the identity as data-pane). Both
-  // selectors must exist: the first is the no-JS baseline, this one is what
-  // the reader actually sees after hydration.
+  // The hydrated SOURCE pane is the server pane's INNER HTML, so
+  // `.lg-diagram-source` no longer wraps it (the preview pane keeps its
+  // `.lg-diagram-preview` wrapper — docsMain.ts carries the identity as
+  // data-pane). Both selectors must exist: the first is the no-JS baseline,
+  // this one is what the reader actually sees after hydration.
   .lagrange-docs-diagram-pane[data-pane="source"] .hk-code-highlight {
     margin: 0;
   }
@@ -398,6 +432,36 @@
     // the page open. The author who needs more sets a height in the demo.
     max-height: 70vh;
     overflow: auto;
+  }
+
+  // ── live stage scroll shell (boot upgrade wraps .lg-live-stage) ──
+  // The stage keeps its own overflow mechanics (the rule above: the 70vh box
+  // scrolling both axes); this host only carries the family overlay rails
+  // (useOverlayScrollbar's host contract: a box wrapping EXACTLY the viewport
+  // — the preview pane may hold TWO stages, one of them hidden, and the
+  // source pane is a sibling, so the pane itself cannot be the host). The
+  // stage node is server markup that nothing re-creates (liveDemos mounts the
+  // example INTO the stage and the switches only move inline `display`), so
+  // ONE boot wrap owns it. Same progressive-enhancement contract as the
+  // diagram preview: only `[data-overlay="1"]` hides the native bar, so a
+  // no-JS page keeps the stage's native scrollbars.
+  .lagrange-docs-live-scroll {
+    position: relative;
+
+    &[data-overlay="1"] > .lg-live-stage {
+      scrollbar-width: none;
+
+      &::-webkit-scrollbar {
+        display: none;
+      }
+
+      // 滚动区键盘可达（升级里 tabIndex = 0）；焦点环内描，外描会被舞台的
+      // 宿主裁剪吞掉。
+      &:focus-visible {
+        outline: 2px solid rgb(var(--color-primary) / 45%);
+        outline-offset: -2px;
+      }
+    }
   }
 
   // No-JS / failed-example notices. Plain text, muted — never a red error

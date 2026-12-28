@@ -1,0 +1,250 @@
+// The docs shell's overlay scroll shells for this wave — the three scroll
+// surfaces the build-time scroll audit used to track as accepted bare
+// natives in its ratchet baseline; this wave gives them the family rail
+// (scripts/scroll-audit-baseline.json no longer carries the entries):
+//
+//   - `.lg-diagram-preview` — the diagram card's preview (mermaid board /
+//     KaTeX canvas): the shell attaches both axes, but only the horizontal
+//     one is reachable today — the preview has no height / max-height, so
+//     it grows with its content and the engine hides the vertical rail
+//     whenever scrollHeight == clientHeight (a wide board scrolls sideways);
+//   - `.lg-live-stage` — the live example stage (max-height: 70vh, both
+//     axes): the SSR stage node is never rebuilt (liveDemos.ts mounts the
+//     demo app INTO it through `app.mount(stage)`, so only its children
+//     change), so the shell wraps it once at boot;
+//   - `.lagrange-docs-search-hit-snippet table` — a markdown table rendered
+//     inside a search hit snippet: horizontal only, and NOT a second window
+//     scroller (the modal body already carries the family's overlay rail;
+//     the snippet table is an inner horizontal scroller).
+//
+// All three reuse the wrapper shell pattern established by
+// mountCodeScrollShells (docsMain.ts) — the inner-viewport + hk-edge-glow
+// mountTableScrollShells is the other earlier shape and shares only the
+// engine contract:
+//
+//   - the ORIGINAL element keeps its overflow mechanics — a shell only
+//     wraps it in a dedicated rail host (useOverlayScrollbar's host
+//     contract: a box wrapping EXACTLY the viewport — the rails read their
+//     insets from it) and attaches hikari's ONE overlay scrollbar
+//     (`attachOverlayScrollbars`);
+//   - the native bar is hidden only under `[data-overlay="1"]`, which only
+//     this upgrade sets — a no-JS page keeps its native scroller (the
+//     progressive-enhancement contract; styles in docsContent.scss for the
+//     two SSR surfaces and docsShell.scss for the search snippet);
+//   - the viewport is keyboard-reachable (`tabIndex = 0`) with an inset
+//     focus ring (an outer ring would be clipped by the enclosing card /
+//     the host's own overflow);
+//   - these passes run OUTSIDE a component instance (the boot pass at module
+//     scope, the render hooks in ref callbacks at patch time), so
+//     `useScrollScope()` returns null and `attachOverlayScrollbars`
+//     registers no scope member; no `scopeRole` is passed because there is
+//     no scope entry to give a role to.
+//
+// RECONCILE SEMANTICS — read off the three render paths, not guessed:
+//
+//   - the diagram card's panes re-render from the server HTML on every
+//     toggle (the swap writes `innerHTML` strings into a fresh pane), so
+//     this pass RECONCILES exactly like mountCodeScrollShells: handles
+//     whose scroller left the DOM are detached and dropped, fresh previews
+//     are wrapped and attached. The preview pane's ref callback calls the
+//     pass per render; at ref time the pane still sits inside the swap's
+//     detached `.hk-dswap-item`, so the pass defers a disconnected root one
+//     microtask (after the render flush has INSERTED the pane) and then
+//     runs the body-scope check (mountCodeScrollShells is the source pane's
+//     hook, deferred the same way);
+//   - the live stage is NOT re-created: the stage is server markup, the
+//     demo app mounts into it (`app.mount(stage)` in liveDemos.ts) and the
+//     language/view switches only move inline `display` (applyLiveCardState)
+//     — so one boot pass is enough, and the engine's ResizeObserver
+//     re-reads the thumb geometry when a hidden stage is shown;
+//   - the search snippet is client-rendered only (DocsSearchBox renders
+//     after mount), and every search re-render replaces the snippet's
+//     `innerHTML`: DocsSearchBox calls the pass from the results list's ref
+//     callback, so each render wraps its fresh tables and retires the dead
+//     ones.
+//
+// WHY A SEPARATE MODULE (the two older shells stay in docsMain.ts):
+// DocsSearchBox needs the snippet reconcile at its own render point, and
+// the hydrating entry imports the page chain (docsMain → DocsPage →
+// LagrangeDocsShell → DocsSearchBox) — importing docsMain from the component
+// would close a module cycle. Nothing here imports the docs entry, so both
+// directions stay acyclic.
+import { attachOverlayScrollbars, type OverlayScrollbarHandle } from "@celestia-island/hikari";
+
+/** One live overlay handle per upgraded scroller (the reconcile registry —
+ *  HkMarkdownRenderer's `syncOverlayScrollbars` shape, the same registry
+ *  mountCodeScrollShells keeps). */
+interface ScrollShellHandle {
+  el: HTMLElement;
+  handle: OverlayScrollbarHandle;
+}
+
+const diagramPreviewHandles: ScrollShellHandle[] = [];
+const liveStageHandles: ScrollShellHandle[] = [];
+const searchSnippetHandles: ScrollShellHandle[] = [];
+
+/** Registry sizes — TEST SEAMS, not public API (the codeScrollHandleCount
+ *  precedent): a dead pane's entry is invisible in the DOM once its wrapper
+ *  leaves the document, so only these accessors can pin the prune. */
+export function diagramPreviewScrollHandleCount(): number {
+  return diagramPreviewHandles.length;
+}
+
+export function liveStageScrollHandleCount(): number {
+  return liveStageHandles.length;
+}
+
+export function searchSnippetScrollHandleCount(): number {
+  return searchSnippetHandles.length;
+}
+
+/** Detach registry entries whose scroller has left the document: the owning
+ *  pane / render generation was replaced wholesale, so the handle's rails and
+ *  listeners died with the detached subtree. */
+function pruneDead(handles: ScrollShellHandle[]): void {
+  for (let i = handles.length - 1; i >= 0; i -= 1) {
+    if (!handles[i].el.isConnected) {
+      handles[i].handle.detach();
+      handles.splice(i, 1);
+    }
+  }
+}
+
+/** Wrap `el` in a rail host (or recover the host of a half-upgraded one),
+ *  flip the host to `[data-overlay]`, make the scroller keyboard-reachable
+ *  and attach the overlay rails to the host.
+ *
+ *  The half-upgrade recovery mirrors mountCodeScrollShells: a first pass can
+ *  crash between the wrap and the attach (the upgrade list isolates a
+ *  throw), and the next pass must re-arm the rails on the SURVIVING host —
+ *  never nest a second host (MUT:scroll-shell-host-wrap: nesting one makes
+ *  the per-shell "one host / one rail set" pins read two). */
+function armShell(el: HTMLElement, hostClass: string, axis: "both" | "horizontal"): OverlayScrollbarHandle {
+  let host = el.parentElement?.classList.contains(hostClass) ? el.parentElement : null;
+  if (!host) {
+    host = document.createElement("div");
+    host.className = hostClass;
+    el.replaceWith(host);
+    host.appendChild(el);
+    host.setAttribute("data-overlay", "1");
+  } else {
+    // A crashed attach may have left orphan rails in the host — start
+    // clean, so the re-arm below yields exactly one set.
+    host.querySelectorAll(".hk-scrollbar-track").forEach((track) => track.remove());
+  }
+  // Keyboard-reachable scrolling, matching the table shell's viewport (a
+  // bare div/pre scroller is otherwise unreachable by Tab). Set on both
+  // branches: a crash between the wrap and this line leaves it unset.
+  el.tabIndex = 0;
+  return attachOverlayScrollbars(el, { axis, host });
+}
+
+/**
+ * Diagram preview scroll shells (the upgrade for every body
+ * `.lg-diagram-preview`).
+ *
+ * The preview keeps its own `overflow: auto` mechanics (docsContent.scss);
+ * this host only carries the rails. `axis: "both"` attaches one track per
+ * axis (the vertical track carries no `data-axis`, the horizontal one does).
+ * Only the horizontal axis is reachable today: the preview has no height /
+ * max-height, so it grows with its content and the engine hides the vertical
+ * track whenever scrollHeight == clientHeight; the vertical rail stays
+ * dormant until a height cap lands.
+ *
+ * Two entry points drive this pass: the boot list (math cards and any card
+ * that kept its server preview) and the preview pane's per-render ref
+ * callback (the hydrated card's pane re-renders from the server HTML on
+ * every toggle, so its fresh preview box is wrapped and `pruneDead` drops
+ * handles whose scroller has left the DOM; the swap's leaving generation
+ * stays connected through its 300ms exchange, so its retirement falls to a
+ * later reconcile — the next toggle). The ref callback runs while the pane
+ * still sits inside the swap's detached `.hk-dswap-item` (Vue inserts the
+ * item only after its children mount), so this pass defers a disconnected
+ * Element root one microtask — after the render flush inserts the pane,
+ * still before paint — before running the body-scope query below.
+ */
+export function mountDiagramPreviewScrollShells(root: ParentNode = document): void {
+  // Ref-callback roots arrive before the swap inserts the pane (see the
+  // comment above): retry once the render flush has inserted it, still
+  // before paint. A root that never connects stays untouched (the
+  // body-scope `closest` below would reject it anyway).
+  if (typeof Element !== "undefined" && root instanceof Element && !root.isConnected) {
+    queueMicrotask(() => {
+      if (root.isConnected) mountDiagramPreviewScrollShells(root);
+    });
+    return;
+  }
+  pruneDead(diagramPreviewHandles);
+  for (const preview of root.querySelectorAll<HTMLElement>(".lg-diagram-preview")) {
+    // Body scope: the renderer emits this class only inside the docs body.
+    // Per-element `closest`, not a descendant selector, because this pass is
+    // also called with a root NARROWER than the body (the preview pane's ref
+    // callback passes the pane — the disconnected-root guard above defers
+    // until the swap has inserted it and its ancestor chain reaches the
+    // docs body) and happy-dom resolves a selector's ancestor parts inside
+    // the root's subtree — `.lagrange-docs-body .lg-diagram-preview` would
+    // match nothing from there (mountCodeScrollShells pins the same form).
+    if (!preview.closest(".lagrange-docs-body")) continue;
+    if (diagramPreviewHandles.some((entry) => entry.el === preview)) continue;
+    diagramPreviewHandles.push({
+      el: preview,
+      handle: armShell(preview, "lagrange-docs-diagram-scroll", "both"),
+    });
+  }
+}
+
+/**
+ * Live stage scroll shells (the boot upgrade for every body `.lg-live-stage`).
+ *
+ * The stage is server markup and is never replaced: `liveDemos.ts` mounts the
+ * example app INTO the stage node (`app.mount(stage)` — the stage's children
+ * change, the stage does not), and the language / view switches only move
+ * inline `display` (`applyLiveCardState`). One boot pass is therefore all
+ * this shell needs — a hidden stage (the inactive language, or the source
+ * view) attaches with zero geometry and the engine's ResizeObserver
+ * re-derives the thumb when it is shown. Both axes: the stage caps its
+ * height at 70vh and a wide example must scroll sideways inside the card
+ * instead of widening the page.
+ */
+export function mountLiveStageScrollShells(root: ParentNode = document): void {
+  pruneDead(liveStageHandles);
+  for (const stage of root.querySelectorAll<HTMLElement>(".lg-live-stage")) {
+    if (!stage.closest(".lagrange-docs-body")) continue;
+    if (liveStageHandles.some((entry) => entry.el === stage)) continue;
+    liveStageHandles.push({
+      el: stage,
+      handle: armShell(stage, "lagrange-docs-live-scroll", "both"),
+    });
+  }
+}
+
+/**
+ * Search snippet table scroll shells (the reconcile for every markdown table
+ * a search hit snippet renders).
+ *
+ * Scope is the SNIPPET, not the whole results list: `.lagrange-docs-search-hit-
+ * snippet` is the markdown window a match opens on, and only its tables are
+ * horizontal scrollers that must never widen a hit card. The search surface is
+ * client-rendered only (DocsSearchBox paints after its `mounted` gate), so
+ * there is no pre-script state to preserve: DocsSearchBox's results-list ref
+ * callback calls this pass after each render, and the table's `overflow-x`
+ * lives under the shell rule (docsShell.scss) — a table that never reached
+ * this pass has nothing to scroll.
+ */
+export function mountSearchSnippetScrollShells(root: ParentNode = document): void {
+  pruneDead(searchSnippetHandles);
+  // Every table in the root is inspected and the scope is a per-element
+  // `closest`: the caller passes the results list (a NARROWER root than the
+  // document), and happy-dom resolves ancestor parts of a selector inside
+  // the root's subtree — `.lagrange-docs-search-hit-snippet table` would
+  // match nothing there, while `closest` walks real ancestry for any root
+  // (the mountCodeScrollShells precedent).
+  for (const table of root.querySelectorAll<HTMLElement>("table")) {
+    if (!table.closest(".lagrange-docs-search-hit-snippet")) continue;
+    if (searchSnippetHandles.some((entry) => entry.el === table)) continue;
+    searchSnippetHandles.push({
+      el: table,
+      handle: armShell(table, "lagrange-docs-snippet-scroll", "horizontal"),
+    });
+  }
+}

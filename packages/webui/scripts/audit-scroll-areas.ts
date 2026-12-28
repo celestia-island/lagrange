@@ -129,8 +129,10 @@ function basenameIsEngineSheet(file: string): boolean {
 export interface AllowEntry {
   /** `class` — a class token equal to `value`; `prefix` — a class token
    *  starting with `value`; `family` — the selector text contains `value`
-   *  (the host and its whole descendant family). */
-  mode: "class" | "prefix" | "family";
+   *  (the host and its whole descendant family); `selector` — the exact
+   *  normalized selector segment equals `value` (the precision of the old
+   *  baseline entries: no ancestor/descendant widening). */
+  mode: "class" | "prefix" | "family" | "selector";
   value: string;
   reason: string;
 }
@@ -147,6 +149,36 @@ export const ALLOWLIST: AllowEntry[] = [
     value: ".lagrange-docs-code-scroll",
     reason:
       "runtime upgrade shell: mountCodeScrollShells wraps every body code card's pre in this rail host and attaches the family overlay scrollbar; no-JS keeps the pre's native bar (docsShell.scss, codeScrollShell.test.ts)",
+  },
+  {
+    mode: "family",
+    value: ".lagrange-docs-diagram-scroll",
+    reason:
+      "runtime upgrade shell: mountDiagramPreviewScrollShells wraps every body diagram preview (.lg-diagram-preview) in this rail host and attaches the family overlay scrollbar on both axes ([data-overlay]); no-JS keeps the preview's native bars (docsContent.scss, diagramPreviewScrollShell.test.ts)",
+  },
+  {
+    mode: "family",
+    value: ".lagrange-docs-live-scroll",
+    reason:
+      "runtime upgrade shell: mountLiveStageScrollShells wraps every body live stage (.lg-live-stage) in this rail host and attaches the family overlay scrollbar on both axes ([data-overlay]); the SSR stage node is never rebuilt, so one boot pass owns it, and no-JS keeps the stage's native bars (docsContent.scss, liveStageScrollShell.test.ts)",
+  },
+  {
+    mode: "family",
+    value: ".lagrange-docs-snippet-scroll",
+    reason:
+      "runtime upgrade shell: the search reconcile wraps every markdown table inside a search hit snippet in this rail host and attaches the family overlay scrollbar; the table's overflow-x lives under this host because the search surface is client-rendered only (docsShell.scss, searchSnippetScrollShell.test.ts)",
+  },
+  {
+    mode: "selector",
+    value: ".lagrange-docs-body .lg-diagram-preview",
+    reason:
+      "the pre-boot native scroller of the diagram preview shell: the renderer emits this class (render.rs) and only the boot pass (or the per-toggle pane reconcile) wraps it in .lagrange-docs-diagram-scroll[data-overlay] — the shell class does not exist before the script runs, so the rule carrying the preview's overflow can never name it. The no-JS page keeps that native scroller (progressive-enhancement shape, pinned by docsContent.scss + diagramPreviewScrollShell.test.ts + diagramCardLayout.test.ts). EXACT selector (the old baseline entry's exact selector, not a family): a rule mentioning .lg-diagram-preview in another chain (a descendant like .lg-diagram-preview p, or the class alone) is a separate surface and stays reported — no family-width exemption. Same shape as the code shell's .hk-code-highlight-code baseline entry, except this sheet is ours — allowlisted here instead of baselined.",
+  },
+  {
+    mode: "selector",
+    value: ".lagrange-docs-body .lg-live-stage",
+    reason:
+      "the pre-boot native scroller of the live stage shell: the renderer emits this class (render.rs) and only the boot pass wraps it in .lagrange-docs-live-scroll[data-overlay]. A no-JS page must still scroll the build-rendered example inside the stage's 70vh box (the card clips it), so the base overflow rule stays and this EXACT-selector entry documents it (the old baseline entry's selector, not a family: a descendant rule like .lg-live-stage pre stays reported) (docsContent.scss, liveStageScrollShell.test.ts + liveCardStyles.test.ts)",
   },
   {
     mode: "family",
@@ -178,18 +210,21 @@ export function selectorHasClass(selector: string, cls: string): boolean {
  *  naming a class matches the class TOKEN anywhere in the chain (host,
  *  state, descendants) — boundary-safe, so a lookalike suffix class is NOT
  *  the family; a non-class value (an element selector with `:not()`) is
- *  matched as a substring. */
+ *  matched as a substring; a `selector` value must equal the whole
+ *  whitespace-normalized segment exactly (no ancestor/descendant widening). */
 export function allowlistedSelector(segment: string, allowlist: AllowEntry[] = ALLOWLIST): AllowEntry | null {
   for (const entry of allowlist) {
     if (entry.mode === "class" && selectorHasClass(segment, entry.value)) return entry;
     if (entry.mode === "prefix" && new RegExp(`(^|[\\s,+>~(])\\.${escapeRegExp(entry.value)}`).test(segment)) return entry;
     if (entry.mode === "family" && (entry.value.startsWith(".") ? selectorHasClass(segment, entry.value.slice(1)) : segment.includes(entry.value))) return entry;
+    if (entry.mode === "selector" && segment === entry.value) return entry;
   }
   return null;
 }
 
 /** Does one element's class token hit an allowlist entry? `family` degrades
- *  to equality: an element's own class list cannot express ancestry. */
+ *  to equality: an element's own class list cannot express ancestry, and
+ *  `selector` entries never match class tokens (they exempt one selector). */
 export function allowlistedClass(token: string, allowlist: AllowEntry[] = ALLOWLIST): AllowEntry | null {
   for (const entry of allowlist) {
     if (entry.mode === "class" && token === entry.value) return entry;
@@ -969,6 +1004,60 @@ export function selftest(log: (line: string) => void, warn: (line: string) => vo
   ok("selftest: search-panel-nested exempt", !allow.some((f) => f.target.startsWith(".lagrange-docs-search-panel")));
   ok("selftest: lookalike suffix still reported", allow.some((f) => f.target === ".lagrange-docs-table-scroll-impersonator"));
   ok("selftest: bare selector reported", allow.some((f) => f.target === ".bare"));
+
+  // 3b. The scroll-shell wave's three families (diagram preview / live
+  //     stage / search snippet) and the two exact pre-boot scroller
+  //     selectors: the boot shells wrap those elements, so a rule whose
+  //     selector names them is the documented shape. Deleting any entry reds
+  //     the first check; a lookalike suffix must stay reported (the family
+  //     match is a class token, not a substring), and the pre-boot entries
+  //     are EXACT selectors — descendant rules naming those classes, with or
+  //     without the body prefix (`.lg-diagram-preview p`,
+  //     `.lagrange-docs-body .lg-diagram-preview p`), stay reported, never
+  //     silently exempted (no family-width widening; relaxing `===` to
+  //     `startsWith` reds the body-prefixed negative).
+  const shells = cssScrollFindings(
+    [
+      ".lagrange-docs-diagram-scroll[data-overlay='1'] > .lg-diagram-preview { overflow: auto; }",
+      ".lagrange-docs-live-scroll[data-overlay='1'] > .lg-live-stage { overflow: auto; }",
+      ".lagrange-docs-snippet-scroll > table { overflow-x: auto; }",
+      ".lagrange-docs-body .lg-diagram-preview { overflow: auto; }",
+      ".lagrange-docs-body .lg-live-stage { overflow: auto; }",
+      ".lagrange-docs-snippet-scroll-impersonator { overflow-x: auto; }",
+      ".lg-live-stage-impersonator { overflow: auto; }",
+      ".lg-diagram-preview-impersonator { overflow: auto; }",
+      ".lg-diagram-preview p { overflow: auto; }",
+      ".lg-live-stage pre { overflow: auto; }",
+      ".lagrange-docs-body .lg-diagram-preview p { overflow: auto; }",
+      ".lagrange-docs-body .lg-live-stage pre { overflow: auto; }",
+    ].join("\n"),
+    "shells.css",
+  );
+  const exemptTargets = [
+    ".lagrange-docs-diagram-scroll[data-overlay='1'] > .lg-diagram-preview",
+    ".lagrange-docs-live-scroll[data-overlay='1'] > .lg-live-stage",
+    ".lagrange-docs-snippet-scroll > table",
+    ".lagrange-docs-body .lg-diagram-preview",
+    ".lagrange-docs-body .lg-live-stage",
+  ];
+  ok(
+    "selftest: scroll-shell families exempt (the shell hosts AND the exact pre-boot selectors)",
+    !shells.some((f) => exemptTargets.includes(f.target)),
+  );
+  const reportedShellTargets = [
+    ".lagrange-docs-snippet-scroll-impersonator",
+    ".lg-live-stage-impersonator",
+    ".lg-diagram-preview-impersonator",
+    ".lg-diagram-preview p",
+    ".lg-live-stage pre",
+    ".lagrange-docs-body .lg-diagram-preview p",
+    ".lagrange-docs-body .lg-live-stage pre",
+  ];
+  ok(
+    "selftest: scroll-shell lookalikes AND pre-boot descendants still reported (exactly the seven)",
+    shells.length === reportedShellTargets.length &&
+      reportedShellTargets.every((target) => shells.some((f) => f.target === target)),
+  );
 
   // 4. at-rule nesting and two-value overflow.
   const nested = "@media (max-width: 600px) { .m { overflow: hidden auto; } }\n.m2 { overflow: auto hidden; }\n.m3 { overflow: hidden clip; }";
