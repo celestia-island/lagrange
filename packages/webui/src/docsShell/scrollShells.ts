@@ -46,12 +46,14 @@
 //     toggle (the swap writes `innerHTML` strings into a fresh pane), so
 //     this pass RECONCILES exactly like mountCodeScrollShells: handles
 //     whose scroller left the DOM are detached and dropped, fresh previews
-//     are wrapped and attached. The preview pane's ref callback calls the
-//     pass per render; at ref time the pane still sits inside the swap's
-//     detached `.hk-dswap-item`, so the pass defers a disconnected root one
-//     microtask (after the render flush has INSERTED the pane) and then
-//     runs the body-scope check (mountCodeScrollShells is the source pane's
-//     hook, deferred the same way);
+//     are wrapped and attached. The card pane's ref callback calls the pass
+//     per render — docsMain runs it from BOTH panes' callbacks (the preview
+//     pane's wraps its fresh preview, the source pane's keeps the
+//     dead-handle prune flowing); at ref time the pane still sits inside
+//     the swap's detached `.hk-dswap-item`, so the pass defers a
+//     disconnected root one microtask (after the render flush has INSERTED
+//     the pane) and then runs the body-scope check (mountCodeScrollShells is
+//     the source pane's hook, deferred the same way);
 //   - the live stage is NOT re-created: the stage is server markup, the
 //     demo app mounts into it (`app.mount(stage)` in liveDemos.ts) and the
 //     language/view switches only move inline `display` (applyLiveCardState)
@@ -61,7 +63,8 @@
 //     after mount), and every search re-render replaces the snippet's
 //     `innerHTML`: DocsSearchBox calls the pass from the results list's ref
 //     callback, so each render wraps its fresh tables and retires the dead
-//     ones.
+//     ones; the close / results-clear paths call resetSearchSnippetScrollShells
+//     so the registry does not hold the results' handles until the next search.
 //
 // WHY A SEPARATE MODULE (the two older shells stay in docsMain.ts):
 // DocsSearchBox needs the snippet reconcile at its own render point, and
@@ -98,6 +101,25 @@ export function searchSnippetScrollHandleCount(): number {
   return searchSnippetHandles.length;
 }
 
+/** Retire diagram-preview registry entries whose scroller has left the
+ *  document — docsMain's swap-settle handler calls this once the leaving
+ *  generation has unmounted, instead of leaving its handle in the registry
+ *  until the next reconcile. */
+export function pruneDiagramPreviewScrollHandles(): void {
+  pruneDead(diagramPreviewHandles);
+}
+
+/** Drop every live snippet handle and detach its rails immediately.
+ *  DocsSearchBox calls this on the panel's close / results-clear paths: the
+ *  results subtree leaves the DOM without another reconcile (and the close
+ *  animation's content hold serves the last render briefly), so a
+ *  connected-only prune could not see it. The next render's ref callback
+ *  re-wraps the fresh tables. */
+export function resetSearchSnippetScrollShells(): void {
+  for (const entry of searchSnippetHandles) entry.handle.detach();
+  searchSnippetHandles.length = 0;
+}
+
 /** Detach registry entries whose scroller has left the document: the owning
  *  pane / render generation was replaced wholesale, so the handle's rails and
  *  listeners died with the detached subtree. */
@@ -129,7 +151,12 @@ function armShell(el: HTMLElement, hostClass: string, axis: "both" | "horizontal
     host.setAttribute("data-overlay", "1");
   } else {
     // A crashed attach may have left orphan rails in the host — start
-    // clean, so the re-arm below yields exactly one set.
+    // clean, so the re-arm below yields exactly one set. Re-assert the
+    // overlay flag too: a crash between the wrap and the setAttribute above
+    // leaves a surviving host without `[data-overlay]`, and the recovery
+    // must land the SAME first-mount state (MUT:shell-half-upgrade-overlay —
+    // the half-upgrade tests construct the host without the flag).
+    host.setAttribute("data-overlay", "1");
     host.querySelectorAll(".hk-scrollbar-track").forEach((track) => track.remove());
   }
   // Keyboard-reachable scrolling, matching the table shell's viewport (a
@@ -152,25 +179,45 @@ function armShell(el: HTMLElement, hostClass: string, axis: "both" | "horizontal
  * dormant until a height cap lands.
  *
  * Two entry points drive this pass: the boot list (math cards and any card
- * that kept its server preview) and the preview pane's per-render ref
- * callback (the hydrated card's pane re-renders from the server HTML on
- * every toggle, so its fresh preview box is wrapped and `pruneDead` drops
- * handles whose scroller has left the DOM; the swap's leaving generation
- * stays connected through its 300ms exchange, so its retirement falls to a
- * later reconcile — the next toggle). The ref callback runs while the pane
- * still sits inside the swap's detached `.hk-dswap-item` (Vue inserts the
- * item only after its children mount), so this pass defers a disconnected
- * Element root one microtask — after the render flush inserts the pane,
- * still before paint — before running the body-scope query below.
+ * that kept its server preview) and the card pane's per-render ref callback,
+ * which docsMain invokes from BOTH panes (the preview pane's call wraps the
+ * fresh preview box, the source pane's call keeps the dead-handle prune
+ * flowing; the hydrated card's panes re-render from the server HTML on every
+ * toggle, so both panes drive the reconcile). `pruneDead` drops handles whose
+ * scroller has left the DOM. On the default HkDirectionalSwap path the swap's
+ * leaving generation stays connected through its 300ms exchange (no `mode`),
+ * so the ref-time prune sees it alive; docsMain's swap-settle handler
+ * (HkDirectionalSwap's `swap` emit) calls pruneDiagramPreviewScrollHandles
+ * once the exchange has settled and retires it — under rapid <300ms toggles
+ * the last swap's settle prune (or a later reconcile) does. On the
+ * disabled/suppress branch (no Transition) the old item unmounts synchronously
+ * in the same patch, so a deferred pass can prune it right away. The ref
+ * callback runs while the pane still sits inside the swap's detached
+ * `.hk-dswap-item` (Vue inserts the item only after its children mount), so
+ * this pass defers a disconnected Element root one microtask — after the
+ * render flush inserts the pane, still before paint — before running the
+ * body-scope query below.
  */
 export function mountDiagramPreviewScrollShells(root: ParentNode = document): void {
   // Ref-callback roots arrive before the swap inserts the pane (see the
   // comment above): retry once the render flush has inserted it, still
-  // before paint. A root that never connects stays untouched (the
-  // body-scope `closest` below would reject it anyway).
+  // before paint. A root that never connects stays untouched: the body-scope
+  // `closest` below would reject a detached root whose ancestor chain has no
+  // `.lagrange-docs-body`, but a root detached TOGETHER WITH its
+  // `.lagrange-docs-body` ancestor would still match `closest` — the guard,
+  // not the scope check, is what keeps a detached tree from being scanned.
   if (typeof Element !== "undefined" && root instanceof Element && !root.isConnected) {
     queueMicrotask(() => {
-      if (root.isConnected) mountDiagramPreviewScrollShells(root);
+      if (!root.isConnected) return;
+      try {
+        mountDiagramPreviewScrollShells(root);
+      } catch (err) {
+        // The ref-callback call's sync error boundary (Vue's
+        // callWithErrorHandling) already returned when this microtask runs;
+        // an attach throw escaping here would be an uncaught top-level error.
+        // Isolate it the way the boot upgrade list does — logged, not silent.
+        console.error("docs hydration: deferred diagram-preview scroll shell failed:", err);
+      }
     });
     return;
   }

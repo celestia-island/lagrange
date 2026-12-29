@@ -58,7 +58,11 @@ import "@celestia-island/hikari/styles/theme-vars.css";
 // them a snapshot whose component no TSX example imports is unstyled.
 import "./live-styles.generated";
 import { DocsPage } from "./DocsPage";
-import { mountDiagramPreviewScrollShells, mountLiveStageScrollShells } from "./scrollShells";
+import {
+  mountDiagramPreviewScrollShells,
+  mountLiveStageScrollShells,
+  pruneDiagramPreviewScrollHandles,
+} from "./scrollShells";
 // The family soft-navigation context (hikari) — the docs shell holds only
 // the host halves (which nodes carry payload/markup); the interception
 // gate, the View-Transition commit ordering, and the fallback ladder are
@@ -258,6 +262,16 @@ function upgradeDiagramCard(
               // 360px → 278px in one frame). The tween is the family
               // swap's opt-in height animation (hikari 0.55.514).
               animateHeight: true,
+              // The exchange settled: the leaving generation has left the
+              // DOM, so its scroll-shell handle(s) can retire now instead of
+              // lingering in the registry until the next reconcile. The
+              // `host` guard drops a stale swap timer that fires after the
+              // card itself was replaced (soft navigation / a new page).
+              onSwap: () => {
+                if (!host.isConnected) return;
+                pruneCodeScrollHandles();
+                pruneDiagramPreviewScrollHandles();
+              },
             },
             {
               default: () => {
@@ -293,11 +307,16 @@ function upgradeDiagramCard(
                       // The source pane re-renders from the server HTML on
                       // every toggle: give its code card the overlay rail
                       // again. The reconcile retires handles whose pre has
-                      // left the DOM; the previous pane's handle is NOT
-                      // retired here, because the swap's leaving generation
-                      // stays connected for the exchange's duration (the
-                      // `isConnected` prune sees it alive) and is dropped by
-                      // a later reconcile instead.
+                      // left the DOM. On the default HkDirectionalSwap path
+                      // the swap's leaving generation stays connected for the
+                      // exchange's duration (the `isConnected` prune sees it
+                      // alive), so the card's swap-settle handler retires that
+                      // handle once the exchange has settled — under rapid
+                      // <300ms toggles the last settle prune (or a later
+                      // reconcile) does. The swap's disabled/suppress branch
+                      // (no Transition) unmounts the old item synchronously in
+                      // the same patch, so a deferred pass can prune it at
+                      // once.
                       mountCodeScrollShells(hostEl);
                     }
                     // BOTH panes reconcile the PREVIEW shell on every
@@ -306,10 +325,15 @@ function upgradeDiagramCard(
                     // whose scroller has left the DOM are detached + dropped
                     // by the reconcile's prune. Running it on the source
                     // pane too is not "the earliest moment" for a dead
-                    // preview handle: the leaving generation is still
-                    // connected during the directional swap (no `mode`,
-                    // default 300ms), so its entry is retired on a later
-                    // reconcile — the next return to preview — not here.
+                    // preview handle: on the default Transition path the
+                    // leaving generation is still connected during the
+                    // directional swap (no `mode`, default 300ms), so this
+                    // ref-time prune sees it alive and the card's swap-settle
+                    // handler retires it after the exchange (rapid <300ms
+                    // toggles: the last settle prune or a later reconcile).
+                    // The disabled/suppress branch (no Transition) unmounts
+                    // the old item synchronously in the same patch, so a
+                    // deferred pass can prune it at once.
                     mountDiagramPreviewScrollShells(hostEl);
                   },
                 });
@@ -503,6 +527,18 @@ export function codeScrollHandleCount(): number {
   return codeScrollHandles.length;
 }
 
+/** Retire code-card handles whose pre has left the document — the card's
+ *  swap-settle handler calls this after the exchange has unmounted the
+ *  leaving generation, instead of waiting for the next reconcile. */
+export function pruneCodeScrollHandles(): void {
+  for (let i = codeScrollHandles.length - 1; i >= 0; i -= 1) {
+    if (!codeScrollHandles[i].el.isConnected) {
+      codeScrollHandles[i].handle.detach();
+      codeScrollHandles.splice(i, 1);
+    }
+  }
+}
+
 /**
  * Code-card scroll shells (the boot upgrade for every body code card).
  *
@@ -533,8 +569,11 @@ export function codeScrollHandleCount(): number {
  * the root can be DISCONNECTED: this pass defers such a root one microtask —
  * after the render flush inserts the pane, still before paint — and then
  * runs the body-scope scan on the connected tree. A dead handle whose pane
- * is still leaving the 300ms swap stays connected at that point and is
- * retired by a later reconcile, not this call. Live example panes are the
+ * is still leaving the 300ms swap stays connected at that point; the card's
+ * swap-settle prune retires it after the exchange. The disabled/suppress
+ * branch (no Transition) unmounts the old item synchronously, so a deferred
+ * call can prune it at once; rapid <300ms toggles settle to the last swap's
+ * prune or a later reconcile. Live example panes are the
  * other shape: their toggle only flips inline visibility
  * (`applyLiveCardState`), so a pane's wrapper and rail survive every switch
  * and need no re-arm — a hidden pane attaches with zero geometry and the
@@ -544,19 +583,26 @@ export function mountCodeScrollShells(root: ParentNode = document): void {
   // Ref-callback roots arrive before the swap inserts the pane (see the
   // comment above): a disconnected Element root is retried once the render
   // flush has inserted it, still before paint. A root that never connects
-  // stays untouched (the body-scope `closest` below would reject it anyway).
+  // stays untouched: the body-scope `closest` below would reject a detached
+  // root whose ancestor chain has no `.lagrange-docs-body`, but a root
+  // detached TOGETHER WITH its `.lagrange-docs-body` ancestor would still
+  // match `closest` — the guard, not the scope check, keeps a detached tree
+  // from being scanned.
   if (typeof Element !== "undefined" && root instanceof Element && !root.isConnected) {
     queueMicrotask(() => {
-      if (root.isConnected) mountCodeScrollShells(root);
+      if (!root.isConnected) return;
+      try {
+        mountCodeScrollShells(root);
+      } catch (err) {
+        // Vue's ref error boundary already returned when this microtask runs;
+        // isolate the throw here so it is not an uncaught top-level error,
+        // logged the same way the upgrade list reports a failure.
+        console.error("docs hydration: deferred code scroll shell failed:", err);
+      }
     });
     return;
   }
-  for (let i = codeScrollHandles.length - 1; i >= 0; i--) {
-    if (!codeScrollHandles[i].el.isConnected) {
-      codeScrollHandles[i].handle.detach();
-      codeScrollHandles.splice(i, 1);
-    }
-  }
+  pruneCodeScrollHandles();
   for (const pre of root.querySelectorAll<HTMLElement>("pre.hk-code-highlight-code")) {
     // Body scope: the hikari shell's own markup never carries this class, so
     // the docs body is the only surface this pass may re-parent. Per-element
@@ -585,14 +631,19 @@ export function mountCodeScrollShells(root: ParentNode = document): void {
       pre.replaceWith(host);
       host.appendChild(pre);
       host.setAttribute("data-overlay", "1");
-      // Keyboard-reachable scrolling, matching the table shell's viewport
-      // (a bare pre scroller is otherwise unreachable by Tab).
-      pre.tabIndex = 0;
     } else {
       // A crashed attach may have left orphan rails in the box — start
-      // clean, so the re-arm below yields exactly one.
+      // clean, so the re-arm below yields exactly one. Re-assert the overlay
+      // flag too: a crash between the wrap and the setAttribute above leaves
+      // a surviving host without `[data-overlay]`, and the recovery must land
+      // the same first-mount state (MUT:code-scroll-half-upgrade-overlay).
+      host.setAttribute("data-overlay", "1");
       host.querySelectorAll(".hk-scrollbar-track").forEach((t) => t.remove());
     }
+    // Keyboard-reachable scrolling, matching the table shell's viewport (a
+    // bare pre scroller is otherwise unreachable by Tab). Set on BOTH
+    // branches: a crash between the wrap and this line leaves it unset.
+    pre.tabIndex = 0;
     codeScrollHandles.push({
       el: pre,
       handle: attachOverlayScrollbars(pre, { axis: "horizontal", host }),

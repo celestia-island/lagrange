@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { nextTick } from "vue";
 import { mount } from "../testUtils";
 import { DocsSearchBox } from "../DocsSearchBox";
+import { mountSearchSnippetScrollShells, searchSnippetScrollHandleCount } from "../scrollShells";
 import type { DocsSiteMeta } from "../types";
 
 // HkPopover is replaced by a stub that renders its slot and records how
@@ -310,6 +311,35 @@ describe("DocsSearchBox", () => {
     // MUT: M6 (round 6 — `onSheetUpdate` made a no-op) left the whole suite
     // green: the popover's own dismissal had no guard at all.
     expect(box.getAttribute("data-open")).toBe("false");
+  });
+
+  // R6: closing the panel detaches the snippet tables' rail handles
+  // immediately instead of leaving them in the registry until the next
+  // search. MUT:snippet-cleanup-on-close — deleting the close() reset leaves
+  // the handle count at 1 here.
+  it("detaches the snippet table handles when the modal closes", async () => {
+    const m = await mount(DocsSearchBox, { site, lang: "en" });
+    cleanup = m.unmount;
+    await typeInto(m.root, "pipeline");
+    const results = document.querySelector<HTMLElement>(".lagrange-docs-search-results");
+    expect(results, "the search results are rendered").not.toBeNull();
+    // The results reconcile wraps any markdown table a snippet renders; a
+    // mounted table here stands for that wrapped surface.
+    results!.insertAdjacentHTML(
+      "beforeend",
+      '<a class="lagrange-docs-search-hit"><span class="lagrange-docs-search-hit-snippet">'
+      + "<table><tbody><tr><td>a</td></tr></tbody></table></span></a>",
+    );
+    mountSearchSnippetScrollShells(results!);
+    const wrapper = results!.querySelector<HTMLElement>(".lagrange-docs-snippet-scroll");
+    expect(wrapper, "the snippet table is wrapped").not.toBeNull();
+    expect(searchSnippetScrollHandleCount(), "one live snippet handle").toBe(1);
+    const track = wrapper!.querySelector(".hk-scrollbar-track")!;
+    expect(track).toBeTruthy();
+    modalDismiss()!();
+    await nextTick();
+    expect(searchSnippetScrollHandleCount(), "the closed panel's snippet handle is detached immediately").toBe(0);
+    expect(track.isConnected, "the rail node is detached from the host").toBe(false);
   });
 
   // Round 7: the field's ✕ is the one dismiss route that bypasses both

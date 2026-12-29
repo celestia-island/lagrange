@@ -15,6 +15,22 @@ import { HkDirectionalSwap } from "@celestia-island/hikari";
 
 import { diagramPreviewScrollHandleCount, mountDiagramPreviewScrollShells } from "../scrollShells";
 
+// The deferred-retry error-isolation probe needs an attach failure without
+// touching the engine itself: delegate to the real attach unless the test
+// switches this flag on (only the error-isolation probe does; every other
+// test in the file keeps the real engine behaviour).
+const attachControl = vi.hoisted(() => ({ fail: false }));
+vi.mock("@celestia-island/hikari", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@celestia-island/hikari")>();
+  return {
+    ...actual,
+    attachOverlayScrollbars: (...args: Parameters<typeof actual.attachOverlayScrollbars>) => {
+      if (attachControl.fail) throw new Error("simulated attach failure");
+      return actual.attachOverlayScrollbars(...args);
+    },
+  };
+});
+
 function bodyWith(html: string): HTMLElement {
   document.body.innerHTML = `<div class="lagrange-docs-body">${html}</div>`;
   return document.querySelector<HTMLElement>(".lagrange-docs-body")!;
@@ -154,9 +170,13 @@ describe("mountDiagramPreviewScrollShells", () => {
 
   // MUT:diagram-preview-half-upgrade — nesting a second host instead of
   // re-arming the surviving one reads two wrappers (or stacked rails).
-  it("re-arms a half-upgraded preview: a wrapped preview with no registered handle gets its rails back, never two hosts", () => {
+  // The fixture host has NO `data-overlay` — the earliest crash point (after
+  // the wrap, before the flag): the recovery must restore the flag AND the
+  // rails (MUT:shell-half-upgrade-overlay — deleting the recovery branch's
+  // setAttribute reds the flag assertion).
+  it("re-arms a half-upgraded preview: a wrapped preview with no registered handle gets its flag and rails back, never two hosts", () => {
     const body = bodyWith(
-      '<div class="lg-diagram"><div class="lagrange-docs-diagram-scroll" data-overlay="1">'
+      '<div class="lg-diagram"><div class="lagrange-docs-diagram-scroll">'
       + '<div class="hk-scrollbar-track" data-axis="horizontal"><div class="hk-scrollbar-thumb"></div></div>'
       + '<div class="lg-diagram-preview"><div class="lg-diagram-canvas"></div></div>'
       + "</div></div>",
@@ -166,6 +186,7 @@ describe("mountDiagramPreviewScrollShells", () => {
 
     expect(body.querySelectorAll(".lagrange-docs-diagram-scroll").length).toBe(1);
     const wrapper = body.querySelector<HTMLElement>(".lagrange-docs-diagram-scroll")!;
+    expect(wrapper.getAttribute("data-overlay"), "the recovery restores the first-mount overlay flag").toBe("1");
     expect(railState(wrapper)).toEqual({ tracks: 2, horizontal: 1, vertical: 1, thumbs: 2 });
     expect(wrapper.querySelector<HTMLElement>(".lg-diagram-preview")!.tabIndex).toBe(0);
   });
@@ -247,7 +268,11 @@ describe("mountDiagramPreviewScrollShells — never-connected root", () => {
   // deterministically (rounds > 1) instead of hanging the runner.
   // MUT:retry-isconnected-drop — deleting the re-check exceeds the one-round
   // bound below (mut-delta.md Delta 2, D2-1).
-  it("drops a detached root that never connects after one retry (no livelock, no scan, no handle)", async () => {
+  // The observable pins are the bounded drain (one round, no re-queue), the
+  // unchanged handle count and the unwrapped root; "the guard skipped a scan"
+  // is not separately observable here (a detached preview would fail the
+  // body-scope check anyway), so it is not claimed.
+  it("drops a detached root that never connects after one retry (one round, no handle, not wrapped)", async () => {
     const detached = document.createElement("div");
     detached.innerHTML =
       '<div class="lg-diagram-preview"><div class="lg-diagram-canvas"></div></div>';
@@ -275,6 +300,53 @@ describe("mountDiagramPreviewScrollShells — never-connected root", () => {
     await Promise.resolve();
     expect(diagramPreviewScrollHandleCount(), "no handle is created for a never-connected root").toBe(before);
     expect(detached.querySelector(".lagrange-docs-diagram-scroll"), "the detached preview is not wrapped").toBeNull();
+  });
+});
+
+describe("mountDiagramPreviewScrollShells — deferred retry error isolation", () => {
+  // The ref callback's own error boundary ended when the callback returned;
+  // the deferred retry runs in a microtask. An attach throw there must be
+  // isolated (logged, not an uncaught top-level error), must not re-queue
+  // the pass, and must leave the registry exactly as it was (a failed attach
+  // registers no partial handle).
+  // MUT:deferred-retry-error-isolation — deleting the try/catch lets the
+  // attach error escape the microtask and turns .not.toThrow() red.
+  it("isolates an attach failure in the deferred retry (no throw, no re-queue, registry unchanged)", () => {
+    document.body.innerHTML = '<div class="lagrange-docs-body"></div>';
+    const body = document.querySelector<HTMLElement>(".lagrange-docs-body")!;
+    // Settle any stale registry entries from earlier cases (their DOM was
+    // cleared by the previous beforeEach) so `before` is the real baseline.
+    mountDiagramPreviewScrollShells(document);
+    const before = diagramPreviewScrollHandleCount();
+    const pane = document.createElement("div");
+    pane.className = "lagrange-docs-diagram-pane";
+    pane.setAttribute("data-pane", "preview");
+    pane.innerHTML = '<div class="lg-diagram-preview"><div class="lg-diagram-canvas"></div></div>';
+    const scheduled: Array<() => void> = [];
+    const queueSpy = vi.spyOn(globalThis, "queueMicrotask").mockImplementation((cb: VoidFunction) => {
+      scheduled.push(cb);
+    });
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      mountDiagramPreviewScrollShells(pane);
+      expect(scheduled.length, "the detached root is deferred one microtask").toBe(1);
+      body.appendChild(pane); // the render flush inserts the pane
+      attachControl.fail = true;
+      expect(() => scheduled.shift()!(), "the deferred retry does not throw").not.toThrow();
+      expect(scheduled.length, "the failed retry does not queue another pass").toBe(0);
+      expect(diagramPreviewScrollHandleCount(), "a failed attach registers no handle").toBe(before);
+      expect(errorSpy, "the failure is logged, not silently swallowed").toHaveBeenCalled();
+    } finally {
+      attachControl.fail = false;
+      errorSpy.mockRestore();
+      queueSpy.mockRestore();
+    }
+    // The half-upgraded host stays recoverable: the next connected pass
+    // re-arms the surviving host (one host, one handle).
+    mountDiagramPreviewScrollShells(document);
+    expect(body.querySelectorAll(".lagrange-docs-diagram-scroll").length).toBe(1);
+    expect(body.querySelector(".lagrange-docs-diagram-scroll")!.getAttribute("data-overlay")).toBe("1");
+    expect(diagramPreviewScrollHandleCount()).toBe(before + 1);
   });
 });
 

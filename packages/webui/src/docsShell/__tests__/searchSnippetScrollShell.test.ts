@@ -10,7 +10,11 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-import { mountSearchSnippetScrollShells, searchSnippetScrollHandleCount } from "../scrollShells";
+import {
+  mountSearchSnippetScrollShells,
+  resetSearchSnippetScrollShells,
+  searchSnippetScrollHandleCount,
+} from "../scrollShells";
 
 const SNIPPET_TABLE =
   '<span class="lagrange-docs-search-hit-snippet">'
@@ -139,10 +143,14 @@ describe("mountSearchSnippetScrollShells", () => {
 
   // MUT:snippet-half-upgrade — nesting a second host instead of re-arming the
   // surviving one reads two wrappers (or stacked rails).
-  it("re-arms a half-upgraded table: a wrapped table with no registered handle gets its rail back, never two hosts", () => {
+  // The fixture host has NO `data-overlay` (the earliest crash point: after
+  // the wrap, before the flag) — the recovery must restore the flag and the
+  // rail (MUT:shell-half-upgrade-overlay — deleting the recovery branch's
+  // setAttribute reds the flag assertion).
+  it("re-arms a half-upgraded table: a wrapped table with no registered handle gets its flag and rail back, never two hosts", () => {
     const results = resultsWith(
       '<span class="lagrange-docs-search-hit-snippet">'
-      + '<div class="lagrange-docs-snippet-scroll" data-overlay="1">'
+      + '<div class="lagrange-docs-snippet-scroll">'
       + '<div class="hk-scrollbar-track" data-axis="horizontal"><div class="hk-scrollbar-thumb"></div></div>'
       + "<table><tbody><tr><td>x</td></tr></tbody></table>"
       + "</div></span>",
@@ -152,8 +160,33 @@ describe("mountSearchSnippetScrollShells", () => {
 
     expect(results.querySelectorAll(".lagrange-docs-snippet-scroll").length).toBe(1);
     const wrapper = results.querySelector<HTMLElement>(".lagrange-docs-snippet-scroll")!;
+    expect(wrapper.getAttribute("data-overlay"), "the recovery restores the first-mount overlay flag").toBe("1");
     expect(railState(wrapper)).toEqual({ tracks: 1, horizontal: 1, vertical: 0, thumbs: 1 });
     expect(wrapper.querySelector<HTMLElement>("table")!.tabIndex).toBe(0);
+  });
+
+  // R6: the panel's close / results-clear paths call resetSearchSnippetScrollShells
+  // — a connected-only prune cannot see the results subtree leaving (the close
+  // animation's content hold serves the last render for a moment), so the
+  // reset detaches the handles directly. The host stays recoverable: the next
+  // search render's ref callback wraps the tables again.
+  it("reset detaches every live snippet handle immediately (no wait for the next render)", () => {
+    const results = resultsWith(SNIPPET_TABLE);
+    mountSearchSnippetScrollShells(results);
+    const wrapper = results.querySelector<HTMLElement>(".lagrange-docs-snippet-scroll")!;
+    const track = wrapper.querySelector(".hk-scrollbar-track")!;
+    expect(searchSnippetScrollHandleCount()).toBe(1);
+
+    resetSearchSnippetScrollShells();
+
+    expect(searchSnippetScrollHandleCount(), "the registry is empty immediately").toBe(0);
+    expect(track.isConnected, "the rail node was detached from its host").toBe(false);
+    // A later search render re-arms the surviving host (one host, one rail).
+    mountSearchSnippetScrollShells(results);
+    expect(searchSnippetScrollHandleCount()).toBe(1);
+    expect(results.querySelectorAll(".lagrange-docs-snippet-scroll").length).toBe(1);
+    expect(wrapper.getAttribute("data-overlay")).toBe("1");
+    expect(railState(wrapper)).toEqual({ tracks: 1, horizontal: 1, vertical: 0, thumbs: 1 });
   });
 });
 
@@ -196,5 +229,39 @@ describe("search snippet shell wiring (source shape)", () => {
     const resultsAt = box.indexOf("lagrange-docs-search-results");
     expect(resultsAt).toBeGreaterThan(-1);
     expect(box.slice(resultsAt, resultsAt + 900)).toContain("mountSearchSnippetScrollShells(el)");
+  });
+
+  // R6: the registry must not hold a closed panel's handles until the next
+  // search — the close path (the modal's modelValue(false) -> close()), the
+  // results-clear paths (clear() and run()'s empty-query branch) and the
+  // component unmount (soft navigation) each call resetSearchSnippetScrollShells.
+  // MUT:snippet-cleanup-on-close — deleting any of those calls reds the
+  // corresponding slice assertion below.
+  it("cleans the snippet registry on the panel's close, results-clear and unmount paths", () => {
+    const box = readFileSync(resolve(process.cwd(), "src/docsShell/DocsSearchBox.tsx"), "utf8");
+    expect(box).toContain("resetSearchSnippetScrollShells");
+
+    const closeAt = box.indexOf("function close()");
+    const clearAt = box.indexOf("function clear()");
+    const runAt = box.indexOf("async function run()");
+    expect(closeAt, "close() exists").toBeGreaterThan(-1);
+    expect(clearAt, "clear() exists").toBeGreaterThan(-1);
+    expect(runAt, "run() exists").toBeGreaterThan(-1);
+    expect(box.slice(closeAt, clearAt), "close() resets the snippet registry").toContain(
+      "resetSearchSnippetScrollShells()",
+    );
+    expect(box.slice(clearAt, runAt), "clear() resets the snippet registry").toContain(
+      "resetSearchSnippetScrollShells()",
+    );
+    const emptyAt = box.indexOf("if (!query.value.trim())", runAt);
+    expect(emptyAt, "run()'s empty-query branch exists").toBeGreaterThan(-1);
+    expect(box.slice(emptyAt, emptyAt + 260), "the empty-query branch resets the snippet registry").toContain(
+      "resetSearchSnippetScrollShells()",
+    );
+    const unmountAt = box.indexOf("onBeforeUnmount(");
+    expect(unmountAt, "the unmount hook exists").toBeGreaterThan(-1);
+    expect(box.slice(unmountAt, unmountAt + 200), "unmount resets the snippet registry").toContain(
+      "resetSearchSnippetScrollShells()",
+    );
   });
 });

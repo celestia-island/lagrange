@@ -416,6 +416,51 @@ describe("docsMain boot — diagram pane scroll shells across toggles", () => {
     ).toBe(1);
     vi.unstubAllGlobals();
   });
+
+  // R1: the leaving generation's handle must not linger in the registry until
+  // the next reconcile. The card's swap-settle handler (HkDirectionalSwap's
+  // `swap` emit, after the exchange) prunes dead handles on both registries.
+  // MUT:swap-settle-prune — deleting the onSwap prune leaves the stale handle
+  // in the registry and reds the settle assertions below.
+  it("retires the leaving generation's handles when the pane exchange settles", { timeout: 20000 }, async () => {
+    fixture();
+    vi.stubGlobal("location", { assign: vi.fn(), replace: vi.fn() });
+    vi.stubGlobal("navigator", {
+      clipboard: { writeText: async () => {} },
+      language: "en",
+      languages: ["en"],
+      userAgent: "vitest",
+    });
+    await boot();
+    expect(diagramPreviewScrollHandleCount(), "the boot pass registers the initial preview").toBe(1);
+    expect(codeScrollHandleCount(), "the boot pass registers the body's fenced card").toBe(1);
+
+    clickPane("Source");
+    await vi.waitFor(() => {
+      expect(document.querySelectorAll(".lagrange-docs-diagram-pane").length).toBe(1);
+    });
+    // The leaving preview pane has unmounted; the settle prune retires its
+    // handle (without the settle prune it stays at 1 until the next toggle).
+    await vi.waitFor(() => {
+      expect(diagramPreviewScrollHandleCount(), "the leaving preview's handle is retired at settle").toBe(0);
+    }, { timeout: 3000 });
+    expect(codeScrollHandleCount(), "the fresh source card + the fenced card stay live").toBe(2);
+
+    clickPane("Preview");
+    await vi.waitFor(() => {
+      const pane = document.querySelector<HTMLElement>(".lagrange-docs-diagram-pane[data-pane='preview']");
+      expect(pane, "the fresh preview pane is on stage").not.toBeNull();
+      expect(pane!.querySelector(".lagrange-docs-diagram-scroll"), "the fresh preview is wrapped").not.toBeNull();
+    });
+    await vi.waitFor(() => {
+      expect(document.querySelectorAll(".lagrange-docs-diagram-pane").length).toBe(1);
+    });
+    await vi.waitFor(() => {
+      expect(codeScrollHandleCount(), "the leaving source pane's code handle is retired at settle").toBe(1);
+    }, { timeout: 3000 });
+    expect(diagramPreviewScrollHandleCount(), "the fresh preview handle stays live").toBe(1);
+    vi.unstubAllGlobals();
+  });
 });
 
 describe("docsMain boot — live example cards", () => {

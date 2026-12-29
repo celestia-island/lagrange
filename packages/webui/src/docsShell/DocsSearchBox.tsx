@@ -37,6 +37,7 @@ import {
   computed,
   defineComponent,
   onMounted,
+  onBeforeUnmount,
   ref,
   watchEffect,
   type PropType,
@@ -53,7 +54,7 @@ import { Search } from "lucide-vue-next";
 import type { DocsSiteMeta } from "./types";
 import { DocsSearch, tokenizeQuery, type Hit } from "./search";
 import { buildSnippetView } from "./snippet";
-import { mountSearchSnippetScrollShells } from "./scrollShells";
+import { mountSearchSnippetScrollShells, resetSearchSnippetScrollShells } from "./scrollShells";
 
 export const DocsSearchBox = defineComponent({
   name: "LagrangeDocsSearchBox",
@@ -106,12 +107,18 @@ export const DocsSearchBox = defineComponent({
 
     function close() {
       open.value = false;
+      // The results subtree leaves the DOM on the next render; detach its
+      // snippet rail handles now so the registry does not hold them until
+      // the next search. The next search's ref callback re-wraps the fresh
+      // tables.
+      resetSearchSnippetScrollShells();
     }
 
     function clear() {
       query.value = "";
       hits.value = null;
       failed.value = false;
+      resetSearchSnippetScrollShells();
       seq += 1; // invalidate any in-flight query
       // The invalidated run's `finally` will NOT reset `busy` (it checks
       // the token), so reset it here — otherwise `busy` leaks true and
@@ -138,6 +145,7 @@ export const DocsSearchBox = defineComponent({
       busy.value = false;
       if (!query.value.trim()) {
         hits.value = null;
+        resetSearchSnippetScrollShells();
         // The modal stays open on every viewport (see `clear()`).
         return;
       }
@@ -177,6 +185,13 @@ export const DocsSearchBox = defineComponent({
 
     onMounted(() => {
       mounted.value = true;
+    });
+
+    // A soft navigation (or any unmount of the header) tears the search
+    // panel down without a modal dismissal; the snippet registry must not
+    // outlive the component (the close / results-clear paths cover the rest).
+    onBeforeUnmount(() => {
+      resetSearchSnippetScrollShells();
     });
 
     // The shell's state attributes are written imperatively, after mount:
