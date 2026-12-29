@@ -228,7 +228,18 @@ describe("search snippet shell wiring (source shape)", () => {
     // a one-shot mount: every search re-render must re-run it.
     const resultsAt = box.indexOf("lagrange-docs-search-results");
     expect(resultsAt).toBeGreaterThan(-1);
-    expect(box.slice(resultsAt, resultsAt + 900)).toContain("mountSearchSnippetScrollShells(el)");
+    expect(box.slice(resultsAt, resultsAt + 1600)).toContain("mountSearchSnippetScrollShells(el)");
+    // The real HkModal close-phase content hold replays this vnode and calls
+    // the function ref again one tick after close(): the ref only registers
+    // while the panel is open, so the replay cannot undo close()'s reset
+    // (S1-3; the behavioral pin is docsSearchBox.modal.test.tsx).
+    // MUT:snippet-close-ref-guard — deleting the open guard reds this slice
+    // and the real-HkModal timeline test.
+    const refAt = box.indexOf("ref={(el) => {");
+    expect(refAt, "the results ref callback exists").toBeGreaterThan(-1);
+    const refBody = box.slice(refAt, refAt + 700);
+    expect(refBody).toContain("!open.value");
+    expect(refBody).toContain("mountSearchSnippetScrollShells(el)");
   });
 
   // R6: the registry must not hold a closed panel's handles until the next

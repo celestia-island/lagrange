@@ -172,8 +172,8 @@ describe("mountDiagramPreviewScrollShells", () => {
   // re-arming the surviving one reads two wrappers (or stacked rails).
   // The fixture host has NO `data-overlay` — the earliest crash point (after
   // the wrap, before the flag): the recovery must restore the flag AND the
-  // rails (MUT:shell-half-upgrade-overlay — deleting the recovery branch's
-  // setAttribute reds the flag assertion).
+  // rails (MUT:shell-half-upgrade-overlay — deleting the post-attach
+  // setAttribute reds the flag assertions).
   it("re-arms a half-upgraded preview: a wrapped preview with no registered handle gets its flag and rails back, never two hosts", () => {
     const body = bodyWith(
       '<div class="lg-diagram"><div class="lagrange-docs-diagram-scroll">'
@@ -189,6 +189,37 @@ describe("mountDiagramPreviewScrollShells", () => {
     expect(wrapper.getAttribute("data-overlay"), "the recovery restores the first-mount overlay flag").toBe("1");
     expect(railState(wrapper)).toEqual({ tracks: 2, horizontal: 1, vertical: 1, thumbs: 2 });
     expect(wrapper.querySelector<HTMLElement>(".lg-diagram-preview")!.tabIndex).toBe(0);
+  });
+
+  // S3-1: a repeated attach crash on a recovered host must leave
+  // `[data-overlay]` ABSENT — the native bar stays visible instead of being
+  // hidden with no overlay rails — register no handle, and a later
+  // successful pass still recovers the surviving host.
+  it("leaves [data-overlay] off when a recovery attach fails again, and recovers on the next pass", () => {
+    document.body.innerHTML = '<div class="lagrange-docs-body"></div>';
+    const body = document.querySelector<HTMLElement>(".lagrange-docs-body")!;
+    mountDiagramPreviewScrollShells(document); // settle stale registry entries
+    const before = diagramPreviewScrollHandleCount();
+    body.innerHTML =
+      '<div class="lg-diagram"><div class="lagrange-docs-diagram-scroll">'
+      + '<div class="hk-scrollbar-track" data-axis="horizontal"><div class="hk-scrollbar-thumb"></div></div>'
+      + '<div class="lg-diagram-preview"><div class="lg-diagram-canvas"></div></div>'
+      + "</div></div>";
+    const wrapper = body.querySelector<HTMLElement>(".lagrange-docs-diagram-scroll")!;
+    try {
+      attachControl.fail = true;
+      expect(() => mountDiagramPreviewScrollShells(document)).toThrow();
+    } finally {
+      attachControl.fail = false;
+    }
+    expect(wrapper.getAttribute("data-overlay"), "no flag while no overlay rails are attached").toBeNull();
+    expect(diagramPreviewScrollHandleCount(), "a failed recovery registers no handle").toBe(before);
+    expect(wrapper.querySelectorAll(".hk-scrollbar-track").length, "orphan rails were cleared").toBe(0);
+
+    mountDiagramPreviewScrollShells(document);
+    expect(wrapper.getAttribute("data-overlay")).toBe("1");
+    expect(wrapper.querySelectorAll(".hk-scrollbar-track").length).toBe(2);
+    expect(diagramPreviewScrollHandleCount()).toBe(before + 1);
   });
 });
 

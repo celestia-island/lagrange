@@ -161,7 +161,7 @@ describe("mountCodeScrollShells", () => {
     // host has NO `data-overlay` (the earliest crash point: after the wrap,
     // before the flag), so the recovery must restore the flag and the
     // keyboard reachability too (MUT:code-scroll-half-upgrade-overlay —
-    // deleting the recovery branch's setAttribute reds the flag assertion).
+    // deleting the post-attach setAttribute reds the flag assertions).
     const body = bodyWith(
       '<div class="lagrange-docs-code-scroll">'
       + '<div class="hk-scrollbar-track" data-axis="horizontal"><div class="hk-scrollbar-thumb"></div></div>'
@@ -180,6 +180,36 @@ describe("mountCodeScrollShells", () => {
     expect(wrapper.querySelectorAll(".hk-scrollbar-thumb").length).toBe(1);
     expect(wrapper.querySelector("pre.hk-code-highlight-code")).toBeTruthy();
     expect(wrapper.querySelector<HTMLElement>("pre.hk-code-highlight-code")!.tabIndex).toBe(0);
+  });
+
+  // S3-1: a repeated attach crash on a recovered host leaves `[data-overlay]`
+  // absent (native bar visible, not hidden without rails), registers no
+  // handle, and the next successful pass still recovers the surviving host.
+  it("leaves [data-overlay] off when a recovery attach fails again, and recovers on the next pass", () => {
+    document.body.innerHTML = '<div class="lagrange-docs-body"></div>';
+    const body = document.querySelector<HTMLElement>(".lagrange-docs-body")!;
+    mountCodeScrollShells(document); // settle stale registry entries
+    const before = codeScrollHandleCount();
+    body.innerHTML =
+      '<div class="lagrange-docs-code-scroll">'
+      + '<div class="hk-scrollbar-track" data-axis="horizontal"><div class="hk-scrollbar-thumb"></div></div>'
+      + "<pre class=\"hk-code-highlight-code\"><code>rustls = 1</code></pre>"
+      + "</div>";
+    const wrapper = body.querySelector<HTMLElement>(".lagrange-docs-code-scroll")!;
+    try {
+      attachControl.fail = true;
+      expect(() => mountCodeScrollShells(document)).toThrow();
+    } finally {
+      attachControl.fail = false;
+    }
+    expect(wrapper.getAttribute("data-overlay"), "no flag while no overlay rails are attached").toBeNull();
+    expect(codeScrollHandleCount(), "a failed recovery registers no handle").toBe(before);
+    expect(wrapper.querySelectorAll(".hk-scrollbar-track").length, "orphan rails were cleared").toBe(0);
+
+    mountCodeScrollShells(document);
+    expect(wrapper.getAttribute("data-overlay")).toBe("1");
+    expect(wrapper.querySelectorAll(".hk-scrollbar-track").length).toBe(1);
+    expect(codeScrollHandleCount()).toBe(before + 1);
   });
 });
 

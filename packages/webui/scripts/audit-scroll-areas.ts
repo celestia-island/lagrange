@@ -164,9 +164,9 @@ export const ALLOWLIST: AllowEntry[] = [
   },
   {
     mode: "selector",
-    value: ".lagrange-docs-snippet-scroll > table",
+    value: ".lagrange-docs-snippet-scroll>table",
     reason:
-      "runtime upgrade shell host's inner scroller: the search reconcile wraps every markdown table inside a search hit snippet in this rail host (.lagrange-docs-snippet-scroll) and attaches the family overlay scrollbar; the table's overflow-x lives under this host because the search surface is client-rendered only (docsShell.scss, searchSnippetScrollShell.test.ts). EXACT selector (the compiled overflow rule, not a family): a descendant rule like .lagrange-docs-snippet-scroll table p is a separate surface and stays reported",
+      "runtime upgrade shell host's inner scroller: the search reconcile wraps every markdown table inside a search hit snippet in this rail host (.lagrange-docs-snippet-scroll) and attaches the family overlay scrollbar; the table's overflow-x lives under this host because the search surface is client-rendered only (docsShell.scss, searchSnippetScrollShell.test.ts). EXACT selector in the shipped (minified) form .lagrange-docs-snippet-scroll>table — comparison strips combinator whitespace, so the expanded .lagrange-docs-snippet-scroll > table is the same selector; a descendant rule like .lagrange-docs-snippet-scroll table p is a separate surface and stays reported",
   },
   {
     mode: "selector",
@@ -211,13 +211,15 @@ export function selectorHasClass(selector: string, cls: string): boolean {
  *  state, descendants) — boundary-safe, so a lookalike suffix class is NOT
  *  the family; a non-class value (an element selector with `:not()`) is
  *  matched as a substring; a `selector` value must equal the whole
- *  whitespace-normalized segment exactly (no ancestor/descendant widening). */
+ *  normalized selector segment exactly (no ancestor/descendant widening),
+ *  with both sides run through the same combinator-whitespace normalizer so
+ *  the expanded SCSS form and the minified shipped form compare equal. */
 export function allowlistedSelector(segment: string, allowlist: AllowEntry[] = ALLOWLIST): AllowEntry | null {
   for (const entry of allowlist) {
     if (entry.mode === "class" && selectorHasClass(segment, entry.value)) return entry;
     if (entry.mode === "prefix" && new RegExp(`(^|[\\s,+>~(])\\.${escapeRegExp(entry.value)}`).test(segment)) return entry;
     if (entry.mode === "family" && (entry.value.startsWith(".") ? selectorHasClass(segment, entry.value.slice(1)) : segment.includes(entry.value))) return entry;
-    if (entry.mode === "selector" && segment === entry.value) return entry;
+    if (entry.mode === "selector" && normalizeSelectorSegment(segment) === normalizeSelectorSegment(entry.value)) return entry;
   }
   return null;
 }
@@ -404,7 +406,46 @@ export function selectorSegments(selector: string): string[] {
     }
   }
   segments.push(selector.slice(start));
-  return segments.map((s) => s.replace(/\s+/g, " ").trim()).filter((s) => s.length > 0);
+  return segments.map(normalizeSelectorSegment).filter((s) => s.length > 0);
+}
+
+/** Canonical selector text for comparison: whitespace collapsed and trimmed,
+ *  and the combinators `>`, `+`, `~` written without surrounding spaces — the
+ *  minifier drops those spaces, so `.a > .b` (SCSS output) and `.a>.b` (Vite
+ *  build) are the SAME selector and must compare equal. Quotes are copied
+ *  literally so an attribute value's spaces/combinators are never rewritten. */
+export function normalizeSelectorSegment(segment: string): string {
+  let out = "";
+  let quote: string | null = null;
+  for (let i = 0; i < segment.length; i += 1) {
+    const ch = segment[i]!;
+    if (quote !== null) {
+      out += ch;
+      if (ch === "\\" && i + 1 < segment.length) {
+        out += segment[i + 1]!;
+        i += 1;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      out += ch;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      let j = i + 1;
+      while (j < segment.length && /\s/.test(segment[j]!)) j += 1;
+      const prev = out[out.length - 1];
+      const next = segment[j];
+      if (prev !== undefined && next !== undefined && !/[>+~]/.test(prev) && !/[>+~]/.test(next)) out += " ";
+      i = j - 1;
+      continue;
+    }
+    out += ch;
+  }
+  return out.trim();
 }
 
 const AXIS_SCROLL_RE = /^overflow(?:-x|-y)?$/i;
@@ -834,8 +875,10 @@ export const BASELINE_COMMENT = [
   "ships no scrollbar contract to trust, so this audit observes the landed CSS.",
   "Allowlist entries cover exactly these named groups: the lagrange runtime",
   "upgrade shell family entries (the table/code shells whose boot pass re-writes",
-  "the host in place), the shell-host exact-selector entries (the diagram-",
-  "preview / live-stage / search-snippet shell hosts — one exact selector each,",
+  "the host in place), the shell-host exact-selector entries (the compiled",
+  "diagram-preview / live-stage host rules — documented host selectors with no",
+  "overflow rule today — and the search-snippet shell's inner table scroller;",
+  "one exact selector each, compared after combinator-whitespace normalization,",
   "never descendants), the pre-boot scroller exact-selector entries of the two",
   "SSR shells (whose base rules must name the viewport class because the shell",
   "class does not exist before the script runs), xterm's own viewport (a",
@@ -1022,12 +1065,17 @@ export function selftest(log: (line: string) => void, warn: (line: string) => vo
   //     the body prefix (`.lg-diagram-preview p`,
   //     `.lagrange-docs-body .lagrange-docs-diagram-scroll .katex`), stay
   //     reported, never silently exempted (no family-width widening; relaxing
-  //     `===` to `startsWith` reds the body-prefixed negatives).
+  //     `===` to `startsWith` reds the body-prefixed negatives). The selector
+  //     comparison normalizes combinator whitespace: the expanded SCSS form
+  //     `.a > table` and the minified shipped form `.a>table` are the same
+  //     selector (both fixtures below are exempt; without normalization the
+  //     unspaced one reports).
   const shells = cssScrollFindings(
     [
       ".lagrange-docs-body .lagrange-docs-diagram-scroll { overflow: auto; }",
       ".lagrange-docs-body .lagrange-docs-live-scroll { overflow: auto; }",
       ".lagrange-docs-snippet-scroll > table { overflow-x: auto; }",
+      ".lagrange-docs-snippet-scroll>table { overflow-x: auto; }",
       ".lagrange-docs-body .lg-diagram-preview { overflow: auto; }",
       ".lagrange-docs-body .lg-live-stage { overflow: auto; }",
       ".lagrange-docs-snippet-scroll-impersonator { overflow-x: auto; }",
@@ -1047,7 +1095,7 @@ export function selftest(log: (line: string) => void, warn: (line: string) => vo
   const exemptTargets = [
     ".lagrange-docs-body .lagrange-docs-diagram-scroll",
     ".lagrange-docs-body .lagrange-docs-live-scroll",
-    ".lagrange-docs-snippet-scroll > table",
+    ".lagrange-docs-snippet-scroll>table",
     ".lagrange-docs-body .lg-diagram-preview",
     ".lagrange-docs-body .lg-live-stage",
   ];

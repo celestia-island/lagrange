@@ -86,7 +86,19 @@ describe("css findings", () => {
   });
 
   it("splits selector lists on top-level commas only", () => {
-    expect(selectorSegments(".a:not(.b, .c), .d[e='f,g'] > .h")).toEqual([".a:not(.b, .c)", ".d[e='f,g'] > .h"]);
+    expect(selectorSegments(".a:not(.b, .c), .d[e='f,g'] > .h")).toEqual([".a:not(.b, .c)", ".d[e='f,g']>.h"]);
+  });
+
+  // MUT:selector-combinator-normalization — the Vite build emits the minified
+  // `.a>.b` form while expanded SCSS emits `.a > .b`; both must normalize to
+  // one comparable segment (S1-1: without this the real audit flagged
+  // `.lagrange-docs-snippet-scroll>table` as NEW).
+  it("normalizes combinator whitespace to the minified selector form", () => {
+    expect(selectorSegments(".a > .b")).toEqual([".a>.b"]);
+    expect(selectorSegments(".a + .b, .c ~ .d")).toEqual([".a+.b", ".c~.d"]);
+    expect(selectorSegments(".a > .b > .c")).toEqual([".a>.b>.c"]);
+    // Quoted attribute contents are copied literally.
+    expect(selectorSegments('.x[data-q="a > b"] > .y')).toEqual(['.x[data-q="a > b"]>.y']);
   });
 });
 
@@ -161,6 +173,11 @@ describe("allowlist", () => {
     expect(allowlistedSelector(".lagrange-docs-body .lagrange-docs-diagram-scroll")).not.toBeNull();
     expect(allowlistedSelector(".lagrange-docs-body .lagrange-docs-live-scroll")).not.toBeNull();
     expect(allowlistedSelector(".lagrange-docs-snippet-scroll > table")).not.toBeNull();
+    // Both written forms are the same selector: expanded SCSS and the
+    // minified Vite build (S1-1 regression).
+    expect(allowlistedSelector(".lagrange-docs-snippet-scroll>table")).not.toBeNull();
+    expect(cssScrollFindings(".lagrange-docs-snippet-scroll > table { overflow-x: auto; }", "x.css")).toHaveLength(0);
+    expect(cssScrollFindings(".lagrange-docs-snippet-scroll>table { overflow-x: auto; }", "x.css")).toHaveLength(0);
     // The shell-host entries are exact too: a descendant rule under the host
     // (body-prefixed or not) is a separate surface and stays reported.
     expect(allowlistedSelector(".lagrange-docs-body .lagrange-docs-diagram-scroll .katex")).toBeNull();
@@ -725,7 +742,7 @@ describe("the committed baseline", () => {
     expect(fingerprints).not.toContain("css | client | .lagrange-docs-body .lg-live-stage | overflow: auto");
     expect(allowlistedSelector(".lagrange-docs-body .lg-diagram-preview")).not.toBeNull();
     expect(allowlistedSelector(".lagrange-docs-body .lg-live-stage")).not.toBeNull();
-    expect(allowlistedSelector(".lagrange-docs-snippet-scroll > table")).not.toBeNull();
+    expect(allowlistedSelector(".lagrange-docs-snippet-scroll>table")).not.toBeNull();
     expect(fingerprints).toContain("css | client | .lagrange-docs-body pre:not(.hk-code-highlight-code) | overflow: auto");
     expect(fingerprints).toContain("css | client | .hk-scroll-container[data-axis=horizontal]>.hk-scroll-container-viewport | overflow: auto hidden");
     expect(fingerprints).toContain("css | engine | .hk-code-highlight-code | overflow-x: auto");

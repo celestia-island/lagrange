@@ -336,6 +336,51 @@ describe("docsMain boot — diagram pane scroll shells across toggles", () => {
     radio!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
   };
 
+  /** Model real leave timing in happy-dom (which loads no stylesheets): Vue's
+   *  Transition reads transitionDuration via getComputedStyle on the leaving
+   *  element, and matchMedia decides HkDirectionalSwap's motionDuration. The
+   *  two scenarios below mirror the adversarial probe: reduced motion
+   *  (40ms swap emit vs 150ms CSS leave) and 80ms rAF frames (340ms emit vs
+   *  a 300ms leave that finishes later). */
+  function installTransitionTiming(opts: { reduced: boolean; leaveDuration: string; frameDelay?: number }): () => void {
+    const original = window.getComputedStyle.bind(window);
+    const styleSpy = vi.spyOn(window, "getComputedStyle").mockImplementation((el: Element, pseudo?: string | null) => {
+      const styles = original(el, pseudo) as unknown as Record<string, unknown>;
+      if ((el as HTMLElement).classList?.contains("hk-dswap-leave-active")) {
+        return new Proxy(styles, {
+          get(target, prop) {
+            if (prop === "transitionDuration") return opts.leaveDuration;
+            if (prop === "transitionDelay") return "0s";
+            if (prop === "transitionProperty") return "opacity";
+            if (prop === "animationDuration" || prop === "animationDelay" || prop === "animationName") return "";
+            const value = target[prop as string];
+            return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+          },
+        }) as unknown as CSSStyleDeclaration;
+      }
+      return styles as unknown as CSSStyleDeclaration;
+    });
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: opts.reduced && query.includes("prefers-reduced-motion"),
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    }));
+    if (opts.frameDelay !== undefined) {
+      vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) =>
+        setTimeout(() => cb(performance.now()), opts.frameDelay!) as unknown as number);
+      vi.stubGlobal("cancelAnimationFrame", (id: number) => clearTimeout(id));
+    }
+    return () => {
+      styleSpy.mockRestore();
+      vi.unstubAllGlobals();
+    };
+  }
+
   // END-TO-END non-regression test for the production boot flow, NOT a
   // discriminator for the deferred-root mechanism: in the normal
   // HkDirectionalSwap Transition path Vue fires the pane ref callback twice
@@ -417,12 +462,16 @@ describe("docsMain boot — diagram pane scroll shells across toggles", () => {
     vi.unstubAllGlobals();
   });
 
-  // R1: the leaving generation's handle must not linger in the registry until
-  // the next reconcile. The card's swap-settle handler (HkDirectionalSwap's
-  // `swap` emit, after the exchange) prunes dead handles on both registries.
-  // MUT:swap-settle-prune — deleting the onSwap prune leaves the stale handle
-  // in the registry and reds the settle assertions below.
-  it("retires the leaving generation's handles when the pane exchange settles", { timeout: 20000 }, async () => {
+  // R1: the card body's MutationObserver prunes the registries on the DOM
+  // removal of the leaving generation. Under happy-dom (no CSS loaded) Vue's
+  // Transition leave resolves in ~2ms rAF, so this case pins the prune wiring
+  // (initial 1 -> source removal 0, source code 2; preview removal -> code 1,
+  // preview 1) but is NOT a timing discriminator by itself; the reduced-motion
+  // 150ms and slow-rAF 80ms cases below are (the removed swap-emit prune
+  // failed both of them).
+  // MUT:observer-removal-prune — deleting the observer's prune calls leaves
+  // the stale handle in the registry and reds the assertions below.
+  it("retires the leaving generation's handles once the leaving pane has left the DOM", { timeout: 20000 }, async () => {
     fixture();
     vi.stubGlobal("location", { assign: vi.fn(), replace: vi.fn() });
     vi.stubGlobal("navigator", {
@@ -439,10 +488,10 @@ describe("docsMain boot — diagram pane scroll shells across toggles", () => {
     await vi.waitFor(() => {
       expect(document.querySelectorAll(".lagrange-docs-diagram-pane").length).toBe(1);
     });
-    // The leaving preview pane has unmounted; the settle prune retires its
-    // handle (without the settle prune it stays at 1 until the next toggle).
+    // The leaving preview pane has left the DOM; the observer prune retires
+    // its handle (without it the handle stays at 1 until the next toggle).
     await vi.waitFor(() => {
-      expect(diagramPreviewScrollHandleCount(), "the leaving preview's handle is retired at settle").toBe(0);
+      expect(diagramPreviewScrollHandleCount(), "the leaving preview's handle is retired after DOM removal").toBe(0);
     }, { timeout: 3000 });
     expect(codeScrollHandleCount(), "the fresh source card + the fenced card stay live").toBe(2);
 
@@ -456,10 +505,69 @@ describe("docsMain boot — diagram pane scroll shells across toggles", () => {
       expect(document.querySelectorAll(".lagrange-docs-diagram-pane").length).toBe(1);
     });
     await vi.waitFor(() => {
-      expect(codeScrollHandleCount(), "the leaving source pane's code handle is retired at settle").toBe(1);
+      expect(codeScrollHandleCount(), "the leaving source pane's code handle is retired after DOM removal").toBe(1);
     }, { timeout: 3000 });
     expect(diagramPreviewScrollHandleCount(), "the fresh preview handle stays live").toBe(1);
     vi.unstubAllGlobals();
+  });
+
+  // S1-2 timing discriminator (reduced motion): the swap emit fires at ~40ms
+  // (motionDuration()=0 + 40) while the CSS leave still runs 150ms plus the
+  // rAF frames. The removed swap-emit prune saw the leaving pane still
+  // connected (final handle count 2 in the adversarial probe); the observer
+  // prunes after the real removal, so the final count is 0.
+  // MUT:observer-removal-prune — deleting the observer prune leaves 1 here.
+  it("retires the leaving preview handle under reduced motion (150ms leave after the 40ms swap emit)", { timeout: 20000 }, async () => {
+    fixture();
+    vi.stubGlobal("location", { assign: vi.fn(), replace: vi.fn() });
+    vi.stubGlobal("navigator", {
+      clipboard: { writeText: async () => {} },
+      language: "en",
+      languages: ["en"],
+      userAgent: "vitest",
+    });
+    await boot();
+    expect(diagramPreviewScrollHandleCount(), "the boot pass registers the initial preview").toBe(1);
+    const restoreTiming = installTransitionTiming({ reduced: true, leaveDuration: "0.15s" });
+    try {
+      clickPane("Source");
+      await vi.waitFor(() => {
+        expect(document.querySelectorAll(".lagrange-docs-diagram-pane").length).toBe(1);
+      }, { timeout: 5000 });
+      await vi.waitFor(() => {
+        expect(diagramPreviewScrollHandleCount(), "the leaving preview's handle is retired after the 150ms leave").toBe(0);
+      }, { timeout: 3000 });
+    } finally {
+      restoreTiming();
+    }
+  });
+
+  // S1-2 timing discriminator (slow frames): 80ms rAF frames push a 300ms CSS
+  // leave past the 340ms swap emit (the adversarial probe's final=2); the
+  // observer still retires at the actual removal, final=0.
+  it("retires the leaving preview handle with 80ms rAF frames (removal lands after the 340ms swap emit)", { timeout: 20000 }, async () => {
+    fixture();
+    vi.stubGlobal("location", { assign: vi.fn(), replace: vi.fn() });
+    vi.stubGlobal("navigator", {
+      clipboard: { writeText: async () => {} },
+      language: "en",
+      languages: ["en"],
+      userAgent: "vitest",
+    });
+    await boot();
+    expect(diagramPreviewScrollHandleCount(), "the boot pass registers the initial preview").toBe(1);
+    const restoreTiming = installTransitionTiming({ reduced: false, leaveDuration: "0.3s", frameDelay: 80 });
+    try {
+      clickPane("Source");
+      await vi.waitFor(() => {
+        expect(document.querySelectorAll(".lagrange-docs-diagram-pane").length).toBe(1);
+      }, { timeout: 5000 });
+      await vi.waitFor(() => {
+        expect(diagramPreviewScrollHandleCount(), "the leaving preview's handle is retired after the slow-frame leave").toBe(0);
+      }, { timeout: 3000 });
+    } finally {
+      restoreTiming();
+    }
   });
 });
 

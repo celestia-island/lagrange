@@ -61,10 +61,12 @@
 //     re-reads the thumb geometry when a hidden stage is shown;
 //   - the search snippet is client-rendered only (DocsSearchBox renders
 //     after mount), and every search re-render replaces the snippet's
-//     `innerHTML`: DocsSearchBox calls the pass from the results list's ref
-//     callback, so each render wraps its fresh tables and retires the dead
-//     ones; the close / results-clear paths call resetSearchSnippetScrollShells
-//     so the registry does not hold the results' handles until the next search.
+//     `innerHTML`: DocsSearchBox calls the search pass from the results list's ref
+//     callback while the panel is open, so each render wraps its fresh tables
+//     and retires the dead ones. The close / results-clear paths call
+//     resetSearchSnippetScrollShells; HkModal's closing content hold replays
+//     the results vnode (calling the function ref again), and the ref's
+//     `open` guard keeps that replay from re-arming the held tables.
 //
 // WHY A SEPARATE MODULE (the two older shells stay in docsMain.ts):
 // DocsSearchBox needs the snippet reconcile at its own render point, and
@@ -102,19 +104,21 @@ export function searchSnippetScrollHandleCount(): number {
 }
 
 /** Retire diagram-preview registry entries whose scroller has left the
- *  document — docsMain's swap-settle handler calls this once the leaving
- *  generation has unmounted, instead of leaving its handle in the registry
- *  until the next reconcile. */
+ *  document — docsMain's card-body MutationObserver calls this after the
+ *  leaving generation has been removed from the DOM (the real removal signal,
+ *  not a timer), instead of leaving its handle in the registry until the next
+ *  reconcile. */
 export function pruneDiagramPreviewScrollHandles(): void {
   pruneDead(diagramPreviewHandles);
 }
 
 /** Drop every live snippet handle and detach its rails immediately.
  *  DocsSearchBox calls this on the panel's close / results-clear paths: the
- *  results subtree leaves the DOM without another reconcile (and the close
- *  animation's content hold serves the last render briefly), so a
- *  connected-only prune could not see it. The next render's ref callback
- *  re-wraps the fresh tables. */
+ *  results subtree is unmounted or re-rendered without another reconcile
+ *  (and the close animation's content hold serves the last render briefly), so
+ *  a connected-only prune could not see it. The next open render's ref
+ *  callback re-wraps the fresh tables (the ref does not re-arm while the
+ *  panel is closed). */
 export function resetSearchSnippetScrollShells(): void {
   for (const entry of searchSnippetHandles) entry.handle.detach();
   searchSnippetHandles.length = 0;
@@ -148,22 +152,26 @@ function armShell(el: HTMLElement, hostClass: string, axis: "both" | "horizontal
     host.className = hostClass;
     el.replaceWith(host);
     host.appendChild(el);
-    host.setAttribute("data-overlay", "1");
   } else {
     // A crashed attach may have left orphan rails in the host — start
-    // clean, so the re-arm below yields exactly one set. Re-assert the
-    // overlay flag too: a crash between the wrap and the setAttribute above
-    // leaves a surviving host without `[data-overlay]`, and the recovery
-    // must land the SAME first-mount state (MUT:shell-half-upgrade-overlay —
-    // the half-upgrade tests construct the host without the flag).
-    host.setAttribute("data-overlay", "1");
+    // clean, so the re-arm below yields exactly one set. The overlay flag is
+    // NOT asserted until the attach succeeds: a repeated attach crash on a
+    // recovered host must not leave the native bar hidden with no rail (the
+    // native bar stays visible while `[data-overlay]` is absent).
+    host.removeAttribute("data-overlay");
     host.querySelectorAll(".hk-scrollbar-track").forEach((track) => track.remove());
   }
   // Keyboard-reachable scrolling, matching the table shell's viewport (a
   // bare div/pre scroller is otherwise unreachable by Tab). Set on both
   // branches: a crash between the wrap and this line leaves it unset.
   el.tabIndex = 0;
-  return attachOverlayScrollbars(el, { axis, host });
+  const handle = attachOverlayScrollbars(el, { axis, host });
+  // Hide the native bar only after the overlay rails are attached: the flag
+  // is the "upgrade succeeded" state ([data-overlay] hides the native bar).
+  // MUT:shell-half-upgrade-overlay — deleting this leaves the half-upgrade
+  // fixtures' flag assertions red (fixtures construct the host without it).
+  host.setAttribute("data-overlay", "1");
+  return handle;
 }
 
 /**
@@ -184,14 +192,15 @@ function armShell(el: HTMLElement, hostClass: string, axis: "both" | "horizontal
  * fresh preview box, the source pane's call keeps the dead-handle prune
  * flowing; the hydrated card's panes re-render from the server HTML on every
  * toggle, so both panes drive the reconcile). `pruneDead` drops handles whose
- * scroller has left the DOM. On the default HkDirectionalSwap path the swap's
- * leaving generation stays connected through its 300ms exchange (no `mode`),
- * so the ref-time prune sees it alive; docsMain's swap-settle handler
- * (HkDirectionalSwap's `swap` emit) calls pruneDiagramPreviewScrollHandles
- * once the exchange has settled and retires it — under rapid <300ms toggles
- * the last swap's settle prune (or a later reconcile) does. On the
- * disabled/suppress branch (no Transition) the old item unmounts synchronously
- * in the same patch, so a deferred pass can prune it right away. The ref
+ * scroller has left the DOM. On the default HkDirectionalSwap path the leaving
+ * generation stays connected through its CSS leave (300ms default / 150ms
+ * reduced-motion, no `mode`) plus the leave rAF frames, so the ref-time prune
+ * sees it alive; docsMain's card-body MutationObserver calls
+ * pruneDiagramPreviewScrollHandles when Vue actually removes the leaving node
+ * from the DOM (the `swap` emit is a timer — motionDuration()+40 — not the
+ * removal moment). On the disabled/suppress branch (no Transition) the old
+ * item unmounts synchronously in the same patch, so the observer catches it
+ * too (a deferred pass can also prune it right away). The ref
  * callback runs while the pane still sits inside the swap's detached
  * `.hk-dswap-item` (Vue inserts the item only after its children mount), so
  * this pass defers a disconnected Element root one microtask — after the
@@ -215,7 +224,9 @@ export function mountDiagramPreviewScrollShells(root: ParentNode = document): vo
         // The ref-callback call's sync error boundary (Vue's
         // callWithErrorHandling) already returned when this microtask runs;
         // an attach throw escaping here would be an uncaught top-level error.
-        // Isolate it the way the boot upgrade list does — logged, not silent.
+        // Isolate the whole deferred pass the way the boot upgrade list does
+        // (one throwing element stops the rest of that pass; no retry loop;
+        // the next reconcile re-runs it) — logged, not silent.
         console.error("docs hydration: deferred diagram-preview scroll shell failed:", err);
       }
     });

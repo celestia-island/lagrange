@@ -107,10 +107,12 @@ export const DocsSearchBox = defineComponent({
 
     function close() {
       open.value = false;
-      // The results subtree leaves the DOM on the next render; detach its
-      // snippet rail handles now so the registry does not hold them until
-      // the next search. The next search's ref callback re-wraps the fresh
-      // tables.
+      // The results vnode is removed from the live tree on the next render,
+      // but HkModal's closing content hold keeps serving the last rendered
+      // children while the fold runs (and Vue calls a function ref on every
+      // patch of the held vnode). Detach the snippet rails synchronously here
+      // and let the results ref's `open` guard refuse to re-arm while the
+      // panel is closed, so the registry stays empty through the fold.
       resetSearchSnippetScrollShells();
     }
 
@@ -233,7 +235,14 @@ export const DocsSearchBox = defineComponent({
             // function per render re-runs the callback after Vue has patched
             // the subtree — the tables exist by then.
             ref={(el) => {
-              if (el instanceof HTMLElement) mountSearchSnippetScrollShells(el);
+              // While the panel is closed, HkModal's close-phase content hold
+              // replays this vnode and calls the function ref again; registering
+              // here would undo close()'s reset and leave a detached handle in
+              // the registry after the fold (R6/S1-3). `open` is false from
+              // close() onward, so the replay is a no-op; the next open render
+              // re-arms the tables.
+              if (!(el instanceof HTMLElement) || !open.value) return;
+              mountSearchSnippetScrollShells(el);
             }}
           >
             {failed.value && (
