@@ -312,6 +312,7 @@ describe("DocsSearchBox", () => {
     expect(box.getAttribute("data-open")).toBe("false");
   });
 
+
   // Round 7: the field's ✕ is the one dismiss route that bypasses both
   // `run()` and HkPopover. It reset `busy` but not `open`, so an invisible
   // 10×10 popover host and a full-viewport transparent backdrop stayed up

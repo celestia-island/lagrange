@@ -138,9 +138,13 @@ describe("mountLiveStageScrollShells", () => {
 
   // MUT:live-stage-half-upgrade — nesting a second host instead of re-arming
   // the surviving one reads two wrappers (or stacked rails).
-  it("re-arms a half-upgraded stage: a wrapped stage with no registered handle gets its rails back, never two hosts", () => {
+  // The fixture host has NO `data-overlay` (the earliest crash point: after
+  // the wrap, before the flag) — the recovery must restore the flag and the
+  // rails (MUT:shell-half-upgrade-overlay — deleting the recovery branch's
+  // setAttribute reds the flag assertion).
+  it("re-arms a half-upgraded stage: a wrapped stage with no registered handle gets its flag and rails back, never two hosts", () => {
     const body = bodyWith(
-      '<div class="lagrange-docs-live-scroll" data-overlay="1">'
+      '<div class="lagrange-docs-live-scroll">'
       + '<div class="hk-scrollbar-track" data-axis="horizontal"><div class="hk-scrollbar-thumb"></div></div>'
       + '<div class="lg-live-stage"><div class="lg-live-demo"></div></div>'
       + "</div>",
@@ -150,6 +154,7 @@ describe("mountLiveStageScrollShells", () => {
 
     expect(body.querySelectorAll(".lagrange-docs-live-scroll").length).toBe(1);
     const wrapper = body.querySelector<HTMLElement>(".lagrange-docs-live-scroll")!;
+    expect(wrapper.getAttribute("data-overlay"), "the recovery restores the first-mount overlay flag").toBe("1");
     expect(railState(wrapper)).toEqual({ tracks: 2, horizontal: 1, vertical: 1, thumbs: 2 });
     expect(wrapper.querySelector<HTMLElement>(".lg-live-stage")!.tabIndex).toBe(0);
   });

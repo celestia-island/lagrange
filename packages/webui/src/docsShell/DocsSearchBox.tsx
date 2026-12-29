@@ -37,6 +37,7 @@ import {
   computed,
   defineComponent,
   onMounted,
+  onBeforeUnmount,
   ref,
   watchEffect,
   type PropType,
@@ -53,7 +54,7 @@ import { Search } from "lucide-vue-next";
 import type { DocsSiteMeta } from "./types";
 import { DocsSearch, tokenizeQuery, type Hit } from "./search";
 import { buildSnippetView } from "./snippet";
-import { mountSearchSnippetScrollShells } from "./scrollShells";
+import { mountSearchSnippetScrollShells, resetSearchSnippetScrollShells } from "./scrollShells";
 
 export const DocsSearchBox = defineComponent({
   name: "LagrangeDocsSearchBox",
@@ -106,12 +107,20 @@ export const DocsSearchBox = defineComponent({
 
     function close() {
       open.value = false;
+      // The results vnode is removed from the live tree on the next render,
+      // but HkModal's closing content hold keeps serving the last rendered
+      // children while the fold runs (and Vue calls a function ref on every
+      // patch of the held vnode). Detach the snippet rails synchronously here
+      // and let the results ref's `open` guard refuse to re-arm while the
+      // panel is closed, so the registry stays empty through the fold.
+      resetSearchSnippetScrollShells();
     }
 
     function clear() {
       query.value = "";
       hits.value = null;
       failed.value = false;
+      resetSearchSnippetScrollShells();
       seq += 1; // invalidate any in-flight query
       // The invalidated run's `finally` will NOT reset `busy` (it checks
       // the token), so reset it here — otherwise `busy` leaks true and
@@ -138,6 +147,7 @@ export const DocsSearchBox = defineComponent({
       busy.value = false;
       if (!query.value.trim()) {
         hits.value = null;
+        resetSearchSnippetScrollShells();
         // The modal stays open on every viewport (see `clear()`).
         return;
       }
@@ -179,6 +189,13 @@ export const DocsSearchBox = defineComponent({
       mounted.value = true;
     });
 
+    // A soft navigation (or any unmount of the header) tears the search
+    // panel down without a modal dismissal; the snippet registry must not
+    // outlive the component (the close / results-clear paths cover the rest).
+    onBeforeUnmount(() => {
+      resetSearchSnippetScrollShells();
+    });
+
     // The shell's state attributes are written imperatively, after mount:
     // binding them in the template would emit a shape from the server (no
     // viewport there) that the client would then contradict — an attribute
@@ -218,7 +235,14 @@ export const DocsSearchBox = defineComponent({
             // function per render re-runs the callback after Vue has patched
             // the subtree — the tables exist by then.
             ref={(el) => {
-              if (el instanceof HTMLElement) mountSearchSnippetScrollShells(el);
+              // While the panel is closed, HkModal's close-phase content hold
+              // replays this vnode and calls the function ref again; registering
+              // here would undo close()'s reset and leave a detached handle in
+              // the registry after the fold (R6/S1-3). `open` is false from
+              // close() onward, so the replay is a no-op; the next open render
+              // re-arms the tables.
+              if (!(el instanceof HTMLElement) || !open.value) return;
+              mountSearchSnippetScrollShells(el);
             }}
           >
             {failed.value && (

@@ -13,6 +13,21 @@ import { HkDirectionalSwap } from "@celestia-island/hikari";
 
 import { codeScrollHandleCount, mountCodeScrollShells } from "../docsMain";
 
+// The deferred-retry error-isolation probe needs an attach failure without
+// touching the engine itself: delegate to the real attach unless the test
+// switches this flag on (only the error-isolation probe does).
+const attachControl = vi.hoisted(() => ({ fail: false }));
+vi.mock("@celestia-island/hikari", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@celestia-island/hikari")>();
+  return {
+    ...actual,
+    attachOverlayScrollbars: (...args: Parameters<typeof actual.attachOverlayScrollbars>) => {
+      if (attachControl.fail) throw new Error("simulated attach failure");
+      return actual.attachOverlayScrollbars(...args);
+    },
+  };
+});
+
 function bodyWith(html: string): HTMLElement {
   document.body.innerHTML = `<div class="lagrange-docs-body">${html}</div>`;
   return document.querySelector<HTMLElement>(".lagrange-docs-body")!;
@@ -142,9 +157,13 @@ describe("mountCodeScrollShells", () => {
     // The first pass can crash between the wrap and the attach (the upgrade
     // list isolates a throw, and a crash mid-attach can even leave an orphan
     // rail behind). The next pass must re-arm the rail on the SURVIVING box
-    // — not nest a second wrapper, and not stack a second rail.
+    // — not nest a second wrapper, and not stack a second rail. The fixture
+    // host has NO `data-overlay` (the earliest crash point: after the wrap,
+    // before the flag), so the recovery must restore the flag and the
+    // keyboard reachability too (MUT:code-scroll-half-upgrade-overlay —
+    // deleting the post-attach setAttribute reds the flag assertions).
     const body = bodyWith(
-      '<div class="lagrange-docs-code-scroll" data-overlay="1">'
+      '<div class="lagrange-docs-code-scroll">'
       + '<div class="hk-scrollbar-track" data-axis="horizontal"><div class="hk-scrollbar-thumb"></div></div>'
       + "<pre class=\"hk-code-highlight-code\"><code class=\"language-toml\">rustls = 1</code></pre>"
       + "</div>",
@@ -156,9 +175,41 @@ describe("mountCodeScrollShells", () => {
     // orphan was swept before the re-arm).
     expect(body.querySelectorAll(".lagrange-docs-code-scroll").length).toBe(1);
     const wrapper = body.querySelector<HTMLElement>(".lagrange-docs-code-scroll")!;
+    expect(wrapper.getAttribute("data-overlay"), "the recovery restores the first-mount overlay flag").toBe("1");
     expect(wrapper.querySelectorAll(".hk-scrollbar-track").length).toBe(1);
     expect(wrapper.querySelectorAll(".hk-scrollbar-thumb").length).toBe(1);
     expect(wrapper.querySelector("pre.hk-code-highlight-code")).toBeTruthy();
+    expect(wrapper.querySelector<HTMLElement>("pre.hk-code-highlight-code")!.tabIndex).toBe(0);
+  });
+
+  // S3-1: a repeated attach crash on a recovered host leaves `[data-overlay]`
+  // absent (native bar visible, not hidden without rails), registers no
+  // handle, and the next successful pass still recovers the surviving host.
+  it("leaves [data-overlay] off when a recovery attach fails again, and recovers on the next pass", () => {
+    document.body.innerHTML = '<div class="lagrange-docs-body"></div>';
+    const body = document.querySelector<HTMLElement>(".lagrange-docs-body")!;
+    mountCodeScrollShells(document); // settle stale registry entries
+    const before = codeScrollHandleCount();
+    body.innerHTML =
+      '<div class="lagrange-docs-code-scroll">'
+      + '<div class="hk-scrollbar-track" data-axis="horizontal"><div class="hk-scrollbar-thumb"></div></div>'
+      + "<pre class=\"hk-code-highlight-code\"><code>rustls = 1</code></pre>"
+      + "</div>";
+    const wrapper = body.querySelector<HTMLElement>(".lagrange-docs-code-scroll")!;
+    try {
+      attachControl.fail = true;
+      expect(() => mountCodeScrollShells(document)).toThrow();
+    } finally {
+      attachControl.fail = false;
+    }
+    expect(wrapper.getAttribute("data-overlay"), "no flag while no overlay rails are attached").toBeNull();
+    expect(codeScrollHandleCount(), "a failed recovery registers no handle").toBe(before);
+    expect(wrapper.querySelectorAll(".hk-scrollbar-track").length, "orphan rails were cleared").toBe(0);
+
+    mountCodeScrollShells(document);
+    expect(wrapper.getAttribute("data-overlay")).toBe("1");
+    expect(wrapper.querySelectorAll(".hk-scrollbar-track").length).toBe(1);
+    expect(codeScrollHandleCount()).toBe(before + 1);
   });
 });
 
@@ -233,7 +284,11 @@ describe("mountCodeScrollShells — never-connected root", () => {
   // fire while the microtask queue never drains).
   // MUT:retry-isconnected-drop — deleting the re-check reds the bounded
   // drain below (rounds 5 instead of 1; mut-delta.md Delta 2, D2-1).
-  it("drops a detached root that never connects after one retry (no livelock, no scan, no handle)", async () => {
+  // Observable pins: the bounded drain (one round, no re-queue), unchanged
+  // handle count and an unwrapped root; "the guard skipped a scan" is not
+  // separately observable (a detached code card fails the body-scope check
+  // anyway), so the title claims only what is measured.
+  it("drops a detached root that never connects after one retry (one round, no handle, not wrapped)", async () => {
     const detached = document.createElement("div");
     detached.innerHTML = fencedCard();
     const before = codeScrollHandleCount();
@@ -258,6 +313,51 @@ describe("mountCodeScrollShells — never-connected root", () => {
     await Promise.resolve();
     expect(codeScrollHandleCount(), "no handle is created for a never-connected root").toBe(before);
     expect(detached.querySelector(".lagrange-docs-code-scroll"), "the detached code card is not wrapped").toBeNull();
+  });
+});
+
+describe("mountCodeScrollShells — deferred retry error isolation", () => {
+  // The ref callback's own error boundary ended when the callback returned;
+  // the deferred retry runs in a microtask. An attach throw there must be
+  // isolated (logged, not an uncaught top-level error), must not re-queue
+  // the pass, and must leave the registry unchanged (no partial handle).
+  // MUT:deferred-retry-error-isolation — deleting the try/catch lets the
+  // attach error escape the microtask and turns .not.toThrow() red.
+  it("isolates an attach failure in the deferred retry (no throw, no re-queue, registry unchanged)", () => {
+    document.body.innerHTML = '<div class="lagrange-docs-body"></div>';
+    const body = document.querySelector<HTMLElement>(".lagrange-docs-body")!;
+    // Settle any stale registry entries from earlier cases (their DOM was
+    // cleared by the previous beforeEach) so `before` is the real baseline.
+    mountCodeScrollShells(document);
+    const before = codeScrollHandleCount();
+    const pane = document.createElement("div");
+    pane.className = "lagrange-docs-diagram-pane";
+    pane.innerHTML = fencedCard();
+    const scheduled: Array<() => void> = [];
+    const queueSpy = vi.spyOn(globalThis, "queueMicrotask").mockImplementation((cb: VoidFunction) => {
+      scheduled.push(cb);
+    });
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      mountCodeScrollShells(pane);
+      expect(scheduled.length, "the detached root is deferred one microtask").toBe(1);
+      body.appendChild(pane); // the render flush inserts the pane
+      attachControl.fail = true;
+      expect(() => scheduled.shift()!(), "the deferred retry does not throw").not.toThrow();
+      expect(scheduled.length, "the failed retry does not queue another pass").toBe(0);
+      expect(codeScrollHandleCount(), "a failed attach registers no handle").toBe(before);
+      expect(errorSpy, "the failure is logged, not silently swallowed").toHaveBeenCalled();
+    } finally {
+      attachControl.fail = false;
+      errorSpy.mockRestore();
+      queueSpy.mockRestore();
+    }
+    // The half-upgraded host stays recoverable: the next connected pass
+    // re-arms the surviving host (one host, one handle).
+    mountCodeScrollShells(document);
+    expect(body.querySelectorAll(".lagrange-docs-code-scroll").length).toBe(1);
+    expect(body.querySelector(".lagrange-docs-code-scroll")!.getAttribute("data-overlay")).toBe("1");
+    expect(codeScrollHandleCount()).toBe(before + 1);
   });
 });
 

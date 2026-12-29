@@ -18,7 +18,7 @@
 //     SSR lane already rendered into its stage (liveDemos.ts); the card's
 //     stage / source / raw nodes stay the engine's and only their inline
 //     visibility is moved.
-import { Fragment, computed, createApp, createSSRApp, h, onMounted, reactive, ref, type App } from "vue";
+import { Fragment, computed, createApp, createSSRApp, h, onBeforeUnmount, onMounted, reactive, ref, type App } from "vue";
 import {
   attachOverlayScrollbars,
   HkDirectionalSwap,
@@ -58,7 +58,11 @@ import "@celestia-island/hikari/styles/theme-vars.css";
 // them a snapshot whose component no TSX example imports is unstyled.
 import "./live-styles.generated";
 import { DocsPage } from "./DocsPage";
-import { mountDiagramPreviewScrollShells, mountLiveStageScrollShells } from "./scrollShells";
+import {
+  mountDiagramPreviewScrollShells,
+  mountLiveStageScrollShells,
+  pruneDiagramPreviewScrollHandles,
+} from "./scrollShells";
 // The family soft-navigation context (hikari) — the docs shell holds only
 // the host halves (which nodes carry payload/markup); the interception
 // gate, the View-Transition commit ordering, and the fallback ladder are
@@ -201,6 +205,28 @@ function upgradeDiagramCard(
     // directional swap holding one pane.
     setup() {
       const pane = ref<DiagramPane>("preview");
+      // The reliable "the leaving generation has left the DOM" signal for the
+      // scroll-shell registries: a MutationObserver on this card body fires
+      // after Vue removes the leaving pane from the DOM (its Transition leave
+      // ends after the CSS leave — 300ms default, 150ms reduced-motion — plus
+      // the leave rAF frames, or synchronously in the swap's disabled/suppress
+      // branch). HkDirectionalSwap's `swap` emit is only a timer
+      // (motionDuration()+40): under reduced motion it fires at ~40ms while
+      // the 150ms CSS leave still runs, and on slow frames the 340ms emit can
+      // precede the real removal, so pruning on it skips the still-connected
+      // leaving generation. This callback only retires detached registry
+      // entries (pruneDead checks isConnected); it never touches live panes.
+      let leaveObserver: MutationObserver | null = null;
+      if (typeof MutationObserver !== "undefined") {
+        leaveObserver = new MutationObserver(() => {
+          pruneCodeScrollHandles();
+          pruneDiagramPreviewScrollHandles();
+        });
+        leaveObserver.observe(host, { childList: true, subtree: true });
+      }
+      onBeforeUnmount(() => {
+        leaveObserver?.disconnect();
+      });
       // The tabs host moves into the header's action cluster AFTER the whole
       // tree mounts. Moving it inside the ref callback (mid-mount) steals the
       // insertion anchor of the sibling swap, which then never lands in the
@@ -293,11 +319,17 @@ function upgradeDiagramCard(
                       // The source pane re-renders from the server HTML on
                       // every toggle: give its code card the overlay rail
                       // again. The reconcile retires handles whose pre has
-                      // left the DOM; the previous pane's handle is NOT
-                      // retired here, because the swap's leaving generation
-                      // stays connected for the exchange's duration (the
-                      // `isConnected` prune sees it alive) and is dropped by
-                      // a later reconcile instead.
+                      // left the DOM. On the default HkDirectionalSwap path
+                      // the leaving generation stays connected through the
+                      // CSS leave (300ms default / 150ms reduced-motion) plus
+                      // the Transition leave rAFs, so this ref-time prune sees
+                      // it alive; the card body's MutationObserver retires that
+                      // handle when Vue actually removes the leaving node from
+                      // the DOM (not on the ~40ms/340ms `swap` emit timer).
+                      // The swap's disabled/suppress branch (no Transition)
+                      // unmounts the old item synchronously in the same patch,
+                      // so the observer fires right after it and a deferred
+                      // pass can also prune it at once.
                       mountCodeScrollShells(hostEl);
                     }
                     // BOTH panes reconcile the PREVIEW shell on every
@@ -306,10 +338,15 @@ function upgradeDiagramCard(
                     // whose scroller has left the DOM are detached + dropped
                     // by the reconcile's prune. Running it on the source
                     // pane too is not "the earliest moment" for a dead
-                    // preview handle: the leaving generation is still
-                    // connected during the directional swap (no `mode`,
-                    // default 300ms), so its entry is retired on a later
-                    // reconcile — the next return to preview — not here.
+                    // preview handle: on the default Transition path the
+                    // leaving generation is still connected during the
+                    // directional swap (no `mode`; 300ms leave / 150ms
+                    // reduced-motion, plus the leave rAFs), so this ref-time
+                    // prune sees it alive; the card body's MutationObserver
+                    // retires it when the leaving node is actually removed
+                    // from the DOM. The disabled/suppress branch (no
+                    // Transition) unmounts the old item synchronously in the
+                    // same patch, so the observer catches that removal too.
                     mountDiagramPreviewScrollShells(hostEl);
                   },
                 });
@@ -503,6 +540,19 @@ export function codeScrollHandleCount(): number {
   return codeScrollHandles.length;
 }
 
+/** Retire code-card handles whose pre has left the document — the card
+ *  body's MutationObserver calls this when the leaving generation has been
+ *  removed from the DOM (the real removal signal, not a timer), instead of
+ *  waiting for the next reconcile. */
+export function pruneCodeScrollHandles(): void {
+  for (let i = codeScrollHandles.length - 1; i >= 0; i -= 1) {
+    if (!codeScrollHandles[i].el.isConnected) {
+      codeScrollHandles[i].handle.detach();
+      codeScrollHandles.splice(i, 1);
+    }
+  }
+}
+
 /**
  * Code-card scroll shells (the boot upgrade for every body code card).
  *
@@ -533,8 +583,12 @@ export function codeScrollHandleCount(): number {
  * the root can be DISCONNECTED: this pass defers such a root one microtask —
  * after the render flush inserts the pane, still before paint — and then
  * runs the body-scope scan on the connected tree. A dead handle whose pane
- * is still leaving the 300ms swap stays connected at that point and is
- * retired by a later reconcile, not this call. Live example panes are the
+ * is still leaving the swap stays connected at that point (the CSS leave is
+ * 300ms default / 150ms reduced-motion plus the leave rAFs); the card body's
+ * MutationObserver retires it when Vue actually removes the leaving node
+ * from the DOM. The disabled/suppress branch (no Transition) unmounts the
+ * old item synchronously, so the observer catches it too (and a deferred
+ * call can prune it at once). Live example panes are the
  * other shape: their toggle only flips inline visibility
  * (`applyLiveCardState`), so a pane's wrapper and rail survive every switch
  * and need no re-arm — a hidden pane attaches with zero geometry and the
@@ -544,19 +598,29 @@ export function mountCodeScrollShells(root: ParentNode = document): void {
   // Ref-callback roots arrive before the swap inserts the pane (see the
   // comment above): a disconnected Element root is retried once the render
   // flush has inserted it, still before paint. A root that never connects
-  // stays untouched (the body-scope `closest` below would reject it anyway).
+  // stays untouched: the body-scope `closest` below would reject a detached
+  // root whose ancestor chain has no `.lagrange-docs-body`, but a root
+  // detached TOGETHER WITH its `.lagrange-docs-body` ancestor would still
+  // match `closest` — the guard, not the scope check, keeps a detached tree
+  // from being scanned.
   if (typeof Element !== "undefined" && root instanceof Element && !root.isConnected) {
     queueMicrotask(() => {
-      if (root.isConnected) mountCodeScrollShells(root);
+      if (!root.isConnected) return;
+      try {
+        mountCodeScrollShells(root);
+      } catch (err) {
+        // Vue's ref error boundary already returned when this microtask runs;
+        // isolate the throw here so it is not an uncaught top-level error,
+        // logged the same way the upgrade list reports a failure. Granularity
+        // is the whole deferred pass, the same per-upgrade isolation the boot
+        // list uses: one throwing element stops the rest of that pass, there
+        // is no retry loop, and the next reconcile re-runs it.
+        console.error("docs hydration: deferred code scroll shell failed:", err);
+      }
     });
     return;
   }
-  for (let i = codeScrollHandles.length - 1; i >= 0; i--) {
-    if (!codeScrollHandles[i].el.isConnected) {
-      codeScrollHandles[i].handle.detach();
-      codeScrollHandles.splice(i, 1);
-    }
-  }
+  pruneCodeScrollHandles();
   for (const pre of root.querySelectorAll<HTMLElement>("pre.hk-code-highlight-code")) {
     // Body scope: the hikari shell's own markup never carries this class, so
     // the docs body is the only surface this pass may re-parent. Per-element
@@ -584,19 +648,26 @@ export function mountCodeScrollShells(root: ParentNode = document): void {
       host.className = "lagrange-docs-code-scroll";
       pre.replaceWith(host);
       host.appendChild(pre);
-      host.setAttribute("data-overlay", "1");
-      // Keyboard-reachable scrolling, matching the table shell's viewport
-      // (a bare pre scroller is otherwise unreachable by Tab).
-      pre.tabIndex = 0;
     } else {
       // A crashed attach may have left orphan rails in the box — start
-      // clean, so the re-arm below yields exactly one.
+      // clean, so the re-arm below yields exactly one. The overlay flag is
+      // NOT asserted until the attach succeeds below: a repeated attach crash
+      // on a recovered host must not leave the native bar hidden with no rail
+      // (native bar stays visible while the overlay is absent).
+      host.removeAttribute("data-overlay");
       host.querySelectorAll(".hk-scrollbar-track").forEach((t) => t.remove());
     }
-    codeScrollHandles.push({
-      el: pre,
-      handle: attachOverlayScrollbars(pre, { axis: "horizontal", host }),
-    });
+    // Keyboard-reachable scrolling, matching the table shell's viewport (a
+    // bare pre scroller is otherwise unreachable by Tab). Set on BOTH
+    // branches: a crash between the wrap and this line leaves it unset.
+    pre.tabIndex = 0;
+    const handle = attachOverlayScrollbars(pre, { axis: "horizontal", host });
+    // Hide the native bar only once the overlay rails are attached — the flag
+    // is the "upgrade succeeded" state ([data-overlay] hides the native bar).
+    // MUT:code-scroll-half-upgrade-overlay — deleting this leaves the
+    // half-upgrade fixtures' flag assertions red.
+    host.setAttribute("data-overlay", "1");
+    codeScrollHandles.push({ el: pre, handle });
   }
 }
 
