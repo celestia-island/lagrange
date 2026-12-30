@@ -41,7 +41,7 @@ function pageData(overrides: Partial<DocsPageData> = {}): DocsPageData {
 function nextPageHtml(title: string, body: string): string {
   return `<html lang="de"><head><title>${title} · Lagrange</title>
 <meta name="description" content="second page description"></head><body>
-<div id="app"><p>${body}</p></div>
+<div id="lagrange-docs-root"><p>${body}</p></div>
 <script type="application/json" id="lagrange-page-data">${JSON.stringify(
     // The payload's html IS what the hydrated shell renders — the swap
     // hands the pipeline the markup, then rerun re-renders from the
@@ -67,7 +67,7 @@ function fixture(): void {
   document.title = "First page · Lagrange";
   document.documentElement.setAttribute("lang", "en");
   document.body.innerHTML =
-    `<div id="app"><p>first page body</p></div>`
+    `<div id="lagrange-docs-root"><p>first page body</p></div>`
     + `<a id="soft" href="/de/b.html">second</a>`
     + `<script type="application/json" id="lagrange-page-data">${JSON.stringify(page)}</script>`;
 }
@@ -99,7 +99,7 @@ describe("docs shell × hikari soft navigation seam", () => {
     );
 
     await vi.waitFor(() => {
-      expect(document.getElementById("app")!.innerHTML).toContain("second page body");
+      expect(document.getElementById("lagrange-docs-root")!.innerHTML).toContain("second page body");
     });
     // The payload node the shell re-reads carries the TARGET page's data.
     const payload = JSON.parse(
@@ -121,7 +121,7 @@ describe("docs shell × hikari soft navigation seam", () => {
     );
 
     await vi.waitFor(() => {
-      expect(document.getElementById("app")!.innerHTML).toContain("second page body");
+      expect(document.getElementById("lagrange-docs-root")!.innerHTML).toContain("second page body");
     });
     expect(document.title).toBe("Second page · Lagrange");
     expect(document.documentElement.getAttribute("lang")).toBe("de");
@@ -140,7 +140,7 @@ describe("docs shell × hikari soft navigation seam", () => {
     await navigateTo("http://localhost:3000/de/b.html");
 
     await vi.waitFor(() => {
-      expect(document.getElementById("app")!.innerHTML).toContain("second page body");
+      expect(document.getElementById("lagrange-docs-root")!.innerHTML).toContain("second page body");
     });
     // HYDRATION marker: the shell's header renders the payload title only
     // when rerun actually mounted the swapped document (M4's dead page
@@ -175,7 +175,7 @@ describe("docs shell × hikari soft navigation seam", () => {
     document.title = "First page · Lagrange";
     document.documentElement.setAttribute("lang", "en");
     document.body.innerHTML =
-      `<div id="app">${diagramBox}</div>`
+      `<div id="lagrange-docs-root">${diagramBox}</div>`
       + `<a id="soft" href="/de/b.html">second</a>`
       + `<script type="application/json" id="lagrange-page-data">${JSON.stringify(page)}</script>`;
 
@@ -187,7 +187,7 @@ describe("docs shell × hikari soft navigation seam", () => {
     );
 
     await vi.waitFor(() => {
-      expect(document.getElementById("app")!.innerHTML).toContain("second page body");
+      expect(document.getElementById("lagrange-docs-root")!.innerHTML).toContain("second page body");
     });
     // The outgoing card's sub-apps must be gone — the target page has no
     // diagrams, so the only legal count is zero. MUT:docs-softnav-sweep

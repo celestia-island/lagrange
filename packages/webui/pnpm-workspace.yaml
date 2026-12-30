@@ -17,6 +17,14 @@ minimumReleaseAgeExclude:
   # it; the exact-pin form is the ledger's surgical recipe.
   - '@celestia-island/hikari@0.55.637'
   - '@celestia-island/hikari@0.55.639'
+  # Same-day pickup (2026-12-30): the rate-tag + section-add wave — the docs'
+  # rate-tag pages import HkRateTag (the #2189 dual-name export) and the
+  # section-header pages use HkSectionHeader's add slot (#2186/#2188); the
+  # add slot shipped in 0.55.648 and the HkRateTag dual-name export in
+  # 0.55.649; without the pin every deploy's demo type check fails
+  # (measured: TS2724 rate-tag.md x9 locales + TS2322 section-header add
+  # prop against 0.55.639/646/648).
+  - '@celestia-island/hikari@0.55.649'
   # Exact pins, not chest's bare-name shape. When these lines were written
   # the repo committed no lockfile and the deploy install was unfrozen, so a
   # bare-name exemption let every deploy re-resolve to the newest hikari in

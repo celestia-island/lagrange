@@ -56,30 +56,84 @@ pub fn render_to_html_with_live(blocks: &[SpannedBlock], live_html: &LiveHtml) -
 /// runs the same pairing cursor the manifest does ([`live::collect_demos`]),
 /// so a card in the body and an entry in `docs-manifest.json` cannot disagree
 /// about what a demo is or which TSX bodies a page uses.
+///
+/// It is also where two adjacent PLAIN fences — one ```tsx, one ```rust,
+/// nothing between them but blank lines — become one code card
+/// ([`render_code_pair_card`]). The adjacency rule is the live pairing's:
+/// consecutive siblings; a blank line makes no block, a paragraph does.
 fn render_seq<'a>(
     blocks: impl Iterator<Item = (&'a Block, Option<usize>)>,
     live_html: &LiveHtml,
     heading_ids: &mut lagrange_content::AnchorAllocator,
 ) -> VNode {
+    let blocks: Vec<_> = blocks.collect();
     let mut out: Vec<VNode> = Vec::new();
     let mut pairing = live::Pairing::default();
-    for (block, line) in blocks {
+    let mut index = 0;
+    while index < blocks.len() {
+        let (block, line) = blocks[index];
         if let Some(fence) = live::fence_of(block, line) {
             if let Some(done) = pairing.feed(fence) {
                 out.push(render_live_card(done, live_html));
             }
+            index += 1;
             continue;
         }
         // Anything that is not a fence ends the run of adjacent fences.
         if let Some(done) = pairing.flush() {
             out.push(render_live_card(done, live_html));
         }
+        // A plain fence whose NEXT sibling is the other language renders as
+        // ONE code card; a lone fence (or a same-language neighbour) keeps
+        // today's plain card. A one-step lookahead is the whole cursor: the
+        // pair is the two consecutive siblings, so tsx+rust+tsx merges the
+        // first two and leaves the third lone — the live pairing's shape.
+        if let Some(lang) = pairable_lang(block) {
+            if let Some((next_block, _)) = blocks.get(index + 1) {
+                if pairable_lang(next_block).is_some_and(|next| next != lang) {
+                    let (
+                        Block::CodeBlock { code: first, .. },
+                        Block::CodeBlock { code: second, .. },
+                    ) = (block, next_block)
+                    else {
+                        unreachable!("a pairable block is a plain code block");
+                    };
+                    let (tsx, rust) = match lang {
+                        // Panes come in a fixed order — TSX first — whatever
+                        // order the fences were written in, so both spellings
+                        // of one pair are one DOM (the live card's rule).
+                        LiveLang::Tsx => (first.as_str(), second.as_str()),
+                        LiveLang::Rust => (second.as_str(), first.as_str()),
+                    };
+                    out.push(render_code_pair_card(tsx, rust));
+                    index += 2;
+                    continue;
+                }
+            }
+        }
         out.push(render_block(block, live_html, heading_ids));
+        index += 1;
     }
     if let Some(done) = pairing.flush() {
         out.push(render_live_card(done, live_html));
     }
     VNode::Fragment(out)
+}
+
+/// The plain fence languages a code-pair card accepts: exactly ```tsx and
+/// ```rust. A ````hikari```` fence is a live component (never a plain code
+/// block here), and any other language ends the run like any other block.
+fn pairable_lang(block: &Block) -> Option<LiveLang> {
+    match block {
+        Block::CodeBlock {
+            lang: Some(lang), ..
+        } => match lang.as_str() {
+            "tsx" => Some(LiveLang::Tsx),
+            "rust" => Some(LiveLang::Rust),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// [`render_seq`] over parser output (every block with its file line).
@@ -391,6 +445,33 @@ fn pane_switch() -> VNode {
     })
 }
 
+/// The TSX | Rust language switch of a card that carries both implementations
+/// — the live demo card's header pill and the paired code card's. The same
+/// hikari segmented control the Preview/Source switch is; each trigger
+/// carries its `data-lang` hook, which the webui hydration re-parents and
+/// keys off. The language names are never translated.
+fn language_tabs(active: LiveLang) -> VNode {
+    SegmentedTabs(SegmentedTabsProps {
+        items: vec![
+            SegmentedTabOption {
+                key: "tsx".to_string(),
+                label: LiveLang::Tsx.label().to_string(),
+                attrs: vec![("data-lang".to_string(), "tsx".to_string())],
+                ..Default::default()
+            },
+            SegmentedTabOption {
+                key: "rust".to_string(),
+                label: LiveLang::Rust.label().to_string(),
+                attrs: vec![("data-lang".to_string(), "rust".to_string())],
+                ..Default::default()
+            },
+        ],
+        active_key: active.as_str().to_string(),
+        aria_label: "Example language".to_string(),
+        ..Default::default()
+    })
+}
+
 // ── live demo cards ───────────────────────────────────────────────────────
 
 /// What a TSX stage holds before the docs shell mounts the component.
@@ -465,25 +546,7 @@ fn render_live_card(demo: live::Demo, live_html: &LiveHtml) -> VNode {
     // Left of the header: the language switch when the example has both
     // implementations, a plain caption when it has one.
     let language = match (demo.tsx, demo.rust) {
-        (Some(_), Some(_)) => SegmentedTabs(SegmentedTabsProps {
-            items: vec![
-                SegmentedTabOption {
-                    key: "tsx".to_string(),
-                    label: LiveLang::Tsx.label().to_string(),
-                    attrs: vec![("data-lang".to_string(), "tsx".to_string())],
-                    ..Default::default()
-                },
-                SegmentedTabOption {
-                    key: "rust".to_string(),
-                    label: LiveLang::Rust.label().to_string(),
-                    attrs: vec![("data-lang".to_string(), "rust".to_string())],
-                    ..Default::default()
-                },
-            ],
-            active_key: active.as_str().to_string(),
-            aria_label: "Example language".to_string(),
-            ..Default::default()
-        }),
+        (Some(_), Some(_)) => language_tabs(active),
         _ => VNode::Element(Box::new(
             el("span")
                 .attr("class", "lg-live-lang")
@@ -596,6 +659,79 @@ fn live_raw_pane(lang: LiveLang, source: &str) -> VNode {
             .attr("style", HIDDEN)
             .child(txt(&pre_text(source))),
     ))
+}
+
+// ── paired plain code cards (```tsx + ```rust) ────────────────────────────
+
+/// Render ONE code card from two adjacent plain fences — a ```tsx and a
+/// ```rust (either order; see `render_seq` and `pairable_lang`). Ordinary
+/// code fences of the two implementations sit side by side in the docs
+/// source (a ```hikari fence is the live demo card and never pairs); as
+/// two separate cards they read as two unrelated snippets, and the reader
+/// gets no signal they are two faces of one example.
+///
+/// ```html
+/// <div class="lg-code" data-code-active="tsx" data-code-langs="tsx rust">
+///   <div class="lg-code-header">…TSX/Rust switch… <div class="lg-code-actions">…copy…</div></div>
+///   <div class="lg-code-pane" data-lang-group="tsx">…CodeHighlight…</div>
+///   <div class="lg-code-pane" data-lang-group="rust" style="display:none">…</div>
+/// </div>
+/// ```
+///
+/// The card's state IS its attributes again: `data-code-active` names the
+/// language on show, each pane carries `data-lang-group`, and the inactive
+/// pane ships hidden INLINE (a stylesheet rule could be overridden; the
+/// no-JS page shows TSX — the same tradeoff the live card makes). The webui
+/// shell upgrades the pill and keeps attributes and inline visibility in
+/// step (`packages/webui/src/docsShell/codePair.ts`). The copy control
+/// copies the ACTIVE pane's code body: the delegated handler reads it from
+/// the active `[data-lang-group]` pane's `pre code` (text nodes are escaped
+/// at serialization, so `textContent` is the exact source).
+fn render_code_pair_card(tsx: &str, rust: &str) -> VNode {
+    // The card ships TSX active, whatever order the fences were written in:
+    // the no-JS baseline must be one fixed pane, like the live card's.
+    let active = LiveLang::Tsx;
+    VNode::Element(Box::new(
+        el("div")
+            .attr("class", "lg-code")
+            .attr("data-code-active", active.as_str())
+            .attr("data-code-langs", "tsx rust")
+            .children(vec![
+                VNode::Element(Box::new(
+                    el("div").attr("class", "lg-code-header").children(vec![
+                        language_tabs(active),
+                        VNode::Element(Box::new(
+                            el("div")
+                                .attr("class", "lg-code-actions")
+                                .child(copy_button()),
+                        )),
+                    ]),
+                )),
+                code_pair_pane(LiveLang::Tsx, tsx, true),
+                code_pair_pane(LiveLang::Rust, rust, false),
+            ]),
+    ))
+}
+
+/// One pane of a [`render_code_pair_card`]: the unframed code body (the
+/// outer card owns the only header, frame and copy control — the pane
+/// carries no chrome of its own, exactly like a live card's source pane).
+fn code_pair_pane(lang: LiveLang, source: &str, active: bool) -> VNode {
+    let mut pane = el("div")
+        .attr("class", "lg-code-pane")
+        .attr("data-lang-group", lang.as_str());
+    if !active {
+        pane = pane.attr("style", HIDDEN);
+    }
+    VNode::Element(Box::new(pane.child(CodeHighlight(CodeHighlightProps {
+        language: lang.as_str().to_string(),
+        code: source.to_string(),
+        code_html: Some(highlight::highlight(source, lang.as_str())),
+        show_header: false,
+        framed: false,
+        copyable: false,
+        ..Default::default()
+    }))))
 }
 
 /// A `<pre>` body that survives the HTML parser byte for byte: the parser
@@ -946,6 +1082,266 @@ mod tests {
         assert!(
             !html.contains("hk-code-highlight-copy"),
             "text copy button resurfaced: {html}"
+        );
+    }
+
+    // ── paired plain code cards (```tsx + ```rust) ──────────────────────
+
+    /// Two adjacent plain fences — one ```tsx, one ```rust — render as ONE
+    /// code card: the language switch, the copy control, and the two panes
+    /// with TSX active (the no-JS baseline) and Rust hidden inline.
+    ///
+    /// MUT:code-pair-shape — dropping the merge, the data-code attributes or
+    /// either pane's data-lang-group turns its line red.
+    #[test]
+    fn adjacent_plain_tsx_and_rust_fences_render_as_one_card() {
+        let html = render_to_html(&parse(
+            "```tsx\nconst a = 1;\n```\n\n```rust\nlet b = 2;\n```\n",
+        ));
+        // One card, state on its attributes.
+        assert_eq!(html.matches("class=\"lg-code\"").count(), 1, "{html}");
+        assert!(
+            html.contains(
+                "<div class=\"lg-code\" data-code-active=\"tsx\" data-code-langs=\"tsx rust\">"
+            ),
+            "root: {html}"
+        );
+        // Header: the language control on the left (the live card's pill),
+        // the copy control in the actions cluster the webui binds to.
+        assert!(
+            html.contains("<div class=\"lg-code-header\"><div data-tauri-drag-region=\"false\" data-variant=\"segmented\" class=\"hk-tabs\">"),
+            "header must open with the language control: {html}"
+        );
+        assert!(html.contains("<div class=\"lg-code-actions\">"), "{html}");
+        assert!(
+            html.contains("lg-code-actions\"><button") && html.contains("aria-label=\"Copy code\""),
+            "copy control missing: {html}"
+        );
+        let triggers = radio_triggers(&html);
+        assert_eq!(
+            triggers.len(),
+            2,
+            "one control of two options: {triggers:?}"
+        );
+        let tsx = triggers
+            .iter()
+            .find(|t| t.contains("data-lang=\"tsx\""))
+            .unwrap();
+        let rust = triggers
+            .iter()
+            .find(|t| t.contains("data-lang=\"rust\""))
+            .unwrap();
+        assert!(tsx.contains("aria-checked=\"true\""), "{tsx}");
+        assert!(rust.contains("aria-checked=\"false\""), "{rust}");
+        assert!(
+            html.contains(">TSX</button>") && html.contains(">Rust</button>"),
+            "{html}"
+        );
+        // Panes: TSX first and visible, Rust second and hidden INLINE — the
+        // no-JS reader sees exactly one pane, the same tradeoff the live
+        // card makes.
+        assert!(
+            html.contains("<div class=\"lg-code-pane\" data-lang-group=\"tsx\">"),
+            "tsx pane: {html}"
+        );
+        assert!(
+            html.contains(
+                "<div class=\"lg-code-pane\" data-lang-group=\"rust\" style=\"display:none\">"
+            ),
+            "rust pane: {html}"
+        );
+        // Panes are unframed code bodies with their syntect spans kept, and
+        // no chrome of their own (the card owns the only header).
+        assert_eq!(html.matches("data-framed=\"false\"").count(), 2, "{html}");
+        assert_eq!(
+            html.matches("hk-code-highlight-header").count(),
+            0,
+            "{html}"
+        );
+        assert!(html.contains("<code class=\"language-tsx\">"), "{html}");
+        assert!(html.contains("<code class=\"language-rust\">"), "{html}");
+        assert!(
+            html.contains("source rust"),
+            "rust highlighting dropped: {html}"
+        );
+    }
+
+    /// A paragraph between the two fences ends the run: two separate plain
+    /// cards, exactly as before the pairing existed. MUT:code-pair-adjacency.
+    #[test]
+    fn a_paragraph_between_plain_fences_keeps_two_cards() {
+        let html = render_to_html(&parse(
+            "```tsx\nconst a = 1;\n```\n\nbetween\n\n```rust\nlet b = 2;\n```\n",
+        ));
+        assert!(!html.contains("lg-code"), "{html}");
+        assert_eq!(
+            html.matches("hk-code-highlight-header").count(),
+            2,
+            "{html}"
+        );
+        // Several blank lines are still adjacency (a blank line makes no
+        // block — the live pairing's rule): one card.
+        let html = render_to_html(&parse(
+            "```tsx\nconst a = 1;\n```\n\n\n\n```rust\nlet b = 2;\n```\n",
+        ));
+        assert_eq!(html.matches("class=\"lg-code\"").count(), 1, "{html}");
+    }
+
+    /// A near-miss language does not pair: a plain ```ts fence beside a
+    /// ```tsx (or ```rust) keeps two plain cards — pairing accepts exactly
+    /// tsx and rust. MUT:code-pair-near-miss-language.
+    #[test]
+    fn a_near_miss_language_never_pairs() {
+        for src in [
+            "```ts\nconst a = 1;\n```\n\n```tsx\nconst c = 3;\n```\n",
+            "```tsx\nconst a = 1;\n```\n\n```ts\nconst c = 3;\n```\n",
+            "```ts\nconst c = 3;\n```\n\n```rust\nlet b = 2;\n```\n",
+        ] {
+            let html = render_to_html(&parse(src));
+            assert!(!html.contains("lg-code"), "src={src:?}: {html}");
+            assert_eq!(
+                html.matches("hk-code-highlight-header").count(),
+                2,
+                "src={src:?}: two plain cards"
+            );
+        }
+    }
+
+    /// A third fence cannot join a complete card: tsx+rust+tsx is ONE pair
+    /// card plus ONE lone tsx card (the live pairing's shape).
+    /// MUT:code-pair-triple.
+    #[test]
+    fn a_third_fence_leaves_the_pair_and_stands_alone() {
+        let html = render_to_html(&parse(
+            "```tsx\nconst a = 1;\n```\n\n```rust\nlet b = 2;\n```\n\n```tsx\nconst c = 3;\n```\n",
+        ));
+        assert_eq!(html.matches("class=\"lg-code\"").count(), 1, "{html}");
+        assert_eq!(
+            html.matches("hk-code-highlight-header").count(),
+            1,
+            "{html}"
+        );
+        assert!(
+            html.contains(">tsx<"),
+            "the lone card's language label: {html}"
+        );
+        // The third fence's body is on the page as the lone card's highlighted
+        // code (token spans split the text, so the pin is the code class
+        // count: the pair's tsx pane + the lone card).
+        assert_eq!(
+            html.matches("<code class=\"language-tsx\">").count(),
+            2,
+            "{html}"
+        );
+    }
+
+    /// Either order pairs, and the card always ships TSX active (the fixed
+    /// no-JS pane). MUT:code-pair-order.
+    #[test]
+    fn rust_first_pairs_with_tsx_still_shipped_active() {
+        let html = render_to_html(&parse(
+            "```rust\nlet b = 2;\n```\n\n```tsx\nconst a = 1;\n```\n",
+        ));
+        assert_eq!(html.matches("class=\"lg-code\"").count(), 1, "{html}");
+        assert!(
+            html.contains("<div class=\"lg-code-pane\" data-lang-group=\"tsx\">"),
+            "tsx pane first and visible: {html}"
+        );
+        assert!(
+            html.contains(
+                "<div class=\"lg-code-pane\" data-lang-group=\"rust\" style=\"display:none\">"
+            ),
+            "rust pane hidden: {html}"
+        );
+        // Pane ORDER is fixed (TSX first), not the fence order: the tsx pane
+        // tag appears before the rust pane tag in the emitted markup.
+        let tsx_at = html.find("data-lang-group=\"tsx\"").unwrap();
+        let rust_at = html.find("data-lang-group=\"rust\"").unwrap();
+        assert!(tsx_at < rust_at, "{html}");
+        // MUT:code-pair-rust-first-content — the CONTENT follows each pane's
+        // language, not the fence order: the fence bodies swap panes together
+        // with their languages (the other half of "both spellings are one
+        // DOM"; the DOM-order pin above is the first half). Syntect splits
+        // the body into token spans, so the pins compare TAG-STRIPPED text.
+        fn strip_tags(chunk: &str) -> String {
+            let mut out = String::new();
+            let mut in_tag = false;
+            for ch in chunk.chars() {
+                match ch {
+                    '<' => in_tag = true,
+                    '>' => in_tag = false,
+                    c if !in_tag => out.push(c),
+                    _ => {}
+                }
+            }
+            out
+        }
+        let tsx_body = strip_tags(&html[tsx_at..rust_at]);
+        assert!(
+            tsx_body.contains("const a = 1;"),
+            "tsx pane body: {tsx_body:?}"
+        );
+        assert!(
+            !tsx_body.contains("let b"),
+            "tsx pane must not carry the rust body"
+        );
+        let rust_body = strip_tags(&html[rust_at..]);
+        assert!(
+            rust_body.contains("let b = 2;"),
+            "rust pane body: {rust_body:?}"
+        );
+        assert!(
+            !rust_body.contains("const a"),
+            "rust pane must not carry the tsx body"
+        );
+    }
+
+    /// Regression: a lone ```tsx / ```rust fence (or two of the same
+    /// language, or either beside any other language) renders exactly the
+    /// plain card it always did — no pair markup anywhere.
+    /// MUT:code-pair-lone-fence-unchanged.
+    #[test]
+    fn lone_or_same_language_fences_keep_the_plain_card() {
+        for src in [
+            "```tsx\nconst a = 1;\n```\n",
+            "```rust\nlet b = 2;\n```\n",
+            "```tsx\nconst a = 1;\n```\n\n```tsx\nconst c = 3;\n```\n",
+            "```rust\nlet b = 2;\n```\n\n```rust\nlet d = 4;\n```\n",
+            "```tsx\nconst a = 1;\n```\n\n```bash\necho hi\n```\n",
+        ] {
+            let html = render_to_html(&parse(src));
+            assert!(!html.contains("lg-code"), "src={src:?}: {html}");
+            assert!(!html.contains("data-code-active"), "src={src:?}: {html}");
+            assert!(
+                html.contains("hk-code-highlight-header"),
+                "src={src:?}: the plain card chrome must survive: {html}"
+            );
+        }
+        // Two same-language fences stay two cards.
+        let html = render_to_html(&parse(
+            "```tsx\nconst a = 1;\n```\n\n```tsx\nconst c = 3;\n```\n",
+        ));
+        assert_eq!(
+            html.matches("hk-code-highlight-header").count(),
+            2,
+            "{html}"
+        );
+    }
+
+    /// The pairing never swallows a hikari fence: a ```hikari tsx fence is a
+    /// live component, and beside a plain ```rust fence both keep their own
+    /// rendering (a live demo card, and a plain code card).
+    /// MUT:code-pair-live-fence-untouched.
+    #[test]
+    fn a_hikari_fence_never_pairs_with_a_plain_one() {
+        let html = render_to_html(&parse(
+            "```hikari tsx\nexport default () => <p/>;\n```\n\n```rust\nlet b = 2;\n```\n",
+        ));
+        assert!(!html.contains("lg-code"), "{html}");
+        assert!(html.contains("lg-live"), "the live card: {html}");
+        assert!(
+            html.contains("hk-code-highlight-header"),
+            "the plain card: {html}"
         );
     }
 
@@ -1739,15 +2135,22 @@ mod tests {
     }
 
     /// MUT:heading-id-shell-reserved — a heading must never take an id the
-    /// docs shell owns: `#app` is the shell root (looked up by id) and
-    /// `#lagrange-page-data` is the hydration payload; `## App` gets
-    /// `app-2` so `document.getElementById("app")` still finds the root.
+    /// docs shell owns: `lagrange-docs-root` is the shell root (looked up by
+    /// id) and `#lagrange-page-data` is the hydration payload; `## Lagrange
+    /// docs root` gets `lagrange-docs-root-2`. The retired bare `app`
+    /// reservation is gone with the namespaced root id — the engine no longer
+    /// claims a word live-demo snapshots legitimately emit.
     #[test]
     fn heading_ids_never_shadow_the_docs_shell() {
-        let html = render_to_html(&parse("## App\n\n## Lagrange page data\n"));
-        assert!(html.contains("<h2 id=\"app-2\">"), "{html}");
+        let html = render_to_html(&parse(
+            "## App\n\n## Lagrange docs root\n\n## Lagrange page data\n",
+        ));
+        // `app` is NOT reserved any more: the shell root moved to
+        // `lagrange-docs-root`, so the heading takes the bare slug.
+        assert!(html.contains("<h2 id=\"app\">"), "{html}");
+        assert!(html.contains("<h2 id=\"lagrange-docs-root-2\">"), "{html}");
         assert!(html.contains("<h2 id=\"lagrange-page-data-2\">"), "{html}");
-        assert!(!html.contains("<h2 id=\"app\">"), "{html}");
+        assert!(!html.contains("<h2 id=\"lagrange-docs-root\">"), "{html}");
     }
 
     /// MUT:heading-id-literal-suffix — a literal heading whose slug equals
@@ -1756,15 +2159,15 @@ mod tests {
     #[test]
     fn a_literal_heading_never_collides_with_a_generated_suffix() {
         let html = render_to_html(&parse(
-            "## Overview\n\n## Overview\n\n## Overview-2\n\n## App\n\n## App-2\n",
+            "## Overview\n\n## Overview\n\n## Overview-2\n\n## Note\n\n## Note-2\n",
         ));
         assert!(html.contains("<h2 id=\"overview\">"), "{html}");
         assert!(html.contains("<h2 id=\"overview-2\">"), "{html}");
         assert!(html.contains("<h2 id=\"overview-2-2\">"), "{html}");
-        assert!(html.contains("<h2 id=\"app-2\">"), "{html}");
-        assert!(html.contains("<h2 id=\"app-2-2\">"), "{html}");
+        assert!(html.contains("<h2 id=\"note\">"), "{html}");
+        assert!(html.contains("<h2 id=\"note-2\">"), "{html}");
         assert_eq!(html.matches("id=\"overview-2\"").count(), 1, "{html}");
-        assert_eq!(html.matches("id=\"app-2\"").count(), 1, "{html}");
+        assert_eq!(html.matches("id=\"note-2\"").count(), 1, "{html}");
     }
 
     /// MUT:heading-id-raw-html-skipped — inline HTML is markup, not heading

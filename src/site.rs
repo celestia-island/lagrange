@@ -786,7 +786,6 @@ fn collect_nav_hrefs(nodes: &[NavNode]) -> Vec<String> {
 /// and non-page targets (anything not `.md` or `.html`). Only page-shaped
 /// refs are verifiable against the emitted page set; checking anything else
 /// would report assets as broken.
-
 fn normalize_page_ref(href: &str, page_dir: &str) -> Option<String> {
     let href = href.trim();
     if href.is_empty() {

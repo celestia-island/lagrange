@@ -78,7 +78,12 @@ jobs:
           # shell quoting to get wrong. Also free of the toolchain step -
           # python3 is on every runner, and release.yml must not install a
           # Rust toolchain across the matrix just to read a string.
-          manifest_version="$(python3 - <<'PY'
+          # The script goes through a temp file, not a heredoc inside $( ):
+          # the macOS release runners still use bash 3.2, whose parser
+          # rejects that shape ("unexpected EOF while looking for matching
+          # )") - measured on the v0.3.52 release run, where the darwin leg
+          # died on it while the linux and windows legs passed.
+          python3 - > "$RUNNER_TEMP/manifest-version.txt" <<'PY'
           import re, sys
           section, out = None, None
           for line in open("Cargo.toml", encoding="utf-8"):
@@ -93,7 +98,7 @@ jobs:
                       break
           print(out or "")
           PY
-          )"
+          manifest_version="$(cat "$RUNNER_TEMP/manifest-version.txt")"
           if [ -z "$manifest_version" ]; then
             echo "::error::could not read a version from the [package] section of Cargo.toml"
             exit 1
@@ -173,3 +178,68 @@ jobs:
     uses: celestia-island/celestia-devtools/.github/workflows/release-notes.yml@2e76d373762dc6b36c1ab7625c1c34842c28ad4a
     with:
       devtools-ref: 5f280203dd6794b9e631978c5984d5a4d4f801b1
+
+  # The docs-lane propagation ping: a new lagrange release tells the hikari
+  # repo to open its one-line docs.yml pin-bump PR (hikari's
+  # docs-pin-bump.yml listens for this dispatch; it must be on hikari's
+  # default branch before the first tag — GitHub answers 204 for a dispatch
+  # nobody listens to, so this job cannot tell an absent listener apart).
+  # Merging that PR is what re-renders the docs site — this job only opens
+  # it. Provisioning: the entelecheia-ci-adaptor app needs an installation
+  # on celestia-island/hikari with contents:write (the repository_dispatch
+  # endpoint's permission) — a missing or unprovisioned app fails the mint
+  # step loudly instead of silently skipping.
+  notify-hikari:
+    name: Dispatch lagrange-released to hikari
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Mint the app installation token
+        id: app-token
+        env:
+          NODE_USE_ENV_PROXY: "1"
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ secrets.ARTIFACTS_APP_ID }}
+          private-key: ${{ secrets.ARTIFACTS_APP_PRIVATE_KEY }}
+          owner: celestia-island
+          repositories: hikari
+          permission-contents: write
+
+      - name: The hikari listener workflow exists on its default branch
+        env:
+          TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          # repository_dispatch answers 204 even when no workflow listens, so
+          # the dispatch step alone cannot tell an absent listener apart: ask
+          # the hikari repo for the listener file first.
+          code="$(curl -sS -o /dev/null -w '%{http_code}' \
+            -H "Authorization: Bearer $TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            https://api.github.com/repos/celestia-island/hikari/contents/.github/workflows/docs-pin-bump.yml)"
+          if [ "$code" != "200" ]; then
+            echo "::error::hikari listener probe returned $code (expected 200) - .github/workflows/docs-pin-bump.yml must exist on the hikari default branch before a release"
+            exit 1
+          fi
+
+      - name: Send the repository dispatch
+        env:
+          TOKEN: ${{ steps.app-token.outputs.token }}
+          TAG: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+        run: |
+          version="${TAG#v}"
+          code=$(curl -sS -o /tmp/dispatch-reply.json -w '%{http_code}' \
+            -X POST \
+            -H "Authorization: Bearer $TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            https://api.github.com/repos/celestia-island/hikari/dispatches \
+            -d "{\"event_type\":\"lagrange-released\",\"client_payload\":{\"tag\":\"$TAG\",\"version\":\"$version\",\"sha\":\"$SHA\"}}")
+          cat /tmp/dispatch-reply.json
+          if [ "$code" != "204" ]; then
+            echo "::error::repository_dispatch returned $code — check the app installation (contents:write on celestia-island/hikari)"
+            exit 1
+          fi
+          echo "dispatched lagrange-released ($TAG) to celestia-island/hikari"

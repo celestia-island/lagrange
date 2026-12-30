@@ -69,7 +69,7 @@ describe("boot watcher (deploy window self-heal)", () => {
     // "booted" never fires — pin that the reload happens with a REALISTIC
     // body in place.
     document.body.innerHTML =
-      '<div id="app"><div class="s-admin-shell"><aside class="hk-sidebar-rail-host">'
+      '<div id="lagrange-docs-root"><div class="s-admin-shell"><aside class="hk-sidebar-rail-host">'
       + '<nav class="hk-sidebar"><div class="hk-menu-sidebar">'
       + '<div class="hk-menu-sidebar-row hk-menu-sidebar-group"></div></div></nav></aside>'
       + '<main class="s-admin-shell-main"><article class="lagrange-docs-content"><p>body</p></article></main></div></div>';

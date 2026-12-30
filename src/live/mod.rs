@@ -22,6 +22,11 @@
 //!   rebuilds one binary at a time so only the examples that really fail end
 //!   up without a preview. The toolchain calls live in [`compiler`] behind a
 //!   trait, so the pipeline's own tests run against a fake.
+//! - the SNAPSHOT GUARDS — after an example runs, its HTML is scanned:
+//!   an id equal to the docs shell's mount root ([`DOCS_SHELL_ROOT_ID`])
+//!   is a demo failure (fatal under strict mode; otherwise the card loses
+//!   its preview), and one id emitted by two different snapshots on one
+//!   page is a warning.
 //!
 //! Strict mode (`LAGRANGE_LIVE_STRICT=1`) turns any failed example into a
 //! failed build that names the fence; without it a failure is a warning and
@@ -374,7 +379,7 @@ pub struct DemoFailure {
     /// The fence body's first line.
     pub first_line: String,
     pub locations: Vec<DemoLocation>,
-    /// `compile` or `run`.
+    /// `setup`, `compile`, `run`, or `snapshot` (the snapshot guard).
     pub stage: &'static str,
     /// The compiler's / program's own words (already trimmed to a tail).
     pub detail: String,
@@ -462,6 +467,214 @@ pub fn failure_report(failures: &[DemoFailure], cwd: &Path) -> String {
     out
 }
 
+// ── snapshot guards ───────────────────────────────────────────────────────
+
+/// The docs shell's mount-root id: `packages/webui/src/docsShell/template.ts`
+/// renders the page root as `<div id="lagrange-docs-root">` — the TWIN
+/// DEFINITION, kept in step by the webui lane's `docsShellRootId.test.ts`,
+/// which pins this string against that template; change both or neither.
+///
+/// A snapshot carrying it would hand the browser a demo element inside the
+/// id the shell mounts by — the bare-`app` collision that stretched the
+/// hikari tree demo's rows to viewport height (2026-12). The shell renamed
+/// itself out of the demo ids' way; this guard keeps a future example from
+/// following it back.
+pub const DOCS_SHELL_ROOT_ID: &str = "lagrange-docs-root";
+
+/// Where an element tag ends: the first `>` outside any quoted attribute
+/// value, so a `>` inside a value never truncates the tag.
+fn tag_end(html: &str) -> Option<usize> {
+    let mut quote: Option<char> = None;
+    for (index, ch) in html.char_indices() {
+        match quote {
+            Some(open) => {
+                if ch == open {
+                    quote = None;
+                }
+            }
+            None => match ch {
+                '"' | '\'' => quote = Some(ch),
+                '>' => return Some(index),
+                _ => {}
+            },
+        }
+    }
+    None
+}
+
+/// Every `id` attribute value of an ELEMENT TAG in a snapshot's HTML, in
+/// order. A tag-aware scan on purpose: snapshots are lagrange's own program
+/// output (component markup, quoted attribute values), and only a real
+/// attribute counts — a name that merely ENDS in `id` (`data-testid`,
+/// `data-id`), the text `id="…"` inside a text node or a comment, and
+/// closing or declaration tags (`</…>`, `<!…>`) are not ids of anything.
+/// An attribute NAME starts after whitespace (so a suffix can never read as
+/// `id`); both quote forms are read, and an unquoted value (never emitted by
+/// the snapshots) is read up to the next whitespace.
+fn snapshot_ids(html: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut rest = html;
+    while let Some(lt) = rest.find('<') {
+        let after_lt = &rest[lt + 1..];
+        if let Some(comment) = after_lt.strip_prefix("!--") {
+            match comment.find("-->") {
+                Some(end) => {
+                    rest = &comment[end + 3..];
+                    continue;
+                }
+                None => break,
+            }
+        }
+        // An element tag starts with an ASCII letter; a closing tag (`/`) or
+        // a declaration (`!`) carries no attributes.
+        if !after_lt.starts_with(|c: char| c.is_ascii_alphabetic()) {
+            let Some(end) = tag_end(after_lt) else { break };
+            rest = &after_lt[end + 1..];
+            continue;
+        }
+        let Some(gt) = tag_end(after_lt) else { break };
+        let tag = &after_lt[..gt];
+        rest = &after_lt[gt + 1..];
+        // The tag's name is the first word; attributes follow it.
+        let Some(sp) = tag.find(|c: char| c.is_ascii_whitespace()) else {
+            continue;
+        };
+        let mut body = &tag[sp..];
+        loop {
+            body = body.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == '/');
+            if body.is_empty() {
+                break;
+            }
+            let name_len = body
+                .find(|c: char| c.is_ascii_whitespace() || c == '=')
+                .unwrap_or(body.len());
+            let name = &body[..name_len];
+            body = body[name_len..].trim_start_matches(|c: char| c.is_ascii_whitespace());
+            let Some(after_eq) = body.strip_prefix('=') else {
+                continue;
+            };
+            let after_eq = after_eq.trim_start_matches(|c: char| c.is_ascii_whitespace());
+            match after_eq.chars().next() {
+                Some(quote @ ('"' | '\'')) => {
+                    let value_body = &after_eq[1..];
+                    match value_body.find(quote) {
+                        Some(end) => {
+                            if name.eq_ignore_ascii_case("id") {
+                                out.push(&value_body[..end]);
+                            }
+                            body = &value_body[end + 1..];
+                        }
+                        None => break,
+                    }
+                }
+                _ => {
+                    let end = after_eq
+                        .find(|c: char| c.is_ascii_whitespace())
+                        .unwrap_or(after_eq.len());
+                    if name.eq_ignore_ascii_case("id") {
+                        out.push(&after_eq[..end]);
+                    }
+                    body = &after_eq[end..];
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The failure for a snapshot that emits the shell root id: the example
+/// compiled and ran, but its markup would reach the browser carrying the id
+/// the docs shell mounts by. Reported like any other demo failure — the
+/// report names the fence via [`DemoLocation`] — and fatal under strict
+/// mode; without it the snapshot is withheld and the card says its preview
+/// is unavailable.
+fn reserved_root_failure(example: &RustExample, html: &str) -> Option<DemoFailure> {
+    snapshot_ids(html)
+        .contains(&DOCS_SHELL_ROOT_ID)
+        .then(|| DemoFailure {
+            key: rust_key(&example.source),
+            first_line: first_line(&example.source),
+            locations: example.locations.clone(),
+            stage: "snapshot",
+            detail: format!(
+                "the snapshot emits the docs shell's reserved root id \
+                 \"{DOCS_SHELL_ROOT_ID}\" — the shell mounts its root by that id \
+                 (twin definition: packages/webui/src/docsShell/template.ts), so \
+                 the example must namespace its own element ids; the snapshot \
+                 is withheld"
+            ),
+        })
+}
+
+/// The duplicate-id reports: one per (page, id) that TWO DIFFERENT demo
+/// snapshots emit on the same markdown page — two tree demos with the same
+/// default `id_prefix`, say, whose row ids would collide in
+/// `aria-activedescendant` and fragment links. A warning, always: the page
+/// still renders. One body written twice on a page is ONE example (the
+/// fold in [`rust_examples`]) and not a collision; the shell root id is the
+/// reserved check's business and skipped here so one offending snapshot is
+/// not reported twice.
+fn duplicate_id_reports(examples: &[RustExample], html: &LiveHtml) -> Vec<String> {
+    let mut by_page: BTreeMap<(PathBuf, String), Vec<String>> = BTreeMap::new();
+    for example in examples.iter() {
+        let Some(snapshot) = html.get(&example.source) else {
+            continue;
+        };
+        let mut ids = snapshot_ids(snapshot);
+        ids.sort_unstable();
+        ids.dedup();
+        for id in ids {
+            if id == DOCS_SHELL_ROOT_ID {
+                continue;
+            }
+            for location in &example.locations {
+                let entry = by_page
+                    .entry((location.file.clone(), id.to_string()))
+                    .or_default();
+                if !entry.iter().any(|source| source == &example.source) {
+                    entry.push(example.source.clone());
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for ((file, id), sources) in by_page {
+        if sources.len() < 2 {
+            continue;
+        }
+        let index_of = |source: &str| {
+            examples
+                .iter()
+                .position(|example| example.source == source)
+                .expect("a recorded source is one of the examples")
+        };
+        let demos = sources
+            .iter()
+            .map(|source| {
+                let example = &examples[index_of(source)];
+                let where_ = example
+                    .locations
+                    .iter()
+                    .find(|location| location.file == file)
+                    .map(|location| match location.line {
+                        Some(line) => format!("{}:{line}", file.display()),
+                        None => file.display().to_string(),
+                    })
+                    .unwrap_or_else(|| file.display().to_string());
+                format!("{where_} — {}", first_line(&example.source))
+            })
+            .collect::<Vec<_>>()
+            .join("; ");
+        out.push(format!(
+            "two demo snapshots on one page emit the same id \"{id}\" \
+             ({}) — aria-activedescendant and fragment links cannot tell \
+             them apart: {demos}",
+            file.display()
+        ));
+    }
+    out
+}
+
 // ── the pipeline ──────────────────────────────────────────────────────────
 
 /// Compile and execute every Rust example.
@@ -510,7 +723,7 @@ pub(crate) fn compile_with(
     let report = failure_report(&outcome.failures, &cwd);
     if settings.strict {
         anyhow::bail!(
-            "{failed} live demo example(s) failed to build — fix them, or unset \
+            "{failed} live demo example(s) failed — fix them, or unset \
              LAGRANGE_LIVE_STRICT to publish without their previews:\n{report}"
         );
     }
@@ -593,10 +806,21 @@ fn run_pipeline(examples: &[RustExample], toolchain: &dyn DemoCompiler) -> LiveO
         };
         match toolchain.run(executable) {
             Ok(html) => {
-                outcome.html.insert(example.source.clone(), html);
+                // The snapshot guard runs before the page ever sees the
+                // HTML: a snapshot carrying the shell's mount-root id is a
+                // failure like a failed run (the report names the fence),
+                // and the card keeps its "preview unavailable" note.
+                if let Some(failure) = reserved_root_failure(example, &html) {
+                    outcome.failures.push(failure);
+                } else {
+                    outcome.html.insert(example.source.clone(), html);
+                }
             }
             Err(detail) => outcome.failures.push(failure_of(example, "run", detail)),
         }
+    }
+    for report in duplicate_id_reports(examples, &outcome.html) {
+        warn!("{report}");
     }
     outcome
 }
@@ -787,12 +1011,18 @@ mod tests {
     /// without running (the fake run then prints the bin name), `Ok(Some(html))`
     /// builds and prints `html`, `Err` fails to build. `build` fails as a
     /// whole when `whole_fails` is set.
+    #[derive(Default)]
     struct Fake {
         whole_fails: bool,
         unavailable: bool,
         broken: Vec<String>,
         run_fail: Vec<String>,
         builds: std::cell::Cell<usize>,
+        /// Per-example snapshot overrides, keyed by bin-name SUFFIX (the
+        /// bin name ends with the source's rust key): an entry replaces the
+        /// default `<p>{bin}</p>` output, so the snapshot guards can be
+        /// exercised without a real compile.
+        snapshots: BTreeMap<String, String>,
     }
 
     impl DemoCompiler for Fake {
@@ -838,6 +1068,13 @@ mod tests {
             if self.run_fail.iter().any(|b| name.ends_with(b)) {
                 return Err(format!("thread 'main' panicked at {name}"));
             }
+            if let Some((_, html)) = self
+                .snapshots
+                .iter()
+                .find(|(bin, _)| name.ends_with(bin.as_str()))
+            {
+                return Ok(html.clone());
+            }
             Ok(format!("<p>{name}</p>"))
         }
     }
@@ -878,6 +1115,7 @@ mod tests {
             broken: vec![],
             run_fail: vec![],
             builds: Default::default(),
+            snapshots: BTreeMap::new(),
         };
         let out = pipeline(&examples, &fake);
         assert_eq!(out.failures, Vec::new());
@@ -904,6 +1142,7 @@ mod tests {
             broken: vec![bin_name("bad")],
             run_fail: vec![],
             builds: Default::default(),
+            snapshots: BTreeMap::new(),
         };
         let out = pipeline(&examples, &fake);
         let mut snapshotted: Vec<&str> = out.html.keys().map(String::as_str).collect();
@@ -931,6 +1170,7 @@ mod tests {
             broken: vec![],
             run_fail: vec![bin_name("boom")],
             builds: Default::default(),
+            snapshots: BTreeMap::new(),
         };
         let out = pipeline(&examples, &fake);
         assert_eq!(out.html.len(), 1);
@@ -949,6 +1189,7 @@ mod tests {
             broken: vec![],
             run_fail: vec![],
             builds: Default::default(),
+            snapshots: BTreeMap::new(),
         };
         let out = pipeline(&examples, &fake);
         assert!(out.html.is_empty());
@@ -968,6 +1209,7 @@ mod tests {
             broken: vec![bin_name(broken)],
             run_fail: vec![],
             builds: Default::default(),
+            snapshots: BTreeMap::new(),
         }
     }
 
@@ -978,6 +1220,7 @@ mod tests {
             broken: vec![],
             run_fail: vec![],
             builds: Default::default(),
+            snapshots: BTreeMap::new(),
         }
     }
 
@@ -994,7 +1237,7 @@ mod tests {
             .expect_err("strict mode must fail");
         let message = format!("{err:#}");
         for needle in [
-            "1 live demo example(s) failed to build",
+            "1 live demo example(s) failed",
             "docs/en/broken.md:12 — rsx! { Broken {} }",
             "[compile]",
             "could not compile",
@@ -1041,6 +1284,7 @@ mod tests {
             broken: vec![],
             run_fail: vec![],
             builds: Default::default(),
+            snapshots: BTreeMap::new(),
         }
     }
 
@@ -1101,6 +1345,187 @@ mod tests {
     fn no_examples_means_nothing_to_compile() {
         let outcome = compile_over(&[], true, unavailable()).expect("nothing to do");
         assert!(outcome.html.is_empty() && outcome.failures.is_empty());
+    }
+
+    // ── snapshot guards ─────────────────────────────────────────────────
+
+    fn root_id_snapshot() -> Fake {
+        Fake {
+            snapshots: BTreeMap::from([(
+                bin_name("rsx! { Tree {} }"),
+                "<ul><li id=\"lagrange-docs-root\">row</li></ul>".to_string(),
+            )]),
+            ..Default::default()
+        }
+    }
+
+    /// A snapshot that emits the docs shell's mount-root id is a demo
+    /// failure: the preview is withheld, the failure names the fence via
+    /// its DemoLocation, and strict mode fails the build. This is the
+    /// build-time half of the `#app`-collision fix (the shell renamed its
+    /// root to `lagrange-docs-root`; this guard keeps an example from
+    /// following it back).
+    /// MUT:snapshot-reserved-root-id.
+    #[test]
+    fn a_snapshot_carrying_the_shell_root_id_is_a_failure() {
+        let examples = [example("rsx! { Tree {} }", "docs/en/tree.md", 9)];
+        let out = pipeline(&examples, &root_id_snapshot());
+        assert!(
+            out.html.is_empty(),
+            "the snapshot must be withheld: {:?}",
+            out.html.keys().collect::<Vec<_>>()
+        );
+        assert_eq!(out.failures.len(), 1, "{:?}", out.failures);
+        let failure = &out.failures[0];
+        assert_eq!(failure.stage, "snapshot");
+        assert_eq!(failure.key, rust_key("rsx! { Tree {} }"));
+        assert_eq!(failure.locations, examples[0].locations);
+        assert!(
+            failure.detail.contains("lagrange-docs-root"),
+            "{}",
+            failure.detail
+        );
+        // Strict mode: the build fails, naming file:line, the stage and
+        // the reserved id.
+        let err = compile_over(&examples, true, root_id_snapshot())
+            .expect_err("a reserved-root snapshot must fail a strict build");
+        let message = format!("{err:#}");
+        for needle in [
+            "1 live demo example(s) failed",
+            "docs/en/tree.md:9 — rsx! { Tree {} }",
+            "[snapshot]",
+            "lagrange-docs-root",
+        ] {
+            assert!(
+                message.contains(needle),
+                "missing {needle:?} in:\n{message}"
+            );
+        }
+        // Non-strict: warn-only, the outcome carries the failure, the card
+        // renders without its preview.
+        let outcome = compile_over(&examples, false, root_id_snapshot())
+            .expect("non-strict never fails the build");
+        assert!(outcome.html.is_empty());
+        assert_eq!(outcome.failures.len(), 1);
+    }
+
+    /// Ids the shell gave up reserving (`app`) and ordinary host-data ids
+    /// (tree rows) pass through: the guard is the ONE reserved id, not a
+    /// general id policy — the hikari demo's right to emit `id="app"` is
+    /// what the root rename restored.
+    /// MUT:snapshot-other-ids-pass.
+    #[test]
+    fn a_snapshot_with_other_ids_passes_the_guard() {
+        let examples = [example("rsx! { Tree {} }", "docs/en/tree.md", 3)];
+        let fake = Fake {
+            snapshots: BTreeMap::from([(
+                bin_name("rsx! { Tree {} }"),
+                "<ul id=\"app\"><li id=\"tree-row-1\">r</li></ul>".to_string(),
+            )]),
+            ..Default::default()
+        };
+        let out = pipeline(&examples, &fake);
+        assert!(out.failures.is_empty(), "{:?}", out.failures);
+        assert!(out.html.contains_key("rsx! { Tree {} }"));
+    }
+
+    /// Two DIFFERENT demo snapshots on the SAME page emitting one id: one
+    /// report naming both demos (file:line and first line). Different
+    /// pages, one demo written twice on a page, and the shell root id
+    /// (check (1)'s business) are not duplicate reports.
+    /// MUT:snapshot-duplicate-ids.
+    #[test]
+    fn duplicate_ids_on_one_page_report_both_demos() {
+        let examples = [
+            example("rsx! { A {} }", "docs/en/page.md", 3),
+            example("rsx! { B {} }", "docs/en/page.md", 20),
+        ];
+        let mut html = LiveHtml::default();
+        html.insert(
+            "rsx! { A {} }".to_string(),
+            "<div id=\"row-1\">a</div>".to_string(),
+        );
+        html.insert(
+            "rsx! { B {} }".to_string(),
+            "<div id=\"row-1\">b</div>".to_string(),
+        );
+        let reports = duplicate_id_reports(&examples, &html);
+        assert_eq!(reports.len(), 1, "{reports:?}");
+        for needle in [
+            "row-1",
+            "docs/en/page.md:3 — rsx! { A {} }",
+            "docs/en/page.md:20 — rsx! { B {} }",
+        ] {
+            assert!(
+                reports[0].contains(needle),
+                "missing {needle:?}: {}",
+                reports[0]
+            );
+        }
+
+        // Different pages: the ids never meet, no report.
+        let apart = [
+            example("rsx! { A {} }", "docs/en/a.md", 3),
+            example("rsx! { B {} }", "docs/en/b.md", 4),
+        ];
+        assert!(duplicate_id_reports(&apart, &html).is_empty());
+
+        // One body written twice on one page is ONE example (the fold),
+        // not a collision with itself.
+        let twice = [
+            example("rsx! { A {} }", "docs/en/a.md", 3),
+            example("rsx! { A {} }", "docs/en/a.md", 30),
+        ];
+        assert!(duplicate_id_reports(&twice, &html).is_empty());
+
+        // The shell root id is the reserved check's; the duplicate scan
+        // skips it so one offending snapshot is not reported twice.
+        let mut reserved = LiveHtml::default();
+        for source in ["rsx! { A {} }", "rsx! { B {} }"] {
+            reserved.insert(
+                source.to_string(),
+                format!("<div id=\"{DOCS_SHELL_ROOT_ID}\">x</div>"),
+            );
+        }
+        assert!(duplicate_id_reports(&examples, &reserved).is_empty());
+    }
+
+    /// The id scanner: double- and single-quoted attributes on element tags,
+    /// several ids in one snapshot, and NOTHING else — a name ending in id
+    /// (`data-testid`, `data-id`), the string `id="…"` in a text node or a
+    /// comment, and closing/declaration tags are not ids.
+    /// MUT:snapshot-ids-attributes — a substring scan would read the suffix
+    /// attributes and the text node.
+    #[test]
+    fn snapshot_ids_reads_both_quote_forms_and_only_attributes() {
+        assert_eq!(
+            snapshot_ids("<li id=\"a\" class=\"x\"><span id='b'>t</span></li>"),
+            vec!["a", "b"]
+        );
+        assert!(
+            snapshot_ids("<button data-testid=\"save\" data-id=\"row-1\">x</button>").is_empty()
+        );
+        assert!(snapshot_ids("<p>the id=\"lagrange-docs-root\" text</p>").is_empty());
+        assert!(snapshot_ids("<!-- <div id=\"lagrange-docs-root\">-->").is_empty());
+        assert_eq!(
+            snapshot_ids("<div title=\"id='fake'\"><b id=\"real\"></b></div>"),
+            vec!["real"]
+        );
+        assert!(
+            snapshot_ids("<div data-expr=\"a > b\"><i id=\"after-gt\"></i></div>")
+                .contains(&"after-gt")
+        );
+        assert!(snapshot_ids("</div><!doctype html>").is_empty());
+        // HTML attribute names are ASCII-case-insensitive: ID= is an id.
+        assert_eq!(snapshot_ids(r#"<div ID="up">x</div>"#), vec!["up"]);
+        assert!(snapshot_ids("<p></p>").is_empty());
+        // The '>' inside a QUOTED value must not truncate the tag: an id
+        // after such a value in the SAME tag is still found.
+        // MUT:snapshot-ids-quoted-gt.
+        assert_eq!(
+            snapshot_ids("<div data-expr=\"a > b\" id=\"late\"></div>"),
+            vec!["late"]
+        );
     }
 
     // ── reporting ───────────────────────────────────────────────────────

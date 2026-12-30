@@ -225,7 +225,7 @@ ${themeBootJs}
   </script>
 </head>
 <body>
-  <div id="app">${body}</div>
+  <div id="lagrange-docs-root">${body}</div>
   <script type="application/json" id="lagrange-page-data">${escapeJsonForScript(dataJson)}</script>
   <script type="module" src="${escapeAttr(`${base}/assets/docs/${assets.entryJs}`)}"></script>
   <script>${bootRecoveryJs(base, assets.entryJs)}</script>

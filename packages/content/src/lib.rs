@@ -283,10 +283,12 @@ pub struct AnchorAllocator {
 }
 
 /// The element ids a lagrange docs page already owns and looks up by id
-/// (`packages/webui` docs shell: the root `<div id="app">` and the
+/// (`packages/webui` docs shell: the root `<div id="lagrange-docs-root">` —
+/// namespaced on purpose so live-demo snapshots carrying plain host-data ids
+/// like `app` can never collide with it — and the
 /// `<script id="lagrange-page-data">` hydration payload). A heading
 /// must never take one of these, so both anchor producers reserve them.
-pub const RESERVED_PAGE_IDS: &[&str] = &["app", "lagrange-page-data"];
+pub const RESERVED_PAGE_IDS: &[&str] = &["lagrange-docs-root", "lagrange-page-data"];
 
 impl AnchorAllocator {
     pub fn new() -> Self {
@@ -298,11 +300,11 @@ impl AnchorAllocator {
         Self::with_reserved(RESERVED_PAGE_IDS.iter().copied())
     }
 
-    /// Pre-occupy `reserved`: the docs shell looks the root (`app`) and
-    /// the hydration payload (`lagrange-page-data`) up by id, and a heading
-    /// that slugs to one of them would shadow it in tree order. A heading
-    /// matching a reserved id gets the `-2` form even on first use, so
-    /// `#app` keeps resolving to the shell root.
+    /// Pre-occupy `reserved`: the docs shell looks the root
+    /// (`lagrange-docs-root`) and the hydration payload (`lagrange-page-data`)
+    /// up by id, and a heading that slugs to one of them would shadow it in
+    /// tree order. A heading matching a reserved id gets the `-2` form even on
+    /// first use, so `#lagrange-docs-root` keeps resolving to the shell root.
     pub fn with_reserved<I, S>(reserved: I) -> Self
     where
         I: IntoIterator<Item = S>,
@@ -373,6 +375,18 @@ mod tests {
         assert_eq!(a.next("App"), "app-3");
         assert_eq!(a.next("Overview"), "overview");
         assert_eq!(a.next("Lagrange page data"), "lagrange-page-data-2");
+    }
+
+    /// MUT:reserved-page-ids — `for_page()` pre-occupies the docs shell's OWN
+    /// ids: a heading slugging to the mount root or the payload script gets the
+    /// `-2` form. The retired bare `app` reservation is gone with the
+    /// namespaced root id (`lagrange-docs-root`), so `## App` keeps `app`.
+    #[test]
+    fn for_page_reserves_the_docs_shell_ids() {
+        let mut a = AnchorAllocator::for_page();
+        assert_eq!(a.next("Lagrange docs root"), "lagrange-docs-root-2");
+        assert_eq!(a.next("Lagrange page data"), "lagrange-page-data-2");
+        assert_eq!(a.next("App"), "app");
     }
 
     #[test]
