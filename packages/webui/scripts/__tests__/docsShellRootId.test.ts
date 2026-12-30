@@ -45,6 +45,13 @@ describe("docs shell root id (twin definition)", () => {
     expect(scss).toContain(`#${ROOT_ID} {`);
     const docsMain = read(pkgRoot, "src/docsShell/docsMain.ts");
     expect(docsMain).toContain(`getElementById("${ROOT_ID}")`);
+    // The soft-navigation host's own `select` reads the same root (hikari's
+    // defaultSelect still reads the retired bare `#app`): the explicit
+    // select must keep naming the namespaced root.
+    expect(docsMain).toContain(`doc.getElementById("${ROOT_ID}")?.innerHTML`);
+    // The search-chrome probe asserts the client hydrated via the root id.
+    const searchChrome = read(pkgRoot, "scripts/check-search-chrome.ts");
+    expect(searchChrome).toContain(`document.querySelector('#${ROOT_ID}')`);
     const ssrRender = read(pkgRoot, "scripts/ssr-render.ts");
     expect(ssrRender).toContain(`<div id="${ROOT_ID}"></div>`);
     const ssrBundle = read(pkgRoot, "scripts/check-ssr-bundle.ts");

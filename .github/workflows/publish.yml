@@ -47,7 +47,12 @@ jobs:
           # shell quoting to get wrong. Also free of the toolchain step -
           # python3 is on every runner, and release.yml must not install a
           # Rust toolchain across the matrix just to read a string.
-          manifest_version="$(python3 - <<'PY'
+          # The script goes through a temp file, not a heredoc inside $( ):
+          # the macOS release runners still use bash 3.2, whose parser
+          # rejects that shape ("unexpected EOF while looking for matching
+          # )") - measured on the v0.3.52 release run, where the darwin leg
+          # died on it while the linux and windows legs passed.
+          python3 - > "$RUNNER_TEMP/manifest-version.txt" <<'PY'
           import re, sys
           section, out = None, None
           for line in open("Cargo.toml", encoding="utf-8"):
@@ -62,7 +67,7 @@ jobs:
                       break
           print(out or "")
           PY
-          )"
+          manifest_version="$(cat "$RUNNER_TEMP/manifest-version.txt")"
           if [ -z "$manifest_version" ]; then
             echo "::error::could not read a version from the [package] section of Cargo.toml"
             exit 1

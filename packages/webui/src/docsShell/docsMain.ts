@@ -742,7 +742,7 @@ export function installCodeCopy(): void {
   const clipboard = useClipboardWithToast(useToast());
   document.addEventListener("click", (event) => {
     const target = event.target as HTMLElement | null;
-    // Three button families. First the live example card's copy button:
+    // Four button families. First the live example card's copy button:
     // its payload is the ACTIVE language's hidden raw source — one control,
     // two languages. `liveRawSource` is the one reader of that pair (the
     // card's `data-live-active` is the single source of truth).
@@ -1150,13 +1150,14 @@ async function boot(): Promise<void> {
   // The client-side soft navigation (the family context from hikari)
   // installs once, after the first render — it needs a live page to swap.
   // The host halves are the two docs nodes: `#lagrange-page-data` (the
-  // payload the shell re-reads) and `#lagrange-docs-root`'s markup. select / applyMeta /
-  // onPush keep the hikari defaults — those defaults ARE the docs shapes
-  // (payload + root markup; title + html lang + description follow the
-  // target page; scroll to top on a fresh navigation). The unmount
-  // handoff is the pageApp this module owns: a live Vue app owns the
-  // `#lagrange-docs-root` subtree, so the swap's innerHTML write must run after the
-  // unmount. A rerun failure rides hikari's fallback ladder (a full
+  // payload the shell re-reads) and `#lagrange-docs-root`'s markup. The
+  // `select` half is supplied explicitly below (hikari's defaultSelect
+  // reads the retired bare `#app`); applyMeta / onPush keep the hikari
+  // defaults — those defaults ARE the docs shapes (title + html lang +
+  // description follow the target page; scroll to top on a fresh
+  // navigation). The unmount handoff is the pageApp this module owns: a
+  // live Vue app owns the `#lagrange-docs-root` subtree, so the swap's
+  // innerHTML write must run after the unmount. A rerun failure rides hikari's fallback ladder (a full
   // navigation), so a hydration bug can no longer leave
   // "URL advanced, page dead".
   installSoftNavigation({

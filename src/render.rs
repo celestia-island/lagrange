@@ -664,10 +664,11 @@ fn live_raw_pane(lang: LiveLang, source: &str) -> VNode {
 // ── paired plain code cards (```tsx + ```rust) ────────────────────────────
 
 /// Render ONE code card from two adjacent plain fences — a ```tsx and a
-/// ```rust (either order; see `render_seq` and `pairable_lang`). A hikari
-/// demo's TSX and Rust bodies sit side by side in the docs source; as two
-/// separate cards they read as two unrelated snippets, and the reader gets
-/// no signal they are the same example's two faces.
+/// ```rust (either order; see `render_seq` and `pairable_lang`). Ordinary
+/// code fences of the two implementations sit side by side in the docs
+/// source (a ```hikari fence is the live demo card and never pairs); as
+/// two separate cards they read as two unrelated snippets, and the reader
+/// gets no signal they are two faces of one example.
 ///
 /// ```html
 /// <div class="lg-code" data-code-active="tsx" data-code-langs="tsx rust">

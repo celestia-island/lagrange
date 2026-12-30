@@ -379,7 +379,7 @@ pub struct DemoFailure {
     /// The fence body's first line.
     pub first_line: String,
     pub locations: Vec<DemoLocation>,
-    /// `compile` or `run`.
+    /// `setup`, `compile`, `run`, or `snapshot` (the snapshot guard).
     pub stage: &'static str,
     /// The compiler's / program's own words (already trimmed to a tail).
     pub detail: String,
@@ -481,25 +481,101 @@ pub fn failure_report(failures: &[DemoFailure], cwd: &Path) -> String {
 /// following it back.
 pub const DOCS_SHELL_ROOT_ID: &str = "lagrange-docs-root";
 
-/// Every `id="…"` / `id='…'` attribute value in a snapshot's HTML, in order.
-/// A cheap scan on purpose: snapshots are lagrange's own program output
-/// (component markup, double-quoted attributes), and a text node that merely
-/// contains `id="…"` is indistinguishable from the attribute to any scan
-/// that refuses new dependencies — flagging it is the safe direction, since
-/// the browser reads the attribute either way.
+/// Where an element tag ends: the first `>` outside any quoted attribute
+/// value, so a `>` inside a value never truncates the tag.
+fn tag_end(html: &str) -> Option<usize> {
+    let mut quote: Option<char> = None;
+    for (index, ch) in html.char_indices() {
+        match quote {
+            Some(open) => {
+                if ch == open {
+                    quote = None;
+                }
+            }
+            None => match ch {
+                '"' | '\'' => quote = Some(ch),
+                '>' => return Some(index),
+                _ => {}
+            },
+        }
+    }
+    None
+}
+
+/// Every `id` attribute value of an ELEMENT TAG in a snapshot's HTML, in
+/// order. A tag-aware scan on purpose: snapshots are lagrange's own program
+/// output (component markup, quoted attribute values), and only a real
+/// attribute counts — a name that merely ENDS in `id` (`data-testid`,
+/// `data-id`), the text `id="…"` inside a text node or a comment, and
+/// closing or declaration tags (`</…>`, `<!…>`) are not ids of anything.
+/// An attribute NAME starts after whitespace (so a suffix can never read as
+/// `id`); both quote forms are read, and an unquoted value (never emitted by
+/// the snapshots) is read up to the next whitespace.
 fn snapshot_ids(html: &str) -> Vec<&str> {
     let mut out = Vec::new();
-    for quote in ['"', '\''] {
-        let needle = format!("id={quote}");
-        let mut rest = html;
-        while let Some(start) = rest.find(&needle) {
-            let after = &rest[start + needle.len()..];
-            match after.find(quote) {
+    let mut rest = html;
+    while let Some(lt) = rest.find('<') {
+        let after_lt = &rest[lt + 1..];
+        if let Some(comment) = after_lt.strip_prefix("!--") {
+            match comment.find("-->") {
                 Some(end) => {
-                    out.push(&after[..end]);
-                    rest = &after[end + quote.len_utf8()..];
+                    rest = &comment[end + 3..];
+                    continue;
                 }
                 None => break,
+            }
+        }
+        // An element tag starts with an ASCII letter; a closing tag (`/`) or
+        // a declaration (`!`) carries no attributes.
+        if !after_lt.starts_with(|c: char| c.is_ascii_alphabetic()) {
+            let Some(end) = tag_end(after_lt) else { break };
+            rest = &after_lt[end + 1..];
+            continue;
+        }
+        let Some(gt) = tag_end(after_lt) else { break };
+        let tag = &after_lt[..gt];
+        rest = &after_lt[gt + 1..];
+        // The tag's name is the first word; attributes follow it.
+        let Some(sp) = tag.find(|c: char| c.is_ascii_whitespace()) else {
+            continue;
+        };
+        let mut body = &tag[sp..];
+        loop {
+            body = body.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == '/');
+            if body.is_empty() {
+                break;
+            }
+            let name_len = body
+                .find(|c: char| c.is_ascii_whitespace() || c == '=')
+                .unwrap_or(body.len());
+            let name = &body[..name_len];
+            body = body[name_len..].trim_start_matches(|c: char| c.is_ascii_whitespace());
+            let Some(after_eq) = body.strip_prefix('=') else {
+                continue;
+            };
+            let after_eq = after_eq.trim_start_matches(|c: char| c.is_ascii_whitespace());
+            match after_eq.chars().next() {
+                Some(quote @ ('"' | '\'')) => {
+                    let value_body = &after_eq[1..];
+                    match value_body.find(quote) {
+                        Some(end) => {
+                            if name == "id" {
+                                out.push(&value_body[..end]);
+                            }
+                            body = &value_body[end + 1..];
+                        }
+                        None => break,
+                    }
+                }
+                _ => {
+                    let end = after_eq
+                        .find(|c: char| c.is_ascii_whitespace())
+                        .unwrap_or(after_eq.len());
+                    if name == "id" {
+                        out.push(&after_eq[..end]);
+                    }
+                    body = &after_eq[end..];
+                }
             }
         }
     }
@@ -1414,15 +1490,32 @@ mod tests {
         assert!(duplicate_id_reports(&examples, &reserved).is_empty());
     }
 
-    /// The id scanner: double- and single-quoted attributes, several ids in
-    /// one snapshot, and no match without the attribute form.
+    /// The id scanner: double- and single-quoted attributes on element tags,
+    /// several ids in one snapshot, and NOTHING else — a name ending in id
+    /// (`data-testid`, `data-id`), the string `id="…"` in a text node or a
+    /// comment, and closing/declaration tags are not ids.
+    /// MUT:snapshot-ids-attributes — a substring scan would read the suffix
+    /// attributes and the text node.
     #[test]
     fn snapshot_ids_reads_both_quote_forms_and_only_attributes() {
         assert_eq!(
             snapshot_ids("<li id=\"a\" class=\"x\"><span id='b'>t</span></li>"),
             vec!["a", "b"]
         );
-        assert!(snapshot_ids("<p>the id= nothing</p>").is_empty());
+        assert!(
+            snapshot_ids("<button data-testid=\"save\" data-id=\"row-1\">x</button>").is_empty()
+        );
+        assert!(snapshot_ids("<p>the id=\"lagrange-docs-root\" text</p>").is_empty());
+        assert!(snapshot_ids("<!-- <div id=\"lagrange-docs-root\">-->").is_empty());
+        assert_eq!(
+            snapshot_ids("<div title=\"id='fake'\"><b id=\"real\"></b></div>"),
+            vec!["real"]
+        );
+        assert!(
+            snapshot_ids("<div data-expr=\"a > b\"><i id=\"after-gt\"></i></div>")
+                .contains(&"after-gt")
+        );
+        assert!(snapshot_ids("</div><!doctype html>").is_empty());
         assert!(snapshot_ids("<p></p>").is_empty());
     }
 

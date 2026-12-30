@@ -56,7 +56,7 @@ beforeEach(() => {
     ok: true,
     status: 200,
     text: async () =>
-      "<html><body><div id=\"app\"><p>next</p></div>"
+      "<html><body><div id=\"lagrange-docs-root\"><p>next</p></div>"
       + "<script type=\"application/json\" id=\"lagrange-page-data\">{}</script></body></html>",
   }));
   vi.stubGlobal("fetch", fetchMock);
@@ -76,6 +76,15 @@ beforeEach(() => {
   // module-level navigateTo, which needs a registered host to take the
   // fetch path instead of the pre-install assign fallback.
   installSoftNavigation({
+    // Matching the docs shell's own host: the explicit `select` names the
+    // namespaced root (hikari's defaultSelect still reads the retired bare
+    // `#app`), so the fetched-page fixture below carries the same id.
+    select: (doc) => {
+      const data = doc.getElementById("lagrange-page-data")?.textContent;
+      const body = doc.getElementById("lagrange-docs-root")?.innerHTML;
+      if (data == null || body == null) return null;
+      return { payload: data, markup: body };
+    },
     applyPayload: () => true,
     applyMarkup: () => true,
     unmountPage: () => {},
