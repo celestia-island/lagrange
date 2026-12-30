@@ -25,6 +25,12 @@ minimumReleaseAgeExclude:
   # (measured: TS2724 rate-tag.md x9 locales + TS2322 section-header add
   # prop against 0.55.639/646/648).
   - '@celestia-island/hikari@0.55.649'
+  # Same-day pickup (2026-12-31): the annotation colour presets wave
+  # (hikari#2201, 0.55.653) — the image-editor docs demos import
+  # ANNOTATION_COLOR_PRESETS / annotationColorSwatch; against 0.55.649 the
+  # deploy's demo type check fails (measured: TS2305 x2 + TS7006 x2,
+  # 4 error(s) in 700 demo(s) on the docs.yml run 52831444295).
+  - '@celestia-island/hikari@0.55.653'
   # Exact pins, not chest's bare-name shape. When these lines were written
   # the repo committed no lockfile and the deploy install was unfrozen, so a
   # bare-name exemption let every deploy re-resolve to the newest hikari in
