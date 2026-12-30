@@ -173,3 +173,49 @@ jobs:
     uses: celestia-island/celestia-devtools/.github/workflows/release-notes.yml@2e76d373762dc6b36c1ab7625c1c34842c28ad4a
     with:
       devtools-ref: 5f280203dd6794b9e631978c5984d5a4d4f801b1
+
+  # The docs-lane propagation ping: a new lagrange release tells the hikari
+  # repo to open its one-line docs.yml pin-bump PR (hikari's
+  # docs-pin-bump.yml listens for this dispatch). Merging that PR is what
+  # re-renders the docs site — this job only opens it. Provisioning: the
+  # entelecheia-ci-adaptor app needs an installation on
+  # celestia-island/hikari with actions:write — a missing or unprovisioned
+  # app fails this job loudly instead of silently skipping.
+  notify-hikari:
+    name: Dispatch lagrange-released to hikari
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Mint the app installation token
+        id: app-token
+        env:
+          NODE_USE_ENV_PROXY: "1"
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ secrets.ARTIFACTS_APP_ID }}
+          private-key: ${{ secrets.ARTIFACTS_APP_PRIVATE_KEY }}
+          owner: celestia-island
+          repositories: hikari
+          permission-actions: write
+
+      - name: Send the repository dispatch
+        env:
+          TOKEN: ${{ steps.app-token.outputs.token }}
+          TAG: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+        run: |
+          version="${TAG#v}"
+          code=$(curl -sS -o /tmp/dispatch-reply.json -w '%{http_code}' \
+            -X POST \
+            -H "Authorization: Bearer $TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            https://api.github.com/repos/celestia-island/hikari/dispatches \
+            -d "{\"event_type\":\"lagrange-released\",\"client_payload\":{\"tag\":\"$TAG\",\"version\":\"$version\",\"sha\":\"$SHA\"}}")
+          cat /tmp/dispatch-reply.json
+          if [ "$code" != "204" ]; then
+            echo "::error::repository_dispatch returned $code — check the app installation (actions:write on celestia-island/hikari)"
+            exit 1
+          fi
+          echo "dispatched lagrange-released ($TAG) to celestia-island/hikari"
