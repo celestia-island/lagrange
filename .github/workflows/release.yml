@@ -215,28 +215,12 @@ jobs:
           # repository_dispatch answers 204 even when no workflow listens, so
           # the dispatch step alone cannot tell an absent listener apart: ask
           # the hikari repo for the listener file first.
-          if ! curl -sS -o /dev/null -w '%{http_code}' \
+          code="$(curl -sS -o /dev/null -w '%{http_code}' \
             -H "Authorization: Bearer $TOKEN" \
             -H "Accept: application/vnd.github+json" \
-            https://api.github.com/repos/celestia-island/hikari/contents/.github/workflows/docs-pin-bump.yml | grep -q '^200
-          TAG: ${{ github.ref_name }}
-          SHA: ${{ github.sha }}
-        run: |
-          version="${TAG#v}"
-          code=$(curl -sS -o /tmp/dispatch-reply.json -w '%{http_code}' \
-            -X POST \
-            -H "Authorization: Bearer $TOKEN" \
-            -H "Accept: application/vnd.github+json" \
-            https://api.github.com/repos/celestia-island/hikari/dispatches \
-            -d "{\"event_type\":\"lagrange-released\",\"client_payload\":{\"tag\":\"$TAG\",\"version\":\"$version\",\"sha\":\"$SHA\"}}")
-          cat /tmp/dispatch-reply.json
-          if [ "$code" != "204" ]; then
-            echo "::error::repository_dispatch returned $code — check the app installation (contents:write on celestia-island/hikari)"
-            exit 1
-          fi
-          echo "dispatched lagrange-released ($TAG) to celestia-island/hikari"
-; then
-            echo "::error::celestia-island/hikari has no .github/workflows/docs-pin-bump.yml on its default branch — merge the listener workflow before releasing"
+            https://api.github.com/repos/celestia-island/hikari/contents/.github/workflows/docs-pin-bump.yml)"
+          if [ "$code" != "200" ]; then
+            echo "::error::hikari listener probe returned $code (expected 200) - .github/workflows/docs-pin-bump.yml must exist on the hikari default branch before a release"
             exit 1
           fi
 

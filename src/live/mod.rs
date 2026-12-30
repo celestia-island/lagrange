@@ -559,7 +559,7 @@ fn snapshot_ids(html: &str) -> Vec<&str> {
                     let value_body = &after_eq[1..];
                     match value_body.find(quote) {
                         Some(end) => {
-                            if name == "id" {
+                            if name.eq_ignore_ascii_case("id") {
                                 out.push(&value_body[..end]);
                             }
                             body = &value_body[end + 1..];
@@ -571,7 +571,7 @@ fn snapshot_ids(html: &str) -> Vec<&str> {
                     let end = after_eq
                         .find(|c: char| c.is_ascii_whitespace())
                         .unwrap_or(after_eq.len());
-                    if name == "id" {
+                    if name.eq_ignore_ascii_case("id") {
                         out.push(&after_eq[..end]);
                     }
                     body = &after_eq[end..];
@@ -1516,7 +1516,16 @@ mod tests {
                 .contains(&"after-gt")
         );
         assert!(snapshot_ids("</div><!doctype html>").is_empty());
+        // HTML attribute names are ASCII-case-insensitive: ID= is an id.
+        assert_eq!(snapshot_ids(r#"<div ID="up">x</div>"#), vec!["up"]);
         assert!(snapshot_ids("<p></p>").is_empty());
+        // The '>' inside a QUOTED value must not truncate the tag: an id
+        // after such a value in the SAME tag is still found.
+        // MUT:snapshot-ids-quoted-gt.
+        assert_eq!(
+            snapshot_ids("<div data-expr=\"a > b\" id=\"late\"></div>"),
+            vec!["late"]
+        );
     }
 
     // ── reporting ───────────────────────────────────────────────────────
