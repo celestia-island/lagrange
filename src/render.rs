@@ -1186,6 +1186,26 @@ mod tests {
         assert_eq!(html.matches("class=\"lg-code\"").count(), 1, "{html}");
     }
 
+    /// A near-miss language does not pair: a plain ```ts fence beside a
+    /// ```tsx (or ```rust) keeps two plain cards — pairing accepts exactly
+    /// tsx and rust. MUT:code-pair-near-miss-language.
+    #[test]
+    fn a_near_miss_language_never_pairs() {
+        for src in [
+            "```ts\nconst a = 1;\n```\n\n```tsx\nconst c = 3;\n```\n",
+            "```tsx\nconst a = 1;\n```\n\n```ts\nconst c = 3;\n```\n",
+            "```ts\nconst c = 3;\n```\n\n```rust\nlet b = 2;\n```\n",
+        ] {
+            let html = render_to_html(&parse(src));
+            assert!(!html.contains("lg-code"), "src={src:?}: {html}");
+            assert_eq!(
+                html.matches("hk-code-highlight-header").count(),
+                2,
+                "src={src:?}: two plain cards"
+            );
+        }
+    }
+
     /// A third fence cannot join a complete card: tsx+rust+tsx is ONE pair
     /// card plus ONE lone tsx card (the live pairing's shape).
     /// MUT:code-pair-triple.
@@ -1237,6 +1257,42 @@ mod tests {
         let tsx_at = html.find("data-lang-group=\"tsx\"").unwrap();
         let rust_at = html.find("data-lang-group=\"rust\"").unwrap();
         assert!(tsx_at < rust_at, "{html}");
+        // MUT:code-pair-rust-first-content — the CONTENT follows each pane's
+        // language, not the fence order: the fence bodies swap panes together
+        // with their languages (the other half of "both spellings are one
+        // DOM"; the DOM-order pin above is the first half). Syntect splits
+        // the body into token spans, so the pins compare TAG-STRIPPED text.
+        fn strip_tags(chunk: &str) -> String {
+            let mut out = String::new();
+            let mut in_tag = false;
+            for ch in chunk.chars() {
+                match ch {
+                    '<' => in_tag = true,
+                    '>' => in_tag = false,
+                    c if !in_tag => out.push(c),
+                    _ => {}
+                }
+            }
+            out
+        }
+        let tsx_body = strip_tags(&html[tsx_at..rust_at]);
+        assert!(
+            tsx_body.contains("const a = 1;"),
+            "tsx pane body: {tsx_body:?}"
+        );
+        assert!(
+            !tsx_body.contains("let b"),
+            "tsx pane must not carry the rust body"
+        );
+        let rust_body = strip_tags(&html[rust_at..]);
+        assert!(
+            rust_body.contains("let b = 2;"),
+            "rust pane body: {rust_body:?}"
+        );
+        assert!(
+            !rust_body.contains("const a"),
+            "rust pane must not carry the tsx body"
+        );
     }
 
     /// Regression: a lone ```tsx / ```rust fence (or two of the same
