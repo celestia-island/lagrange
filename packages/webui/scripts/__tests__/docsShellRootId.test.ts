@@ -23,7 +23,7 @@ describe("docs shell root id (twin definition)", () => {
   it("template.ts renders the page root with the namespaced id", () => {
     const template = read(pkgRoot, "src/docsShell/template.ts");
     expect(template).toContain(`<div id="${ROOT_ID}">`);
-    // The retired bare id never resurfaces in the emitted shell.
+    // The retired bare id never resurfaces in the emitted shell. [comment-gate-ok: negative absence probe over a literal file read; the mutation surface is the template string itself, locked by the positive contains-pin on the line above]
     expect(template).not.toContain('id="app"');
   });
 
