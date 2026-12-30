@@ -436,7 +436,7 @@ export function verifySite(out: string, expected: { key: string; injected: boole
     need(`${lang}/${path} written`, html !== null);
     if (html === null) continue;
     need(`${lang}/${path}: document shell`, html.startsWith("<!doctype html>") && html.includes(`<html lang="${lang}">`));
-    need(`${lang}/${path}: hydration mount + payload`, html.includes('<div id="app">') && html.includes('id="lagrange-page-data"'));
+    need(`${lang}/${path}: hydration mount + payload`, html.includes('<div id="lagrange-docs-root">') && html.includes('id="lagrange-page-data"'));
     need(`${lang}/${path}: client entry linked`, /<script type="module" src="\/assets\/docs\/[^"]+\.js">/.test(html));
     need(`${lang}/${path}: stylesheet linked`, /<link rel="stylesheet" href="\/assets\/docs\/[^"]+\.css">/.test(html));
     // "auto" sidebar, server-rendered: the current page's chain is open and

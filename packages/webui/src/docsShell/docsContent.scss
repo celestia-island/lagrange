@@ -506,6 +506,64 @@
   .lagrange-docs-live-tabs {
     display: contents;
   }
+
+  // ── paired plain code cards (adjacent ```tsx + ```rust fences) ──────
+  // The engine renders ONE card per adjacent pair (render.rs
+  // render_code_pair_card): a header band with the language switch and the
+  // copy control, then the two panes. The look is the live card's — same
+  // frame, same header band, same family segmented control (whose sheet is
+  // hikari's own `.hk-tabs*`, not restyled here). Pane visibility ships
+  // INLINE; the boot pass only ever MOVES it (codePair.ts), the live
+  // card's no-JS contract.
+  .lg-code {
+    margin: 1.5rem 0;
+    border: 1px solid rgb(var(--color-border) / 40%);
+    border-radius: var(--radius-md, 8px);
+    overflow: hidden;
+    background: rgb(var(--color-background));
+  }
+
+  .lg-code-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem 0.75rem;
+    padding: 0.6rem 0.8rem;
+    background: rgb(var(--color-surface));
+    border-bottom: 1px solid rgb(var(--color-border) / 40%);
+
+    // The pill hugs its triggers (the family sheet gives every `.hk-tabs`
+    // `width: 100%`; as a direct flex item it would claim a whole line —
+    // the `.lg-live-header` fix, verbatim).
+    .hk-tabs {
+      width: auto;
+      max-width: 100%;
+      min-width: 0;
+    }
+  }
+
+  .lg-code-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin-left: auto;
+  }
+
+  // The panes are bare code bodies: the card owns the only frame, header
+  // and copy control, so the embedded (framed=false) CodeHighlight's
+  // standalone-card margins are cancelled — the live source panes' rule.
+  .lg-code-pane {
+    .hk-code-highlight {
+      margin: 0;
+    }
+
+    pre {
+      margin: 0;
+      border: 0;
+      border-radius: 0;
+    }
+  }
 }
 
 // The mermaid sub-app host mounts OUTSIDE the body's text flow but

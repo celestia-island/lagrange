@@ -4,7 +4,7 @@
 //
 // What it produces: a PRE-RENDERED `dist/index.html` for the webui —
 // the app's own entry page with the fully rendered Vue tree injected
-// into `<div id="app">` and the client bundle's script tag kept, so the
+// into `<div id="lagrange-docs-root">` and the client bundle's script tag kept, so the
 // browser first-paints real content and `createSSRApp` hydrates over it.
 //
 // This runs inside the webui build (`pnpm build && pnpm build:ssr`).
@@ -29,14 +29,14 @@ const body = await renderToString(app);
 // spawn) — import.meta.url shifts after bundling into dist/ssr/.
 const root = process.cwd();
 const template = readFileSync(join(root, "index.html"), "utf8");
-const placeholder = '<div id="app"></div>';
+const placeholder = '<div id="lagrange-docs-root"></div>';
 if (!template.includes(placeholder)) {
-  console.error('SSR: index.html has no <div id="app"></div> placeholder');
+  console.error('SSR: index.html has no <div id="lagrange-docs-root"></div> placeholder');
   process.exit(1);
 }
 const page = template.replace(
   placeholder,
-  `<div id="app">${body}</div>`,
+  `<div id="lagrange-docs-root">${body}</div>`,
 );
 writeFileSync(join(root, "dist", "index.html"), page);
 console.error(`SSR: wrote pre-rendered dist/index.html (${body.length} chars rendered)`);

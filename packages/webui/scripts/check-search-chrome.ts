@@ -423,7 +423,7 @@ try {
     `sizes=${sizeList.join(",")}`,
   );
 
-  const phoneHydrated = await safe(`!!document.querySelector('#app')?.__vue_app__`);
+  const phoneHydrated = await safe(`!!document.querySelector('#lagrange-docs-root')?.__vue_app__`);
   check("phone: the client bundle actually hydrated", phoneHydrated === true, `vueApp=${phoneHydrated}`);
   const mismatch = consoleErrors.filter((e) => /hydrat/i.test(e));
   console.log(`info  phone hydration: ${mismatch.length} mismatch line(s) — HkFaceShell's compact/hamburger, pre-existing in hikari`);
@@ -527,9 +527,9 @@ try {
   // ran at all (round 12 measured the check printing ok with the client JS
   // deleted). Assert the app mounted first — via a signal INDEPENDENT of
   // the shape attribute the check above already reads: `createSSRApp(...)
-  // .mount("#app")` sets `__vue_app__` on the container, so this fails if
+  // .mount("#lagrange-docs-root")` sets `__vue_app__` on the container, so this fails if
   // the bundle never ran even when a server-rendered shell looks right.
-  const dhydrated = await safe(`!!document.querySelector('#app')?.__vue_app__`);
+  const dhydrated = await safe(`!!document.querySelector('#lagrange-docs-root')?.__vue_app__`);
   check("desktop: the client bundle actually hydrated", dhydrated === true, `vueApp=${dhydrated}`);
   // Re-control the console channel for THIS phase: `load()` cleared the
   // collector, so the phone-phase control says nothing about desktop.

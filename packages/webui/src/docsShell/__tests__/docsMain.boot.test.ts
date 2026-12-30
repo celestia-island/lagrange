@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 // Boot test for the hydration entry: boot() runs the real browser
-// sequence — page-data read, locale install, SSR-app mount over #app,
+// sequence — page-data read, locale install, SSR-app mount over the root,
 // diagram toggle install, mermaid sub-app mounts. A crash here is a
 // white-screen page.
 //
@@ -99,7 +99,7 @@ function fixture(): void {
       + '</div>',
   };
   document.body.innerHTML =
-    `<div id="app"><div class="s-admin-shell"><p>server html</p></div></div>`
+    `<div id="lagrange-docs-root"><div class="s-admin-shell"><p>server html</p></div></div>`
     + `<script type="application/json" id="lagrange-page-data">${JSON.stringify(page)}</script>`;
 }
 

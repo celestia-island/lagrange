@@ -255,7 +255,7 @@ function goodTree(key: string, injected: boolean): string {
     // The Rust-only card that follows it on the page.
     + liveCardHtml({ tsxKey: null, rustHtml: '<button class="hk-btn">Primary</button>' });
   const page = (lang: string, rows: string, body: string): string =>
-    `<!doctype html><html lang="${lang}"><head><link rel="stylesheet" href="/assets/docs/style-x.css"></head><body><div id="app"><nav>${rows}</nav>${body}</div><script type="application/json" id="lagrange-page-data">{}</script><script type="module" src="/assets/docs/docsMain-x.js"></script></body></html>`;
+    `<!doctype html><html lang="${lang}"><head><link rel="stylesheet" href="/assets/docs/style-x.css"></head><body><div id="lagrange-docs-root"><nav>${rows}</nav>${body}</div><script type="application/json" id="lagrange-page-data">{}</script><script type="module" src="/assets/docs/docsMain-x.js"></script></body></html>`;
   const both = (lang: string, title: string): string => page(lang, `${row(title)}${row("Icon", '<span class="hk-menu-sidebar-badge">EN</span>')}`, card);
   write("en/components/button.html", both("en", "Button"));
   write("zh-Hans/components/button.html", both("zh-Hans", "按钮"));

@@ -7,11 +7,18 @@
 //
 // The root rule is the host's obligation, not decoration: HkFaceShell's
 // `.s-admin-shell` is `height:100%` + `overflow:hidden`, so without a
-// definite-height `#app` the percentage resolves to auto and the shell
 // grows with the document (measured in Chrome: a 913px viewport got a
 // 1972px shell, and the sidebar/header never pinned). Chest's theme.scss
-// carries the same `#app{height:100dvh;overflow:hidden}` contract.
-#app {
+// carries the same
+// `#lagrange-docs-root{height:100dvh;overflow:hidden}` contract.
+// The root id is NAMESPACED (`lagrange-docs-root`, not a bare `app`): a
+// live-demo snapshot legitimately emits host-data ids (the hikari tree
+// demo's rows feed aria-activedescendant), and a bare id let the shell's
+// height rule stretch that demo's rows to viewport height. The same
+// literal lives in template.ts, main.ts, docsMain.ts and the engine's
+// snapshot guard (`src/live/mod.rs`, `DOCS_SHELL_ROOT_ID`);
+// docsShellRootId.test.ts pins the pair.
+#lagrange-docs-root {
   position: relative;
   height: 100vh;
   height: 100dvh;

@@ -194,14 +194,14 @@ describe("the real menu under each expand policy", () => {
 // pipeline (hikari runtime → docsMain's unmountPage → pageSetup).
 describe("folds across a soft navigation", () => {
   const documentFor = (path: string, title: string): string =>
-    `<html lang="en"><head><title>${title} · Lagrange</title></head><body><div id="app"><p>${title} body</p></div>`
+    `<html lang="en"><head><title>${title} · Lagrange</title></head><body><div id="lagrange-docs-root"><p>${title} body</p></div>`
     + `<script type="application/json" id="lagrange-page-data">${JSON.stringify(page(path, title))}</script></body></html>`;
 
   function fixtureFirstPage(): void {
     document.title = "Button · Lagrange";
     document.documentElement.setAttribute("lang", "en");
     document.body.innerHTML =
-      `<div id="app"><p>Button body</p></div>`
+      `<div id="lagrange-docs-root"><p>Button body</p></div>`
       + `<a id="go" href="/en/components/icon.html">icon</a>`
       + `<script type="application/json" id="lagrange-page-data">${JSON.stringify(page("components/button.html", "Button"))}</script>`;
   }

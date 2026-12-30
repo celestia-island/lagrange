@@ -70,6 +70,14 @@ import {
 import { installSoftNavigation } from "@celestia-island/hikari/runtime";
 import { installDocsLocale } from "./i18n";
 import { initDpiPrefs } from "./dpiPrefs";
+// The paired plain code cards' state writer (render.rs render_code_pair_card:
+// an adjacent ```tsx + ```rust fence pair rendered as ONE card).
+import {
+  activeCodePairSource,
+  applyCodePairState,
+  normalizeCodePairLang,
+  readCodePairState,
+} from "./codePair";
 // The sidebar fold's soft-navigation handoff (the "auto" expand policy).
 import { handoffNavFold } from "./navFold";
 import {
@@ -744,6 +752,18 @@ export function installCodeCopy(): void {
       copyFrom(clipboard, live, (card && liveRawSource(card)) || "");
       return;
     }
+    // Then the paired code card's copy button (render_code_pair_card): its
+    // payload is the ACTIVE language's pane body — one control, two
+    // languages, the live card's rule (`activeCodePairSource` is its
+    // reader; the card's `data-code-active` is the single source of truth).
+    const codePair = target?.closest?.(
+      ".lg-code .lg-code-actions .hk-icon-button",
+    ) as HTMLElement | null;
+    if (codePair) {
+      const card = codePair.closest(".lg-code") as HTMLElement | null;
+      copyFrom(clipboard, codePair, (card && activeCodePairSource(card)) || "");
+      return;
+    }
     // Then two copy controls, both COMPONENTS the renderer emits (inert on
     // this SSR lane — their own handlers are wasm-only):
     //  - the diagram card's family IconButton, whose payload is the card's
@@ -905,6 +925,60 @@ export function upgradeLiveCards(): void {
   }
 }
 
+/**
+ * Paired plain code cards (render.rs `render_code_pair_card`: an adjacent
+ * ```tsx + ```rust fence pair rendered as ONE card).
+ *
+ * The engine ships the card with the family segmented control (TSX | Rust)
+ * as STATIC markup — checked state painted in, a radiogroup that cannot
+ * move its own highlight or answer an arrow key. `upgradeCodePairCards`
+ * swaps the pill, in place, for the live `HkTabs` — literally the same
+ * `mountLivePill` swap the live card's pills take — and the pane writes go
+ * through `applyCodePairState` (codePair.ts), the one writer of the card's
+ * attribute + inline visibility. The BODY is never re-parented into Vue:
+ * the panes are the engine's CodeHighlight markup, and the code scroll
+ * shells (a later pass in the upgrade list) own their wrappers.
+ */
+export function upgradeCodePairCards(): void {
+  for (const card of document.querySelectorAll<HTMLElement>(".lg-code:not([data-code-hydrated])")) {
+    // Mark first: a card whose upgrade throws must not be retried on every
+    // pass (the same rule as `upgradeLiveCards`).
+    card.setAttribute("data-code-hydrated", "1");
+    const pill = card.querySelector<HTMLElement>(".lg-code-header .hk-tabs");
+    // Without a pill there is nothing to make interactive (a card from an
+    // older build): leave its no-JS state alone.
+    if (!pill) continue;
+    const triggers = [...pill.querySelectorAll<HTMLElement>("[data-lang]")];
+    if (triggers.length === 0) continue;
+    // Labels come off the SSR triggers: the language names are the engine's
+    // and are not translated (the live card's language pill, verbatim).
+    const labelOf = pill.querySelector(".hk-tabs-list")?.getAttribute("aria-label") || "";
+    // The pill's model value must be REACTIVE: HkTabs is fully controlled
+    // (its click handler drops a press on the key it believes is already
+    // active), so a plain getter would freeze the prop at the shipped state
+    // — the first switch would work and every switch back would be silently
+    // swallowed, with the pill's aria-checked stuck on the no-JS baseline.
+    // The live card's pill rides the same reactive-state shape
+    // (upgradeLiveCards); applyCodePairState stays the one writer of the
+    // card's DOM truth (attribute + inline visibility), the reactive ref
+    // only feeds the controlled pill.
+    const state = reactive({ lang: readCodePairState(card) });
+    mountLivePill(
+      pill,
+      triggers.map((trigger) => ({ key: trigger.dataset.lang ?? "tsx", label: trigger.textContent ?? "" })),
+      labelOf || triggers.map((trigger) => trigger.textContent ?? "").join(" / "),
+      () => state.lang,
+      (key) => {
+        state.lang = normalizeCodePairLang(key);
+        applyCodePairState(card, state.lang);
+      },
+    );
+    // Sync the shipped baseline through the one writer, so attributes and
+    // inline visibility agree before anything can click.
+    applyCodePairState(card, state.lang);
+  }
+}
+
 
 /**
  * Translate the STATIC chrome the Rust renderer emits: the diagram cards'
@@ -934,6 +1008,7 @@ function localizeStaticChrome(): void {
   for (const btn of document.querySelectorAll<HTMLElement>(
     [
       ".lg-diagram-actions .hk-icon-button",
+      ".lg-code-actions .hk-icon-button",
       ".hk-code-highlight-actions .hk-icon-button",
     ].join(","),
   )) {
@@ -997,8 +1072,8 @@ async function pageSetup(): Promise<void> {
   initDpiPrefs();
 
   const app = createSSRApp(DocsPage, { page });
-  const root = document.getElementById("app");
-  if (!root) throw new Error("docs hydration: #app mount point missing");
+  const root = document.getElementById("lagrange-docs-root");
+  if (!root) throw new Error("docs hydration: #lagrange-docs-root mount point missing");
   // Defensive only: every live caller reaches here with `pageApp` already
   // null (the router handoff unmounts and nulls it before rerun; boot enters
   // with it null). Kept so a future caller that skips the handoff cannot
@@ -1016,6 +1091,10 @@ async function pageSetup(): Promise<void> {
     localizeStaticChrome,
     localizeLiveChrome,
     upgradeLiveCards,
+    // The paired plain code cards (render.rs render_code_pair_card): the
+    // pill upgrade runs BEFORE the code scroll shells, whose wrappers must
+    // attach to the panes as they ship (they never re-parent).
+    upgradeCodePairCards,
     installCodeCopy,
     () => mountLiveDemos({ lang: page.lang }),
     mountMermaidBoxes,
@@ -1071,16 +1150,27 @@ async function boot(): Promise<void> {
   // The client-side soft navigation (the family context from hikari)
   // installs once, after the first render — it needs a live page to swap.
   // The host halves are the two docs nodes: `#lagrange-page-data` (the
-  // payload the shell re-reads) and `#app`'s markup. select / applyMeta /
+  // payload the shell re-reads) and `#lagrange-docs-root`'s markup. select / applyMeta /
   // onPush keep the hikari defaults — those defaults ARE the docs shapes
-  // (payload + #app markup; title + html lang + description follow the
+  // (payload + root markup; title + html lang + description follow the
   // target page; scroll to top on a fresh navigation). The unmount
   // handoff is the pageApp this module owns: a live Vue app owns the
-  // `#app` subtree, so the swap's innerHTML write must run after the
+  // `#lagrange-docs-root` subtree, so the swap's innerHTML write must run after the
   // unmount. A rerun failure rides hikari's fallback ladder (a full
   // navigation), so a hydration bug can no longer leave
   // "URL advanced, page dead".
   installSoftNavigation({
+    // The fetched page's pieces are extracted by NAME: hikari's defaultSelect
+    // reads the retired bare `#app` (the family's generic mount convention),
+    // so the docs shell states its own — the namespaced root — explicitly.
+    // Keep this literal in step with template.ts (docsShellRootId.test.ts
+    // pins the root-id family).
+    select: (doc) => {
+      const data = doc.getElementById("lagrange-page-data")?.textContent;
+      const body = doc.getElementById("lagrange-docs-root")?.innerHTML;
+      if (data == null || body == null) return null;
+      return { payload: data, markup: body };
+    },
     applyPayload: (payload) => {
       const node = document.getElementById("lagrange-page-data");
       if (!node) return false;
@@ -1088,7 +1178,7 @@ async function boot(): Promise<void> {
       return true;
     },
     applyMarkup: (markup) => {
-      const app = document.getElementById("app");
+      const app = document.getElementById("lagrange-docs-root");
       if (!app) return false;
       app.innerHTML = markup;
       return true;
