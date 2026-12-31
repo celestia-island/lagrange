@@ -36,11 +36,18 @@ body {
   color: rgb(var(--color-text));
 }
 
+// The reading column follows the shell's content gutter, NOT a fixed
+// measure of its own. HkFaceShell's default document padding already
+// supplies the responsive, drag-adjustable side gutter
+// (--s-content-gutter-l/-r), so a max-width cap or centering here froze the
+// text at 860px while the operator dragged the rail (user report
+// 2026-12-31; measured in Chrome at 1600px: gutter 128px moved both rails
+// but the article stayed 860px instead of 1096px). The old 1rem horizontal
+// padding also sat the text 16px inside the rail; vertical clearance stays
+// as before, and the shell's 16px phone floor keeps mobile margins.
 .lagrange-docs-content {
   width: 100%;
-  max-width: 860px;
-  margin: 0 auto;
-  padding: 1.5rem 1rem 3rem;
+  padding: 1.5rem 0 3rem;
 }
 
 .lagrange-docs-body {
