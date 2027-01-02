@@ -295,4 +295,21 @@ mod tests {
         let v: IdentityKind = serde_json::from_str("\"anonymous\"").unwrap();
         assert_eq!(v, IdentityKind::Anonymous);
     }
+
+    #[test]
+    fn protocol_error_with_field_and_enum_wire_shapes() {
+        let e = ProtocolError::new("validation", "empty body").with_field("body_markdown");
+        let v = serde_json::to_value(&e).unwrap();
+        assert_eq!(v["code"], "validation");
+        assert_eq!(v["field"], "body_markdown");
+
+        assert_eq!(
+            serde_json::to_string(&ModerationAction::MarkSpam).unwrap(),
+            "\"mark-spam\""
+        );
+        assert_eq!(serde_json::to_string(&VoteDir::Clear).unwrap(), "\"clear\"");
+        assert_eq!(CommentStatus::default(), CommentStatus::Visible);
+        assert_eq!(ModerationFilter::default(), ModerationFilter::Pending);
+        assert_eq!(PROTOCOL_VERSION, "lagrange-comment/v1");
+    }
 }

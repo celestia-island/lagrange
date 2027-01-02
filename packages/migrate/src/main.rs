@@ -189,17 +189,7 @@ fn run_import(args: ImportArgs) -> Result<()> {
         dry_run,
     } = args;
 
-    if !dry_run && writes.is_empty() {
-        bail!("at least one --write sink is required (try --write markdown --out docs)");
-    }
-    // In dry-run, writers may be omitted; if given, still validate pairing.
-    if !writes.is_empty() && writes.len() != outs.len() {
-        bail!(
-            "mismatched --write ({}) and --out ({}) counts: each writer needs its own --out",
-            writes.len(),
-            outs.len()
-        );
-    }
+    validate_sink_pairing(&writes, &outs, dry_run)?;
 
     let reader = build_reader(from, wxr, src)?;
     let docs = reader.read().context("read source")?;
@@ -247,6 +237,21 @@ fn run_import(args: ImportArgs) -> Result<()> {
         article_count,
         writers.len()
     );
+    Ok(())
+}
+
+fn validate_sink_pairing(writes: &[Sink], outs: &[PathBuf], dry_run: bool) -> Result<()> {
+    if !dry_run && writes.is_empty() {
+        bail!("at least one --write sink is required (try --write markdown --out docs)");
+    }
+    // In dry-run, writers may be omitted; if given, still validate pairing.
+    if !writes.is_empty() && writes.len() != outs.len() {
+        bail!(
+            "mismatched --write ({}) and --out ({}) counts: each writer needs its own --out",
+            writes.len(),
+            outs.len()
+        );
+    }
     Ok(())
 }
 
@@ -304,7 +309,58 @@ fn build_writers(
     Ok(writers)
 }
 
-// Allow `--from wordpress` to require `--wxr`. clap's `requires` needs a
-// named group; we approximate with a value-enum + manual context() check.
-#[allow(dead_code)]
-fn _from_wordpress_marker() {}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_sink_pairing_checks_required_and_matched_counts() {
+        // Dry-run allows zero sinks.
+        assert!(validate_sink_pairing(&[], &[], true).is_ok());
+        // Non-dry-run requires at least one sink.
+        assert!(validate_sink_pairing(&[], &[], false).is_err());
+        // Matched sink/out pair passes.
+        assert!(validate_sink_pairing(&[Sink::Markdown], &[PathBuf::from("docs")], false).is_ok());
+        // Mismatched count fails even in dry-run when a sink was specified.
+        assert!(validate_sink_pairing(
+            &[Sink::Markdown, Sink::ArchiveJson],
+            &[PathBuf::from("docs")],
+            true
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn build_reader_dispatches_all_engines_and_requires_path() {
+        assert!(build_reader(Source::WordPress, None, None).is_err());
+        assert!(build_reader(Source::WordPress, Some(PathBuf::from("dump.xml")), None).is_ok());
+
+        for (src, want_name) in [
+            (Source::Hexo, "markdown-dir"),
+            (Source::Hugo, "markdown-dir"),
+            (Source::Zola, "markdown-dir"),
+            (Source::Jekyll, "markdown-dir"),
+        ] {
+            assert!(
+                build_reader(src.clone(), None, None).is_err(),
+                "{want_name} without --src"
+            );
+            let reader = build_reader(src, None, Some(PathBuf::from("posts"))).unwrap();
+            assert_eq!(reader.name(), want_name);
+        }
+    }
+
+    #[test]
+    fn build_writers_constructs_markdown_and_archive_json_sinks() {
+        let writers = build_writers(
+            &[Sink::Markdown, Sink::ArchiveJson],
+            &[PathBuf::from("docs"), PathBuf::from("comments")],
+            "zh-Hans",
+            true,
+        )
+        .unwrap();
+        assert_eq!(writers.len(), 2);
+        assert_eq!(writers[0].name(), "markdown");
+        assert_eq!(writers[1].name(), "archive-json");
+    }
+}

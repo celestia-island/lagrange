@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use rusqlite::Connection;
+use rusqlite::{Connection, ErrorCode};
 
 use crate::auth::Account;
 use crate::error::ApiError;
@@ -44,20 +44,37 @@ impl AppState {
         })
     }
 
-    /// Insert a moderator account. Used by the `create-admin` bootstrap.
+    /// Insert an account. Used by the `create-admin` bootstrap.
     pub fn create_account(
         &self,
         name: &str,
         password_hash: &str,
         moderator: bool,
     ) -> Result<Account, ApiError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(ApiError::bad_request(
+                "validation",
+                "account name must not be empty",
+            ));
+        }
         let id = format!("u_{}", ulid::Ulid::generate());
         let conn = self.conn.lock().expect("accounts conn poisoned");
         conn.execute(
             "INSERT INTO accounts (id, name, password_hash, moderator) VALUES (?1, ?2, ?3, ?4)",
             rusqlite::params![id, name, password_hash, moderator as i64],
         )
-        .map_err(|e| ApiError::internal(format!("insert account: {e}")))?;
+        .map_err(|e| {
+            if let rusqlite::Error::SqliteFailure(ref err, _) = e {
+                if err.code == ErrorCode::ConstraintViolation {
+                    return ApiError::conflict(
+                        "conflict",
+                        format!("account '{name}' already exists"),
+                    );
+                }
+            }
+            ApiError::internal(format!("insert account: {e}"))
+        })?;
         Ok(Account {
             id,
             name: name.to_string(),
@@ -81,7 +98,10 @@ impl AppState {
                     ))
                 },
             )
-            .map_err(|_| ApiError::unauthorized("unknown account"))?;
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => ApiError::unauthorized("unknown account"),
+                other => ApiError::internal(format!("query account: {other}")),
+            })?;
         let (id, name, hash, moderator) = row;
         if !crate::auth::verify_password(&hash, password)? {
             return Err(ApiError::unauthorized("bad credentials"));
@@ -123,5 +143,19 @@ mod tests {
         assert!(state.verify_login("alice", "wrong").is_err());
         // Unknown account fails.
         assert!(state.verify_login("nobody", "pw").is_err());
+    }
+
+    #[test]
+    fn duplicate_and_empty_account_names_are_rejected_cleanly() {
+        let state = AppState::open_in_memory(b"secret").unwrap();
+        let hash = crate::auth::hash_password("pw").unwrap();
+
+        let empty = state.create_account("   ", &hash, false).unwrap_err();
+        assert_eq!(empty.status, axum::http::StatusCode::BAD_REQUEST);
+
+        state.create_account("alice", &hash, true).unwrap();
+        let dup = state.create_account("alice", &hash, true).unwrap_err();
+        assert_eq!(dup.status, axum::http::StatusCode::CONFLICT);
+        assert_eq!(dup.inner.code, "conflict");
     }
 }

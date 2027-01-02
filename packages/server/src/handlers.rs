@@ -29,16 +29,29 @@ pub fn caller_from_headers(
     auth: &crate::auth::AuthState,
 ) -> Result<Caller, ApiError> {
     if let Some(value) = headers.get(axum::http::header::AUTHORIZATION) {
-        if let Ok(s) = value.to_str() {
-            if let Some(token) = s.strip_prefix("Bearer ") {
+        let raw = value
+            .to_str()
+            .map_err(|_| ApiError::unauthorized("invalid authorization header"))?;
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            let mut parts = trimmed.splitn(2, char::is_whitespace);
+            let scheme = parts.next().unwrap_or("");
+            let token = parts.next().unwrap_or("").trim();
+            if scheme.eq_ignore_ascii_case("bearer") {
+                if token.is_empty() {
+                    return Err(ApiError::unauthorized("missing bearer token"));
+                }
                 let claims = auth.verify(token)?;
                 return Ok(crate::auth::claims_to_caller(&claims));
             }
+            return Err(ApiError::unauthorized("unsupported authorization scheme"));
         }
     }
     let fingerprint = headers
         .get("x-client-fingerprint")
         .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .map(str::to_string);
     Ok(Caller::Anonymous { fingerprint })
 }
@@ -239,13 +252,7 @@ pub async fn login(
     let token = state.auth.issue(&account)?;
     Ok(Json(LoginResponse {
         token,
-        author: Author {
-            id: Some(account.id.clone()),
-            name: account.name.clone(),
-            avatar: None,
-            identity_kind: IdentityKind::Local,
-            external_id: None,
-        },
+        author: account.to_author(),
         moderator: account.moderator,
     }))
 }
@@ -279,4 +286,105 @@ pub async fn health() -> Json<serde_json::Value> {
         "status": "ok",
         "protocol": lagrange_protocol::PROTOCOL_VERSION,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderValue;
+
+    #[test]
+    fn parse_mod_filter_accepts_known_and_rejects_unknown() {
+        assert_eq!(default_mod_filter(), "pending");
+        assert_eq!(
+            parse_mod_filter("pending").unwrap(),
+            ModerationFilter::Pending
+        );
+        assert_eq!(parse_mod_filter("spam").unwrap(), ModerationFilter::Spam);
+        assert_eq!(
+            parse_mod_filter("deleted").unwrap(),
+            ModerationFilter::Deleted
+        );
+        assert_eq!(parse_mod_filter("all").unwrap(), ModerationFilter::All);
+        let err = parse_mod_filter("bogus").unwrap_err();
+        assert_eq!(err.status, axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(err.inner.code, "validation");
+    }
+
+    #[test]
+    fn caller_from_headers_handles_bearer_case_malformed_and_anonymous() {
+        let auth = crate::auth::AuthState::new(b"handler-test-secret");
+        let token = auth
+            .issue(&crate::auth::Account {
+                id: "u1".into(),
+                name: "Alice".into(),
+                moderator: true,
+            })
+            .unwrap();
+
+        // Absent Authorization header -> anonymous (fingerprint trimmed, blank -> None).
+        let mut h = HeaderMap::new();
+        h.insert("x-client-fingerprint", HeaderValue::from_static("  fp-1  "));
+        assert_eq!(
+            caller_from_headers(&h, &auth).unwrap(),
+            Caller::Anonymous {
+                fingerprint: Some("fp-1".into())
+            }
+        );
+
+        let mut blank_fp = HeaderMap::new();
+        blank_fp.insert("x-client-fingerprint", HeaderValue::from_static("   "));
+        assert_eq!(
+            caller_from_headers(&blank_fp, &auth).unwrap(),
+            Caller::Anonymous { fingerprint: None }
+        );
+
+        // Blank Authorization header -> anonymous.
+        let mut empty_auth = HeaderMap::new();
+        empty_auth.insert(
+            axum::http::header::AUTHORIZATION,
+            HeaderValue::from_static("   "),
+        );
+        assert!(caller_from_headers(&empty_auth, &auth)
+            .unwrap()
+            .is_anonymous());
+
+        // Case-insensitive Bearer scheme works.
+        let mut lower_bearer = HeaderMap::new();
+        lower_bearer.insert(
+            axum::http::header::AUTHORIZATION,
+            HeaderValue::from_str(&format!("bearer {token}")).unwrap(),
+        );
+        let caller = caller_from_headers(&lower_bearer, &auth).unwrap();
+        assert!(caller.is_moderator());
+
+        // Non-bearer scheme (e.g. Basic) and empty/malformed Bearer tokens are rejected.
+        for bad in [
+            "Basic dXNlcjpwYXNz",
+            "Bearer",
+            "Bearer   ",
+            "Bearer bad.jwt.token",
+        ] {
+            let mut bad_h = HeaderMap::new();
+            bad_h.insert(
+                axum::http::header::AUTHORIZATION,
+                HeaderValue::from_str(bad).unwrap(),
+            );
+            let err = caller_from_headers(&bad_h, &auth).unwrap_err();
+            assert_eq!(
+                err.status,
+                axum::http::StatusCode::UNAUTHORIZED,
+                "hdr={bad}"
+            );
+        }
+
+        // Non-UTF-8 Authorization header is rejected with 401.
+        let mut non_utf8 = HeaderMap::new();
+        non_utf8.insert(
+            axum::http::header::AUTHORIZATION,
+            HeaderValue::from_bytes(b"Bearer \xff").unwrap(),
+        );
+        let err = caller_from_headers(&non_utf8, &auth).unwrap_err();
+        assert_eq!(err.status, axum::http::StatusCode::UNAUTHORIZED);
+    }
 }

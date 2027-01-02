@@ -7,7 +7,9 @@
 //! flag, decoded per-request into a [`Caller`].
 
 use argon2::{
-    password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
+    password_hash::{
+        rand_core::RngCore, PasswordHash, PasswordHasher, PasswordVerifier, SaltString,
+    },
     Argon2,
 };
 use jiff::Timestamp;
@@ -56,9 +58,34 @@ impl AuthState {
     }
 
     pub fn verify(&self, token: &str) -> Result<Claims, ApiError> {
-        decode::<Claims>(token, &self.decode, &Validation::default())
+        decode::<Claims>(token.trim(), &self.decode, &Validation::default())
             .map(|d| d.claims)
             .map_err(|_| ApiError::unauthorized("invalid or expired token"))
+    }
+}
+
+/// Generate a cryptographically random 32-byte JWT signing secret from OsRng.
+pub fn generate_jwt_secret() -> [u8; 32] {
+    let mut bytes = [0u8; 32];
+    argon2::password_hash::rand_core::OsRng.fill_bytes(&mut bytes);
+    bytes
+}
+
+/// Parse a configured JWT secret string, rejecting empty/whitespace-only values
+/// instead of silently signing tokens with a zero-length HMAC key.
+pub fn parse_jwt_secret(raw: Option<&str>) -> Result<Option<Vec<u8>>, ApiError> {
+    match raw {
+        None => Ok(None),
+        Some(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return Err(ApiError::bad_request(
+                    "validation",
+                    "JWT secret must not be empty",
+                ));
+            }
+            Ok(Some(trimmed.as_bytes().to_vec()))
+        }
     }
 }
 
@@ -68,6 +95,19 @@ pub struct Account {
     pub id: String,
     pub name: String,
     pub moderator: bool,
+}
+
+impl Account {
+    /// Project this local account into the protocol [`Author`] shape.
+    pub fn to_author(&self) -> Author {
+        Author {
+            id: Some(self.id.clone()),
+            name: self.name.clone(),
+            avatar: None,
+            identity_kind: IdentityKind::Local,
+            external_id: None,
+        }
+    }
 }
 
 /// Hash a password with argon2.
@@ -150,5 +190,44 @@ mod tests {
             })
             .unwrap();
         assert!(verifier.verify(&token).is_err());
+    }
+
+    #[test]
+    fn verify_password_rejects_malformed_hash_and_jwt_trims_whitespace() {
+        assert!(verify_password("not-a-phc-hash", "pw").is_err());
+
+        let state = AuthState::new(b"test-secret");
+        let account = Account {
+            id: "u2".into(),
+            name: "Bob".into(),
+            moderator: false,
+        };
+        assert_eq!(account.to_author().id.as_deref(), Some("u2"));
+        assert_eq!(account.to_author().name, "Bob");
+
+        let token = state.issue(&account).unwrap();
+        let padded = format!("  {token}\n");
+        let claims = state.verify(&padded).unwrap();
+        assert_eq!(claims.sub, "u2");
+        assert!(!claims.moderator);
+        let caller = claims_to_caller(&claims);
+        assert!(!caller.is_moderator());
+        assert!(!caller.is_anonymous());
+    }
+
+    #[test]
+    fn generate_and_parse_jwt_secret_guards() {
+        let a = generate_jwt_secret();
+        let b = generate_jwt_secret();
+        assert_eq!(a.len(), 32);
+        assert_ne!(a, b, "OsRng must not produce identical 32-byte secrets");
+
+        assert_eq!(parse_jwt_secret(None).unwrap(), None);
+        assert_eq!(
+            parse_jwt_secret(Some("  my-secret  ")).unwrap(),
+            Some(b"my-secret".to_vec())
+        );
+        assert!(parse_jwt_secret(Some("")).is_err());
+        assert!(parse_jwt_secret(Some("   \t\n ")).is_err());
     }
 }
