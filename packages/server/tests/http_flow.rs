@@ -336,3 +336,50 @@ async fn me_endpoint_reports_identity() {
     let v: serde_json::Value = serde_json::from_str(&body_string(resp).await).unwrap();
     assert_eq!(v["authenticated"], false);
 }
+
+#[tokio::test]
+async fn malformed_authorization_and_unknown_mod_filter_return_401_and_400() {
+    let (app, token) = seeded_app().await;
+
+    // Malformed Authorization header must fail 401 rather than silently downgrading to anonymous.
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/auth/me")
+                .header("authorization", "Basic dXNlcjpwYXNz")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+    // Empty Bearer token fails 401.
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/comments?thread=t1")
+                .header("authorization", "Bearer ")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+    // Unknown moderation filter returns 400 validation error.
+    let resp = app
+        .oneshot(auth_request(
+            &token,
+            "GET",
+            "/admin/comments?filter=bogus",
+            String::new(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let err: serde_json::Value = serde_json::from_str(&body_string(resp).await).unwrap();
+    assert_eq!(err["code"], "validation");
+}

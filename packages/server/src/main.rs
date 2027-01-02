@@ -81,21 +81,27 @@ fn main() -> Result<()> {
 }
 
 fn resolve_secret(secret: Option<String>) -> Result<Vec<u8>> {
-    if let Some(s) = secret {
-        return Ok(s.into_bytes());
+    resolve_secret_from(
+        secret.as_deref(),
+        std::env::var("LAGRANGE_JWT_SECRET").ok().as_deref(),
+    )
+}
+
+fn resolve_secret_from(cli_secret: Option<&str>, env_secret: Option<&str>) -> Result<Vec<u8>> {
+    if let Some(bytes) = lagrange_server::auth::parse_jwt_secret(cli_secret)
+        .map_err(|e| anyhow::anyhow!("--jwt-secret: {}", e.inner.message))?
+    {
+        return Ok(bytes);
     }
-    if let Ok(env) = std::env::var("LAGRANGE_JWT_SECRET") {
-        return Ok(env.into_bytes());
+    if let Some(bytes) = lagrange_server::auth::parse_jwt_secret(env_secret)
+        .map_err(|e| anyhow::anyhow!("LAGRANGE_JWT_SECRET: {}", e.inner.message))?
+    {
+        return Ok(bytes);
     }
-    // Generate a random 32-byte secret and warn — it won't survive a restart,
-    // invalidating all tokens, which is the safe default for a first run.
-    let mut bytes = Vec::with_capacity(32);
-    for _ in 0..2 {
-        // ULID is 128 bits of time + randomness; two of them give 256 bits.
-        let id = ulid::Ulid::generate().to_string();
-        bytes.extend_from_slice(id.as_bytes());
-    }
-    bytes.truncate(32);
+    // Generate a cryptographically random 32-byte secret from OsRng and warn —
+    // it won't survive a restart, invalidating all tokens, which is the safe
+    // default for a first run.
+    let bytes = lagrange_server::auth::generate_jwt_secret().to_vec();
     tracing::warn!(
         "no JWT secret configured; generated a random one. \
          Set --jwt-secret or LAGRANGE_JWT_SECRET for tokens to persist across restarts."
@@ -137,6 +143,10 @@ fn create_admin(
         Some(n) => n,
         None => prompt("Admin username: ")?,
     };
+    let name = name.trim();
+    if name.is_empty() {
+        anyhow::bail!("input required");
+    }
     let password = match password {
         Some(p) => p,
         None => {
@@ -148,14 +158,14 @@ fn create_admin(
             p1
         }
     };
-    if password.len() < 8 {
+    if password.chars().count() < 8 {
         anyhow::bail!("password must be at least 8 characters");
     }
 
     let hash =
         lagrange_server::auth::hash_password(&password).map_err(|e| anyhow::anyhow!("{e}"))?;
     let account = state
-        .create_account(&name, &hash, true)
+        .create_account(name, &hash, true)
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     info!(
         "created moderator account '{}' (id={})",
@@ -185,4 +195,32 @@ fn prompt_secret(msg: &str) -> Result<String> {
         anyhow::bail!("password required");
     }
     Ok(password)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_secret_prefers_cli_then_env_then_osrng_and_rejects_blank() {
+        // Explicit CLI secret wins over env.
+        assert_eq!(
+            resolve_secret_from(Some(" cli-key "), Some("env-key")).unwrap(),
+            b"cli-key"
+        );
+        // Env secret used when CLI is absent.
+        assert_eq!(
+            resolve_secret_from(None, Some(" env-key ")).unwrap(),
+            b"env-key"
+        );
+        // Blank CLI or env secret fails loud instead of signing with empty HMAC key.
+        assert!(resolve_secret_from(Some("   "), Some("env-key")).is_err());
+        assert!(resolve_secret_from(None, Some("")).is_err());
+        // Both absent -> random 32-byte OsRng secret (two calls differ).
+        let r1 = resolve_secret_from(None, None).unwrap();
+        let r2 = resolve_secret_from(None, None).unwrap();
+        assert_eq!(r1.len(), 32);
+        assert_eq!(r2.len(), 32);
+        assert_ne!(r1, r2);
+    }
 }
